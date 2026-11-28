@@ -1,8 +1,8 @@
-# agent-vm 0.3, the Go binary, with Lima built in from third_party/.
+# Cage's Go backend, with Lima built in from third_party/. The desktop apps
+# and installers are built by scripts/ (build-app.sh, build-linux.sh,
+# build-windows.ps1), which call into these targets.
 #
-#   make              _output/bin/agent-vm, with the guest agent and templates
-#   make install      build it, then link it onto the PATH (AGENT_VM_BIN_DIR
-#                     to choose where; ~/.local/bin by default)
+#   make              the same as make cage
 #   make cage         _output/bin/cage, the Claude Cage backend
 #   make cage-core    the bundled proxy core that 'make cage' leaves out
 #   make limactl      Lima's own limactl from third_party/, for debugging
@@ -13,8 +13,7 @@
 GO ?= go
 GOOS ?= $(shell $(GO) env GOOS)
 GOARCH ?= $(shell $(GO) env GOARCH)
-# Cage's VERSION file owns the default. Upstream release tooling can still
-# supply VERSION explicitly when building a historical agent-vm tag.
+# Cage's VERSION file owns the default.
 VERSION ?= $(shell tr -d '\r\n' < VERSION)
 LIMA_VERSION := $(shell cat internal/limaembed/lima-version)
 
@@ -46,9 +45,9 @@ CGO_ENABLED ?= 0
 endif
 GO_BUILD := CGO_ENABLED=$(CGO_ENABLED) $(GO) build -trimpath -tags $(TAGS) -ldflags "$(LDFLAGS)"
 
-.PHONY: all agent-vm install limactl assets test test-go check-windows test-third-party fuzz clean
+.PHONY: all limactl assets test test-go check-windows test-third-party fuzz clean
 
-all: agent-vm
+all: cage
 
 # Claude Cage ships a separate entry point with a mandatory proxy profile.
 cage: cage-ui assets tailnet-assets
@@ -93,17 +92,6 @@ cage-windows:
 package-windows:
 	pwsh -NoProfile -File scripts/package-windows.ps1
 
-agent-vm: assets
-	$(GO_BUILD) -o _output/bin/agent-vm$(EXE) ./cmd/agent-vm
-ifeq ($(GOOS),darwin)
-	codesign -f -v --entitlements third_party/lima/vz.entitlements -s - _output/bin/agent-vm
-endif
-
-# For developers: the binary install puts on the PATH, with its own
-# wording, replacement of earlier installs and next steps.
-install: agent-vm
-	./_output/bin/agent-vm$(EXE) install
-
 limactl:
 	$(GO_BUILD) -o _output/bin/limactl$(EXE) github.com/lima-vm/lima/v2/cmd/limactl
 	mkdir -p _output/share/lima
@@ -139,7 +127,7 @@ check-windows:
 	GOOS=windows GOARCH=arm64 $(GO) vet -tags $(TAGS) . ./cmd/... ./internal/...
 
 # From this module, so that each library is built with the others patched.
-# Lima's MCP packages and sshocker's command are not part of agent-vm (-e:
+# Lima's MCP packages and sshocker's command are not part of Cage (-e:
 # listing them needs sums nothing built here uses; grep keeps them out of
 # the tests).
 test-third-party:
