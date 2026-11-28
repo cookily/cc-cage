@@ -73,6 +73,7 @@ jobs:
       - name: Go tests and vet
         run: |
           make test-go
+          node scripts/test-proxy-core.mjs _output/proxy-core/mihomo
           go test -race ./internal/cage ./internal/managedproxy ./internal/workbench
           go vet ./cmd/cage ./internal/cage ./internal/managedproxy ./internal/workbench
       - name: Native application updater

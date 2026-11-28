@@ -7,6 +7,7 @@
 #   make cage-core    the bundled proxy core that 'make cage' leaves out
 #   make limactl      Lima's own limactl from third_party/, for debugging
 #   make test         the Go tests
+#   make test-vm      boot a real VM and check it from the host
 #   make check-windows      the Windows build and tests compile and vet, from any OS
 #   make test-third-party   the tests of the modules in third_party/, patched
 
@@ -118,6 +119,14 @@ ifeq ($(GOOS)-$(CGO_ENABLED),darwin-1)
 	$(GO) test github.com/Code-Hex/vz/v3
 endif
 	cd tools/tailnet && GOFLAGS= $(GO) test ./...
+
+# A Debian VM is created from the downloaded image, booted and checked from
+# the host: its shares, what it may write and what it may reach. Needs
+# hardware virtualization, and QEMU on Linux; without acceleration the boot
+# takes many minutes.
+.PHONY: test-vm
+test-vm: assets
+	$(GO) test -tags e2e,$(TAGS) -timeout 45m -run '^TestLimaBoot$$' ./internal/vm/
 
 # The Windows build and its tests compile and vet, from any OS. The Windows
 # paths' logic is tested everywhere (paths.Windows); the tests themselves

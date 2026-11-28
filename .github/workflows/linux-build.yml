@@ -99,6 +99,7 @@ jobs:
           # leak into ordinary-user tests, including tests that isolate HOME.
           runuser -u cage -- uv python install 3.11
           runuser -u cage -- go test ./internal/... ./cmd/...
+          runuser -u cage -- node scripts/test-proxy-core.mjs _output/linux-deps/mihomo
           runuser -u cage -- go vet ./internal/managedproxy ./internal/workbench ./cmd/cage
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-downloads.test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-history.test.py

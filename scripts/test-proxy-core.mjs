@@ -1,0 +1,88 @@
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isMainModule } from "./is-main-module.mjs";
+
+// Runs the proxy tests against the bundled core.
+//
+//   node scripts/test-proxy-core.mjs <mihomo> [--lifecycle]
+//
+// Cage only loads the core from beside its own executable, so the tests that
+// start the real Mihomo skip under a plain `go test`. This builds the test
+// binaries into a temporary folder, puts the core beside them and runs them
+// there. Those tests talk to servers they start on loopback; none needs the
+// internet. A test that still skips for want of the core fails the run.
+//
+// --lifecycle (Linux) also starts and stops the core the way Cage does on a
+// user's machine, which needs a physical network interface: not a container.
+const root = fileURLToPath(new URL("../", import.meta.url));
+const suites = [
+  { name: "managedproxy", pkg: "./internal/managedproxy" },
+  { name: "workbench", pkg: "./internal/workbench", run: "^TestProxyImport" },
+];
+
+// The names of the tests that skipped because the core was not found.
+export function skippedForCore(output) {
+  const skipped = [];
+  const lines = output.split(/\r?\n/);
+  lines.forEach((line, index) => {
+    const name = line.match(/^\s*--- SKIP: (\S+)/)?.[1];
+    if (name && /bundled/i.test(lines[index + 1] ?? "")) skipped.push(name);
+  });
+  return skipped;
+}
+
+function run(command, args, options) {
+  const result = spawnSync(command, args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, ...options });
+  if (result.error) throw result.error;
+  return result;
+}
+
+export function testProxyCore(core, { lifecycle = false, log = console.log } = {}) {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const folder = mkdtempSync(join(tmpdir(), "proxy-core-"));
+  try {
+    const beside = join(folder, `mihomo${exe}`);
+    copyFileSync(core, beside);
+    chmodSync(beside, 0o755);
+    const env = { ...process.env, CAGE_PROXY_INTEGRATION: "1" };
+    if (lifecycle) env.CAGE_LINUX_INTEGRATION = "1";
+    for (const suite of suites) {
+      const binary = join(folder, `${suite.name}.test${exe}`);
+      const build = run("go", ["test", "-c", "-o", binary, suite.pkg], { cwd: root, stdio: "inherit" });
+      if (build.status !== 0) throw new Error(`Could not build the ${suite.name} tests`);
+      // go test runs a package's tests from its folder; so do their fixtures.
+      const args = ["-test.v", "-test.count=1", ...(suite.run ? [`-test.run=${suite.run}`] : [])];
+      const result = run(binary, args, { cwd: resolve(root, suite.pkg), env });
+      const output = `${result.stdout}${result.stderr}`;
+      const skipped = skippedForCore(output);
+      if (result.status !== 0 || skipped.length) {
+        log(output);
+        throw new Error(skipped.length
+          ? `${suite.name}: skipped without the bundled core: ${skipped.join(", ")}`
+          : `${suite.name}: tests failed against the bundled core`);
+      }
+      log(`${suite.name}: ${(output.match(/^\s*--- PASS:/gm) ?? []).length} passed against the bundled core`);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+if (isMainModule(import.meta.url)) {
+  const args = process.argv.slice(2);
+  const core = args.find(arg => !arg.startsWith("--"));
+  const unknown = args.filter(arg => arg.startsWith("--") && arg !== "--lifecycle");
+  if (!core || unknown.length) {
+    console.error("Usage: node scripts/test-proxy-core.mjs <mihomo> [--lifecycle]");
+    process.exit(2);
+  }
+  try {
+    testProxyCore(resolve(core), { lifecycle: args.includes("--lifecycle") });
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}

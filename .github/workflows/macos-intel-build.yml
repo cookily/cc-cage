@@ -111,6 +111,7 @@ jobs:
           test -x "$runtime/qemu-system-x86_64"
           export PATH="$runtime:$PATH"
           make test-go
+          node scripts/test-proxy-core.mjs _output/proxy-core/mihomo
           # The race detector run of these packages is done once, on Apple
           # Silicon (macos-build.yml); they have no amd64-only source files.
           go vet ./cmd/cage ./internal/cage ./internal/managedproxy ./internal/workbench
