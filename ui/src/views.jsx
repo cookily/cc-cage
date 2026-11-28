@@ -284,7 +284,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
   const { appearance, theme, variant } = useAppearance();
   const box = useRef(),
     instance = useRef(),
-    fit = useRef(),
+    resizeTerminal = useRef(),
     socket = useRef();
   const [connected, setConnected] = useState(false),
     [preparing, setPreparing] = useState(Boolean(session.cli_session_id && !session.closed));
@@ -350,7 +350,6 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
     terminal.loadAddon(new WebLinksAddon(activateLogin, { urlRegex: claudeLoginLink }));
     terminal.open(box.current);
     instance.current = terminal;
-    fit.current = fitter;
     // The stream is replaced on every reconnect; the terminal and its screen
     // stay. offset is the absolute position of the next byte expected.
     let ws = null, offset = null, historyRemaining = 0, historyFrame = false, exited = false;
@@ -386,18 +385,22 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       if (!screen.includes("WARNING:Loadingdevelopmentchannels")) reveal();
     };
     const startupRender = terminal.onRender(painted);
+    // The size last sent on the current stream: a resize goes out only when
+    // the rows or columns change (a divider drag fits many times).
+    let lastSize = null;
     const resize = () => {
       if (!visibleRef.current) return;
       try {
         fitter.fit();
-        if (!hostInput.current && ws?.readyState === WebSocket.OPEN)
-          ws.send(
-            JSON.stringify({
-              type: "resize",
-              cols: terminal.cols,
-              rows: terminal.rows,
-            }),
-          );
+        if (hostInput.current) {
+          lastSize = null;
+          return;
+        }
+        if (ws?.readyState !== WebSocket.OPEN) return;
+        const { cols, rows } = terminal;
+        if (lastSize?.cols === cols && lastSize.rows === rows) return;
+        ws.send(JSON.stringify({ type: "resize", cols, rows }));
+        lastSize = { cols, rows };
       } catch {}
     };
     replaying.current = false;
@@ -491,6 +494,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       if (disposed || current !== ws) return;
       ws = null;
       socket.current = null;
+      lastSize = null;
       try { current.close(); } catch {}
       reveal();
       clearTimeout(noticeTimer);
@@ -510,6 +514,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       current.binaryType = "arraybuffer";
       ws = current;
       socket.current = current;
+      lastSize = null;
       opened = 0;
       attemptStarted = Date.now();
       current.onopen = () => {
@@ -528,6 +533,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       failures = 0;
       if (!ws) connect();
     };
+    resizeTerminal.current = resize;
     // Come back at once when the page shows again or the network returns.
     const resume = () => {
       if (!disposed && !ws && !exited && document.visibilityState === "visible") {
@@ -737,6 +743,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
       reconnectNow.current = null;
+      resizeTerminal.current = null;
       const current = ws;
       ws = null;
       socket.current = null;
@@ -747,12 +754,8 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
   }, [session.id, session.cli_session_id]);
   useEffect(() => {
     if (visible) {
-      fit.current?.fit();
+      resizeTerminal.current?.();
       if (focused && !preparing) instance.current?.focus();
-      const ws = socket.current,
-        t = instance.current;
-      if (!session.host_input && ws?.readyState === WebSocket.OPEN && t)
-        ws.send(JSON.stringify({ type: "resize", cols: t.cols, rows: t.rows }));
     }
   }, [visible, focused, preparing, session.host_input]);
   useEffect(() => {
@@ -760,7 +763,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
     instance.current.options.theme = terminalTheme(theme, variant);
     instance.current.options.fontFamily = theme.fonts.code || systemCodeFont;
     instance.current.options.fontSize = appearance.codeFontSize;
-    if (visibleRef.current) fit.current?.fit();
+    resizeTerminal.current?.();
   }, [theme, variant, appearance.codeFontSize]);
   return (
     <div className={`terminal-view ${visible ? "" : "concealed"}`}>
