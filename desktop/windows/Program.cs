@@ -36,6 +36,10 @@ internal static class Program
         var confirmation = AppUpdater.PendingConfirmation();
         var helper = confirmation == null && SmokeOutput == null ? UpdateWait.RunningHelper() : null;
         if (helper != null && (UpdateProgress.BringForward(UpdateWait.InstanceKey()) || UpdateWait.RollingBack(UpdateWait.InstallPath))) return 0;
+        // Exit before starting anything from this folder, including the backend
+        // that supplies translations: a dialog would also keep this image busy.
+        // An installer (NSIS, or the update helper restoring) holds it.
+        if (UpdateInstaller.InstallationInProgress()) return SmokeOutput == null ? 0 : 3;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => Backend.Report(e.ExceptionObject is Exception error ? error.ToString() : "Unhandled native exception").GetAwaiter().GetResult();
         Application.ThreadException += (_, e) => {
             Backend.Report(e.Exception.ToString()).GetAwaiter().GetResult();

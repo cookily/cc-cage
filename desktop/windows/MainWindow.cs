@@ -474,7 +474,7 @@ internal sealed class MainWindow : Form
 
     private async Task Bootstrap(params string[] options)
     {
-        if (bootstrapping || web.CoreWebView2 == null) return;
+        if (bootstrapping || web.CoreWebView2 == null || updater.Installing) return;
         bootstrapping = true;
         message.Text = InterfaceLanguage.Text("正在连接工作台…");
         if (!starting) { status.Show(); status.BringToFront(); }
@@ -772,6 +772,7 @@ internal sealed class MainWindow : Form
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
                     result = true; break;
                 case "refreshSession":
+                    if (updater.Installing) throw new IOException("正在安装更新，Cage lite 将自动重新启动");
                     var (exit, data) = await Backend.Json(controllerNeedsUpdate ? ["desktop", "--json", "--existing"] : ["desktop", "--json"], lifetime.Token);
                     if (exit != 0) throw new IOException("工作台会话恢复失败");
                     result = new { url = UpdatePolicy.Entry(data.Text("url")).AbsoluteUri }; break;

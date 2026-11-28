@@ -96,6 +96,13 @@ Check(WindowLayout.Bounds(new(0, 0, 3840, 2080), 192, new(100, 100, 1000, 700, 9
     "restoring a user size did not account for the new monitor DPI");
 Console.WriteLine($"Windows window layout: {assertions} assertions passed.");
 assertions = 0;
+if (OperatingSystem.IsWindows())
+{
+    Check(!UpdateInstaller.InstallationInProgress(), "idle installation reported as installing");
+    using (new Mutex(false, @"Global\Cage.Installation"))
+        Check(UpdateInstaller.InstallationInProgress(), "App could start while an installation was running");
+    Check(!UpdateInstaller.InstallationInProgress(), "finished installation still blocked startup");
+}
 Check(UpdatePolicy.IsWorkbench("http://localhost:4321/", 4321), "expected local origin rejected");
 Check(UpdatePolicy.AllowMicrophonePermission("http://localhost:4321/", 4321), "local workbench microphone permission rejected");
 foreach (var origin in new[] { "https://localhost:4321/", "http://localhost:4322/", "http://localhost.evil:4321/", "http://user@localhost:4321/", "http://127.0.0.1:4321/", "file:///C:/workbench.html" })

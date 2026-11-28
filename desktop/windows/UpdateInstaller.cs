@@ -27,6 +27,23 @@ internal static class UpdateInstaller
 {
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr owner, string text, string title, uint flags);
+    private const string InstallationMutex = @"Global\Cage.Installation";
+
+    // NSIS only probes the installed images once before unpacking. A Cage
+    // started after that keeps running from the folder detach renames
+    // (upstream #1100). The update helper's own window is brought forward
+    // before this (Program.Main); this covers any installer run.
+    public static bool InstallationInProgress()
+    {
+        try
+        {
+            if (!Mutex.TryOpenExisting(InstallationMutex, out var mutex)) return false;
+            mutex.Dispose(); return true;
+        }
+        catch (UnauthorizedAccessException) { return true; }
+        catch (IOException) { return false; }
+    }
+
     public static void VerifyArchive(string path, string hash, string version, string publisher)
     {
         UpdatePolicy.DownloadPath(path, AppUpdater.Root); UpdatePolicy.PlainPath(path);
@@ -207,7 +224,7 @@ internal static class UpdateInstaller
                 {
                     // NSIS and this helper both require a newly created named
                     // object and retain its handle for the entire transaction.
-                    using var installationLock = new Mutex(false, "Global\\Cage.Installation", out var ownsInstallation);
+                    using var installationLock = new Mutex(false, InstallationMutex, out var ownsInstallation);
                     if (!ownsInstallation) throw new IOException("另一个安装或卸载正在进行，已保留更新备份，请等待完成后恢复。");
                     EnsureInstallationComplete(plan.Target);
                     if (UpdateRecovery.OriginalIntact(plan.Target, backup))
@@ -215,6 +232,8 @@ internal static class UpdateInstaller
                         if (!plan.UnsignedSource) Authenticode.SamePublisher(Path.Combine(plan.Target, "Cage.exe"), plan.Publisher);
                         Result(false, UpdateFailure(detail, $"仍在用 {previousVersion}"));
                         UpdateRecovery.CleanupDirectory(backup); backup = null;
+                        // The restored App refuses to start while the lock exists.
+                        installationLock.Dispose();
                         keepWindow = Finish(progress, plan.Target, "已保留 {0}", previousVersion, detail);
                         return 1;
                     }
@@ -247,6 +266,7 @@ internal static class UpdateInstaller
                         detail += "。原应用无法恢复，已保留新版，程序备份保留在 " + backup;
                         Result(false, "更新未完成：" + detail);
                         backup = null;
+                        installationLock.Dispose();
                         keepWindow = Finish(progress, plan.Target, "已保留 {0}", plan.Version, detail);
                         return 1;
                     }
@@ -267,6 +287,7 @@ internal static class UpdateInstaller
                     EnsureInstallationComplete(plan.Target);
                     UpdateRecovery.CleanupDirectory(backup); backup = null;
                     Result(false, UpdateFailure(detail, $"已恢复 {previousVersion}"));
+                    installationLock.Dispose();
                     keepWindow = Finish(progress, plan.Target, "已恢复 {0}", previousVersion, detail);
                     return 1;
                 }

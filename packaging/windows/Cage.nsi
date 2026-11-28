@@ -84,6 +84,7 @@ Var InstallerSystemLanguage
 ; ',"unpack":{...}' after a payload that did not unpack, else empty.
 Var UnpackReport
 Var UnpackInspected
+Var BusyImage
 
 !include "CageInstallerLanguages.nsh"
 !include "CageInstallerLanguageSelection.nsh"
@@ -343,8 +344,10 @@ Function SetDefaultInstallDirectory
   ${EndIf}
 FunctionEnd
 
-!macro CheckStopped FILE
-  ${If} ${FileExists} "$INSTDIR\${FILE}"
+; Records the first busy image in $BusyImage and leaves the decision to the caller.
+!macro ProbeStopped FILE
+  ${If} $BusyImage == ""
+  ${AndIf} ${FileExists} "$INSTDIR\${FILE}"
     ; Exclusive write access also detects images whose VM/controller has no window.
     ; Process exit can precede release of its executable's sharing lock.
     ; Retry sharing/lock violations briefly; never replace an image still in use.
@@ -370,12 +373,29 @@ FunctionEnd
     Pop $2
     Pop $1
     ${If} $0 == -1
-      StrCpy $HelperExit "application_file_in_use"
-      SetErrorLevel 2
-      Abort "$(CageSetupStop)"
+      StrCpy $BusyImage "${FILE}"
+    ${Else}
+      System::Call 'kernel32::CloseHandle(p r0)'
     ${EndIf}
-    System::Call 'kernel32::CloseHandle(p r0)'
   ${EndIf}
+!macroend
+
+!macro CheckStopped FILE
+  StrCpy $BusyImage ""
+  !insertmacro ProbeStopped "${FILE}"
+  ${If} $BusyImage != ""
+    StrCpy $HelperExit "application_file_in_use"
+    SetErrorLevel 2
+    Abort "$(CageSetupStop)"
+  ${EndIf}
+!macroend
+
+!macro ProbeApplicationStopped
+  StrCpy $BusyImage ""
+  !insertmacro ProbeStopped "Cage.exe"
+  !insertmacro ProbeStopped "resources\cage.exe"
+  !insertmacro ProbeStopped "resources\mihomo.exe"
+  !insertmacro ProbeStopped "resources\runtime\qemu\qemu-system-x86_64.exe"
 !macroend
 
 Function .onInit
@@ -678,6 +698,21 @@ Section "Cage" Main
     Abort "$(CageSetupDetail7)"
   ${EndIf}
   ${If} $ExistingInstall == "1"
+    ; Cage can be opened again while the payload unpacks. Windows lets detach
+    ; rename a running image, so the old App and controller would keep running
+    ; from the backup folder and the new App would attach to that controller.
+    !insertmacro InstallPhase "rechecking_running_application"
+    !insertmacro ProbeApplicationStopped
+    ${If} $BusyImage != ""
+      StrCpy $HelperExit "application_file_in_use"
+      Call WriteInstallDiagnostic
+      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+      Pop $0
+      Pop $1
+      RMDir /r "$StageDir"
+      SetErrorLevel 2
+      Abort "$(CageSetupStop)"
+    ${EndIf}
     !insertmacro InstallPhase "moving_previous_application"
     ; The installation folder itself stays; only its program and personal
     ; entries move, so kept data and open handles below it are untouched.

@@ -78,6 +78,9 @@ internal sealed class AppUpdater : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
+    // Starting the controller now would race the stop and installation.
+    public bool Installing => state.GetValueOrDefault("phase") as string == "installing";
+
     public Dictionary<string, object?> Handle(string operation)
     {
         if (Backend.ClientOnly)
