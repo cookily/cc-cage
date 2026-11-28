@@ -839,6 +839,10 @@ Section "Cage" Main
     Pop $0
   ${EndIf}
   !insertmacro InstallPhase "completed"
+  ; Release before the finish page: its Run option and the new shortcuts start
+  ; Cage, whose launch guard treats a held installation mutex as busy.
+  System::Call 'kernel32::CloseHandle(p $InstallationMutex)'
+  StrCpy $InstallationMutex ""
   SetErrorLevel 0
 SectionEnd
 
