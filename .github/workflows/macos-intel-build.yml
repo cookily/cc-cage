@@ -222,7 +222,7 @@ jobs:
       - name: Stage only public release files
         run: |
           version=$(tr -d '\r\n' < VERSION)
-          source_version=$(sed -n 's/^version=//p' scripts/fetch-proxy-core.sh)
+          source_version=$(node scripts/proxy-core.mjs get version)
           release="$PWD/_output/releases/$version"
           node scripts/release-version.mjs metadata macos-intel "$release/build-metadata.json"
           mkdir -p _output/ci-macos-release

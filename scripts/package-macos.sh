@@ -76,7 +76,7 @@ xcrun stapler validate "$release/$artifact"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$release/$artifact"
 
 # Distribute the corresponding unmodified Mihomo source beside its executable.
-core_version="$(sed -n 's/^version=//p' scripts/fetch-proxy-core.sh)"
+core_version="$(node scripts/proxy-core.mjs get version)"
 core_source="mihomo-$core_version-source.tar.gz"
 curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 \
   "https://github.com/MetaCubeX/mihomo/archive/refs/tags/$core_version.tar.gz" \
