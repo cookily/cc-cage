@@ -131,6 +131,8 @@ try {
     & (Join-Path $PSScriptRoot 'package-windows.ps1') @packageArguments
     $version = Get-CageVersion $repository
     $suffix = if ($Release) { '' } else { '-unsigned' }
+    Invoke-BuildTool 'node' @('scripts/package-size-report.mjs', (Join-Path $repository '_output/windows-amd64/app'), '--title', 'Windows amd64 application',
+        '--package', "$repository/_output/releases/$version/windows/Cage-$version-windows-amd64-setup$suffix.exe")
     Enter-CiPhase 'Install, update and uninstall with isolated data'
     & (Join-Path $PSScriptRoot 'test-windows-install.ps1') -Installer "$repository/_output/releases/$version/windows/Cage-$version-windows-amd64-setup$suffix.exe" -RequireSignedQemu:$Release
     if ($Release) {

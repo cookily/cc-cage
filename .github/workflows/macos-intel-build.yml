@@ -125,6 +125,8 @@ jobs:
         run: go test github.com/lima-vm/lima/v2/pkg/driver/qemu github.com/lima-vm/lima/v2/pkg/limatype github.com/lima-vm/lima/v2/pkg/limayaml github.com/containers/gvisor-tap-vsock/pkg/services/dns github.com/lima-vm/lima/v2/pkg/hostagent/dns github.com/lima-vm/lima/v2/pkg/networks/usernet github.com/lima-vm/sshocker/pkg/reversesshfs
       - name: Dependency licenses
         run: bash scripts/licenses --check
+      - name: Report what the application is made of
+        run: node scripts/package-size-report.mjs _output/Cage.app --title "macOS amd64 application"
       - name: Verify the application bundle
         run: |
           codesign --verify --deep --strict _output/Cage.app
