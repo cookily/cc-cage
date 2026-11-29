@@ -28,15 +28,7 @@ func (s *Server) diagnosticStatus(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, info)
 }
 func (s *Server) diagnosticEvent(w http.ResponseWriter, r *http.Request) {
-	s.diagnosticRateMu.Lock()
-	if time.Since(s.diagnosticWindow) > time.Minute {
-		s.diagnosticWindow = time.Now()
-		s.diagnosticCount = 0
-	}
-	s.diagnosticCount++
-	permitted := s.diagnosticCount <= 60
-	s.diagnosticRateMu.Unlock()
-	if !permitted {
+	if !s.diagnosticReports.admit(60, time.Minute, time.Now()) {
 		http.Error(w, "诊断上报过于频繁", http.StatusTooManyRequests)
 		return
 	}

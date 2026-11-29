@@ -90,9 +90,7 @@ type Server struct {
 	accountNetworks                                  accountNetworks
 	favoritesMu                                      sync.Mutex
 	diagnosticMu                                     sync.Mutex
-	diagnosticRateMu                                 sync.Mutex
-	diagnosticWindow                                 time.Time
-	diagnosticCount                                  int
+	diagnosticReports                                eventBudget
 	guestThemeMu                                     sync.Mutex
 	tickets                                          sessionTickets
 	browserControl                                   *browserClient
