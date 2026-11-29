@@ -418,6 +418,33 @@ func startTestConnectProxy(t *testing.T, hits *atomic.Int32) (addr string, stop 
 	return ln.Addr().String(), stop
 }
 
+// Mihomo opens both protocols on its mixed port. Reserve the pair until its
+// configuration is ready so a busy UDP port cannot disable the TCP listener.
+func reserveRelayTestPort(t *testing.T) (int, func()) {
+	t.Helper()
+	var bindErr error
+	for range 32 {
+		udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		tcp, err := net.Listen("tcp4", udp.LocalAddr().String())
+		if err != nil {
+			_ = udp.Close()
+			bindErr = err
+			continue
+		}
+		release := sync.OnceFunc(func() {
+			_ = tcp.Close()
+			_ = udp.Close()
+		})
+		t.Cleanup(release)
+		return tcp.Addr().(*net.TCPAddr).Port, release
+	}
+	t.Fatalf("could not reserve a loopback port for both TCP and UDP: %v", bindErr)
+	return 0, nil
+}
+
 func TestRelayGroupRealMihomoValidationAndFailover(t *testing.T) {
 	mihomoPath := findTestMihomo(t)
 	if mihomoPath == "" {
@@ -481,13 +508,7 @@ func TestRelayGroupRealMihomoValidationAndFailover(t *testing.T) {
 	}))
 	defer target.Close()
 
-	// Allocate a free port for Mihomo mixed-port.
-	probeLn, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mixedPort := probeLn.Addr().(*net.TCPAddr).Port
-	probeLn.Close()
+	mixedPort, releasePort := reserveRelayTestPort(t)
 
 	// Keep the Unix socket path short on every supported host.
 	sockDir, err := os.MkdirTemp("", "relay-")
@@ -557,6 +578,7 @@ func TestRelayGroupRealMihomoValidationAndFailover(t *testing.T) {
 	var mihomoLogs lockedBuffer
 	cmd.Stdout = &mihomoLogs
 	cmd.Stderr = &mihomoLogs
+	releasePort()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
