@@ -305,6 +305,21 @@ func TestScanWindowsClashMiProfiles(t *testing.T) {
 	}
 }
 
+func TestScanClashMiIncludesCurrentBeyondScanLimit(t *testing.T) {
+	root := t.TempDir()
+	var profiles []string
+	for i := 1; i <= 65; i++ {
+		filename := fmt.Sprintf("%d.yaml", i)
+		profiles = append(profiles, fmt.Sprintf(`{"id":%q,"remark":%q}`, filename, filename))
+		writeConfig(t, root, filepath.Join("profiles", filename), testNode)
+	}
+	writeConfig(t, root, "profiles.json", `{"current_id":"65.yaml","profiles":[`+strings.Join(profiles, ",")+`]}`)
+	configs := Scan([]Location{{Client: "Clash Mi", Directory: root, Layout: ClashMi}}, []byte("session"))
+	if len(configs) != 64 || !configs[0].Current || configs[0].Name != "65.yaml" || configs[0].Nodes != 1 {
+		t.Fatalf("expected the current profile among 64 scanned entries, got %s", mustJSON(t, configs))
+	}
+}
+
 func TestScanWindowsFlClashFollowClashDirectory(t *testing.T) {
 	data := t.TempDir()
 	writeConfig(t, filepath.Join(data, "com.follow", "clash"), "config.yaml", testNode)

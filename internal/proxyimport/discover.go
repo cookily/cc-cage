@@ -505,18 +505,16 @@ func Scan(locations []Location, key []byte) []Config {
 			if json.Unmarshal(data, &index) != nil || len(index.Profiles) == 0 {
 				continue
 			}
-			// Clash Mi uses its first profile when current_id names none.
-			current := index.Profiles[0].ID
-			for _, item := range index.Profiles {
+			// Put the current profile first so the scan limit includes it.
+			// Clash Mi falls back to its first entry for an unknown ID.
+			for i, item := range index.Profiles {
 				if item.ID == index.Current {
-					current = item.ID
+					copy(index.Profiles[1:i+1], index.Profiles[:i])
+					index.Profiles[0] = item
 					break
 				}
 			}
-			for i, item := range index.Profiles {
-				if i >= 64 {
-					break
-				}
+			for i, item := range index.Profiles[:min(64, len(index.Profiles))] {
 				ext := strings.ToLower(filepath.Ext(item.ID))
 				if filepath.Base(item.ID) != item.ID || strings.ContainsAny(item.ID, `/\\`) || (ext != ".yaml" && ext != ".yml") {
 					continue
@@ -525,7 +523,7 @@ func Scan(locations []Location, key []byte) []Config {
 				if name == "" {
 					name = "已保存的配置"
 				}
-				add(filepath.Join("profiles", item.ID), "", name, item.URL, item.ID == current)
+				add(filepath.Join("profiles", item.ID), "", name, item.URL, i == 0)
 			}
 		case Surge:
 			files, err := os.ReadDir(root)
