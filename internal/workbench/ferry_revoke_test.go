@@ -29,6 +29,7 @@ type limitFerry struct {
 	beat     func(w http.ResponseWriter)
 	events   func(w http.ResponseWriter, r *http.Request)
 	logout   int // logout answers this status (0: 200); -1 drops the connection
+	onLogout func()
 	logouts  int
 	polls    []string
 }
@@ -69,8 +70,11 @@ func newLimitFerry(t *testing.T) *limitFerry {
 			return
 		case "/cage/v1/logout":
 			f.logouts++
-			status := f.logout
+			status, before := f.logout, f.onLogout
 			f.mu.Unlock()
+			if before != nil {
+				before()
+			}
 			if status == -1 {
 				hj, _ := w.(http.Hijacker)
 				conn, _, _ := hj.Hijack()
@@ -169,6 +173,14 @@ func TestFerryDeviceLimitListsTheComputers(t *testing.T) {
 	if strings.Contains(w.Body.String(), "correct horse") {
 		t.Fatal("the password came back")
 	}
+	// With a job running (a cleanup, a new link) no sign-in starts: its
+	// exits could not be imported.
+	f.full = false
+	s.setJobForTest(Job{ID: "cleanup", Kind: "proxy", Running: true})
+	if w := request(s, "POST", "/api/ferry/login", s.origin, string(body), true); w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "device_limit") || loadFerryState(s.profile).Session != "" {
+		t.Fatal(w.Code, w.Body.String(), loadFerryState(s.profile))
+	}
+	s.setJobForTest(Job{})
 	if err := ferryStatusError(http.StatusForbidden, []byte(`{"error":"upgrade_required"}`)); err.Error() != "这个 Ferry 账号需要新版 Cage" {
 		t.Fatal(err)
 	}
@@ -246,7 +258,17 @@ func TestFerryRevokedForgetsTheSignInAndCleansUp(t *testing.T) {
 	if status := ferryStatusOf(t, s); status["revoked"] != true || status["signed_in"] != false || status["cleanup"] != true {
 		t.Fatalf("%v", status)
 	}
-	// 401 session_ended only ends the sign-in: the exits stay.
+	// 401 session_ended only ends the sign-in: the exits stay. So does 401
+	// revoked without a limit: the exits are the account's and still work.
+	for _, code := range []string{"session_ended", "revoked"} {
+		unlimited := saved
+		unlimited.MaxDevices = 0
+		_ = saveFerryState(s.profile, unlimited)
+		s.ferryTakeReport("session-1", http.StatusUnauthorized, ferryReport{Error: code}, true)
+		if got := loadFerryState(s.profile); got.Session != "" || !got.SessionEnded || got.Revoked != 0 || got.Cleanup || got.Source != "ferry" || len(got.Exits) != 1 || runs.Load() != 1 {
+			t.Fatalf("%s: %+v", code, got)
+		}
+	}
 	saved.Revoked, saved.Cleanup = 0, false
 	_ = saveFerryState(s.profile, saved)
 	f.beat = func(w http.ResponseWriter) {
@@ -446,13 +468,34 @@ func TestFerryLogoutOfALimitedAccount(t *testing.T) {
 	if got := loadFerryState(s.profile); got.Session != "" || !got.Cleanup || got.Exits != nil || runs.Load() != 1 || s.ferryRevokedAt.Load() != 0 {
 		t.Fatalf("%+v runs=%d", got, runs.Load())
 	}
+	// Ferry ends the session at the sign-out and wakes the long poll, whose
+	// news may come first: the sign-out still cleans up, and is no 「失效」.
+	for _, limit := range []int{2, 0} {
+		raced := signedIn
+		raced.MaxDevices = limit
+		_ = saveFerryState(s.profile, raced)
+		f.mu.Lock()
+		f.onLogout = func() { s.ferryTakeReport("session-1", http.StatusUnauthorized, ferryReport{Error: "session_ended"}, true) }
+		f.mu.Unlock()
+		before := runs.Load()
+		if w := request(s, "POST", "/api/ferry/logout", s.origin, "{}", true); w.Code != http.StatusOK {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		got := loadFerryState(s.profile)
+		if got.Session != "" || got.SessionEnded || got.Cleanup != (limit > 0) || limit > 0 && runs.Load() != before+1 {
+			t.Fatalf("limit %d: %+v", limit, got)
+		}
+	}
+	f.mu.Lock()
+	f.onLogout = nil
+	f.mu.Unlock()
 	signedIn.MaxDevices = 0
 	_ = saveFerryState(s.profile, signedIn)
 	f.logout = -1
 	if w := request(s, "POST", "/api/ferry/logout", s.origin, "{}", true); w.Code != http.StatusOK {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if got := loadFerryState(s.profile); got.Session != "" || got.Cleanup || got.Source != "ferry" || len(got.Exits) != 1 || runs.Load() != 1 {
+	if got := loadFerryState(s.profile); got.Session != "" || got.Cleanup || got.Source != "ferry" || len(got.Exits) != 1 || runs.Load() != 2 {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -539,9 +582,8 @@ func TestFerryCageOnlySubscription(t *testing.T) {
 	}
 	// Signed in: the long poll brings this computer's own link.
 	_ = saveFerryState(s.profile, ferryState{Source: "ferry", Session: "session-1"})
-	s.ferryCageOnlyFailure("更新订阅", managedproxy.ErrSubscriptionCageOnly, p, 0)
-	if loadFerryState(s.profile).SubscriptionOff {
-		t.Fatal("marked a signed-in computer")
+	if f := s.ferryCageOnlyFailure("更新订阅", managedproxy.ErrSubscriptionCageOnly, p, 0); f != nil || loadFerryState(s.profile).SubscriptionOff {
+		t.Fatal("a signed-in computer told to sign in")
 	}
 	if raw, _ := os.ReadFile(filepath.Join(s.profile, "ferry.json")); strings.Contains(string(raw), "private-token") {
 		t.Fatal("the link reached ferry.json")

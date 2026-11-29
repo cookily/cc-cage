@@ -462,6 +462,13 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ferryRememberTyped(in.Server, in.Username)
+	// The exits are imported by a job: with one running (a cleanup after this
+	// computer was signed out, a new link), signing in now would leave a
+	// session without its exits.
+	if s.busy() {
+		http.Error(w, errJobBusy.Error(), http.StatusConflict)
+		return
+	}
 	reply, err := s.ferrySignIn(r.Context(), in.Server, in.Username, in.Password)
 	if err != nil {
 		var fe *ferryError
@@ -584,6 +591,13 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 	state := loadFerryState(s.profile)
 	reply, err := ferryPostLogin(ctx, client, login, username, password, state.Session, s.ferryDevice(), ferryDeviceName())
 	if err != nil {
+		// An answer Cage cannot use still took a place: give it back (best
+		// effort; signing in again here gets the same place anyway).
+		if reply.Session != "" {
+			if logout, e := ferryEndpoint(server, "cage/v1/logout"); e == nil {
+				_, _, _ = ferryRequest(ctx, client, logout, reply.Session, []byte("{}"))
+			}
+		}
 		return ferryLoginReply{}, err
 	}
 	if _, err := s.ferryUpdateState(func(state *ferryState) bool {
@@ -634,7 +648,9 @@ func ferryPostLogin(ctx context.Context, client *http.Client, endpoint, username
 		return ferryLoginReply{}, errors.New("Ferry 的回答无法识别")
 	}
 	if err := reply.check(); err != nil {
-		return ferryLoginReply{}, err
+		// Ferry signed the computer in all the same (a place of a limited
+		// account): the session goes back with the error, to be signed out.
+		return ferryLoginReply{Session: reply.Session}, err
 	}
 	return reply, nil
 }

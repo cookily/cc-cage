@@ -37,7 +37,10 @@ type ferryReport struct {
 // replaced it while the answer was on its way, or this answer ended it).
 // events: the answer is the long poll's, whose state it keeps.
 func (s *Server) ferryTakeReport(sent string, status int, answer ferryReport, events bool) bool {
-	if status == http.StatusUnauthorized && answer.Error == "revoked" {
+	// Signed out from elsewhere. Without a limit of computers the exits are
+	// the account's and keep working (Ferry ends the session only): that is
+	// an ended session, as before limits.
+	if status == http.StatusUnauthorized && answer.Error == "revoked" && loadFerryState(s.profile).MaxDevices > 0 {
 		s.ferryRevoked(sent, true)
 		return false
 	}
@@ -182,6 +185,19 @@ func (s *Server) ferryEventsSync() {
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
 	e.cancel = cancel
 	go s.ferryListen(ctx, want)
+}
+
+// ferryEventsStop stops the long poll; the next ferryEventsSync starts it
+// again while there is a session.
+func (s *Server) ferryEventsStop() {
+	e := &s.ferryEvents
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	e.session = ""
 }
 
 // ferryListen polls until the session changes or Cage closes.

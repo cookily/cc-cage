@@ -162,6 +162,9 @@ func (s *Server) ferryLogout(w http.ResponseWriter, r *http.Request) {
 	state := loadFerryState(s.profile)
 	limited := state.MaxDevices > 0 && state.Session != ""
 	reached := false
+	// The long poll stops first: Ferry wakes it with the session's end at
+	// once, and that news is this very sign-out.
+	s.ferryEventsStop()
 	if state.Session != "" && state.Server != "" {
 		if endpoint, err := ferryEndpoint(state.Server, "cage/v1/logout"); err == nil {
 			if client, err := ferryClientFor(s); err == nil {
@@ -175,16 +178,19 @@ func (s *Server) ferryLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	if limited {
 		if !reached {
+			s.ferryEventsSync() // Still signed in: listening again.
 			http.Error(w, "无法连接 Ferry，未退出", http.StatusBadGateway)
 			return
 		}
-		s.ferryRevoked(state.Session, false)
+		s.ferryRevokedAs(state.Session, false, true)
 		s.ferryStatus(w, r)
 		return
 	}
 	if _, err := s.ferryUpdateState(func(st *ferryState) bool {
-		if st.Session != state.Session {
-			return false // Signed in again meanwhile: that session stays.
+		// Signed in again meanwhile: that session stays. One a report heard
+		// had ended (this sign-out) is signed out as well, not 「失效」.
+		if st.Session != state.Session && st.Session != "" {
+			return false
 		}
 		st.Session, st.SessionEnded, st.AccountOff, st.Events = "", false, "", ""
 		return true

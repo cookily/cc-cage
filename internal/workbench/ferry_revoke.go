@@ -98,14 +98,21 @@ func (s *Server) ferryRevokeDevice(w http.ResponseWriter, r *http.Request) {
 }
 
 // ferryRevoked: Ferry signed this computer out of a limited account (401
-// revoked), or the user did here (退出 Ferry). The answer is about the session
-// sent: one that a sign-in has replaced since is not this computer's any more,
-// and its news must not remove what the new sign-in brought. notify: the page
-// says so once (not when the user signed out here). Reports whether it applied.
+// revoked), or the user did here (退出 Ferry, own). The answer is about the
+// session sent: one that a sign-in has replaced since is not this computer's
+// any more, and its news must not remove what the new sign-in brought. The
+// user's own sign-out also applies when that session ended meanwhile: Ferry
+// ends it at the sign-out and tells the long poll or a report at once, which
+// may come first. notify: the page says so once (not when the user signed out
+// here). Reports whether it applied.
 func (s *Server) ferryRevoked(sent string, notify bool) bool {
+	return s.ferryRevokedAs(sent, notify, false)
+}
+
+func (s *Server) ferryRevokedAs(sent string, notify, own bool) bool {
 	applied := false
 	if _, err := s.ferryUpdateState(func(st *ferryState) bool {
-		if sent == "" || st.Session != sent {
+		if sent == "" || st.Session != sent && !(own && st.Session == "") {
 			return false
 		}
 		st.Session, st.SessionEnded, st.AccountOff, st.ExitsRev, st.Events = "", false, "", "", ""
@@ -136,7 +143,8 @@ func (s *Server) ferryRevoked(sent string, notify bool) bool {
 // Ferry does not know it is there. Signing in again gives it a place and its
 // own subscription; the card says 需要重新登录 Ferry. nil for any other failure.
 func (s *Server) ferryCageOnlyFailure(lead string, err error, p managedproxy.Store, index int) *usererror.Failure {
-	if !errors.Is(err, managedproxy.ErrSubscriptionCageOnly) {
+	// Signed in: this computer has its own link, which the long poll brings.
+	if !errors.Is(err, managedproxy.ErrSubscriptionCageOnly) || loadFerryState(s.profile).Session != "" {
 		return nil
 	}
 	if index >= 0 {
@@ -332,6 +340,12 @@ func (s *Server) ferryCleanUp() (err error) {
 		if p, err = managedproxy.Load(s.profile); err != nil {
 			return err
 		}
+	}
+	// Signed in again while the route moved (the sign-in waits for no job
+	// to run, but this one may have started first): the source is the new
+	// sign-in's.
+	if now := loadFerryState(s.profile); !now.Cleanup || now.Revoked != state.Revoked {
+		return nil
 	}
 	if index := ferrySourceIndex(p, state); index >= 0 {
 		if err := s.changeProxy("delete", proxyInput{ID: p.Sources[index].ID}, nil); err != nil {
