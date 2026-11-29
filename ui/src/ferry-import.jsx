@@ -126,8 +126,10 @@ export function FerryImport({ proxy, busy, onChanged }) {
               {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode && !exitDown ? "重新选择前置" : "恢复")}
             </button>
           )}
-          {known?.signed_in && <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>}
-          <button type="button" disabled={busy || working || !known} onClick={() => setOpen(true)}>{tr("登录 Ferry")}</button>
+          {/* One button that also says whether this computer is signed in. */}
+          {known?.signed_in
+            ? <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>
+            : <button type="button" disabled={busy || working || !known} onClick={() => setOpen(true)}>{tr("登录 Ferry")}</button>}
         </div>
       </div>
       {state && (
