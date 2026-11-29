@@ -127,6 +127,9 @@
   margin: 24px 0 8px;
 }
 .account-recovery-ferry {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   text-align: left;
   font-size: 13px;
   line-height: 1.6;
@@ -136,6 +139,7 @@
   background: var(--soft, rgba(127, 127, 127, 0.08));
 }
 .account-recovery-ferry p { margin: 0; }
+.account-recovery-ferry > svg { flex: none; margin-top: 2px; color: var(--warning, #af7a22); }
 .account-recovery-warning { color: var(--danger, #b33d36); margin-top: 6px !important; }
 .account-recovery-note {
   font-size: 12px;

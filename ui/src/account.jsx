@@ -16,6 +16,7 @@ import {
   LockKeyhole,
   LogOut,
   Settings,
+  TriangleAlert,
 } from "lucide-react";
 import { api, native, nativeAvailable, writeClipboard } from "./api";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
@@ -459,9 +460,11 @@ function RecoveryKeyScreen({ ferry = false }) {
       <h1>{recovery.reset ? tr("密码已重置") : tr("保存你的恢复密钥")}</h1>
       <p className="account-entry-intro">{recovery.reset && tr("请保存新的恢复密钥。")}{tr("账户：")}{recovery.username}</p>
       {ferry && <div className="account-recovery-ferry" role="note">
-        <p><strong>{tr("Cage 密码：同 Ferry 密码")}</strong></p>
-        <p>{tr("之后改其中一个，另一个不会跟着改。")}</p>
-        <p className="account-recovery-warning">{tr("Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。")}</p>
+        <TriangleAlert size={17} aria-hidden="true" />
+        <div>
+          <p>{tr("从 Ferry 配置时，Cage 初始密码将配置为与 Ferry 密码相同")}</p>
+          <p className="account-recovery-warning">{tr("Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。")}</p>
+        </div>
       </div>}
       <label className="account-field">{tr("恢复密钥")}<textarea aria-label={tr("恢复密钥")} readOnly value={recovery.key} rows={4} spellCheck={false} autoComplete="off" onFocus={(event) => event.target.select()} /></label>
       <div className="account-recovery-actions">
