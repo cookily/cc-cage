@@ -39,7 +39,11 @@ internal sealed class MainWindow : Form
     public MainWindow()
     {
         nativeInput = new NativeInput(value => Script("window.dispatchEvent(new CustomEvent('cage-native-input',{detail:" + JsonSerializer.Serialize(value) + "}));"));
-        Activated += (_, _) => PublishFocus(true);
+        Activated += (_, _) => {
+            PublishFocus(true);
+            // The page can release the native field while the window is inactive.
+            if (ActiveControl == nativeInput && !nativeInput.Visible) web.Focus();
+        };
         Deactivate += (_, _) => { PublishFocus(false); Script("window.dispatchEvent(new Event('cage-window-deactivated'));"); };
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
         Text = "Cage lite";
