@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyWorkingChain, chainCandidates, orderedExits, restoreFerryChain } from "./ferry-chain.mjs";
+import { applyWorkingChain, chainCandidates, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
 
 // The customer's case (2026-11-29): Ferry lists its VLESS exit first, which
 // no paid airport node carries; the Shadowsocks exit works.
@@ -72,6 +72,27 @@ test("an apply job that ran and failed (its network check) is that pair's failur
     probe: async ({ exit }) => { if (exit.id === "vless") throw new Error("REALITY 认证失败"); },
   });
   assert.equal(chosen.exit.id, "ss");
+});
+
+// A route job refused before applying (or rolled back) leaves the previous
+// route: its exit may answer, but that is not this pair working.
+test("a failed apply that left another route in place is not probed", async () => {
+  const pairs = chainCandidates({ exits: orderedExits(ferryNodes, ferryExits), candidates: relays, results });
+  let route = ["old"];
+  const probed = [];
+  const chosen = await applyWorkingChain({
+    pairs,
+    apply: async ({ relay, exit }) => {
+      if (exit.id === "vless") throw Object.assign(new Error("节点校验失败"), { jobEnded: true });
+      route = [relay.node.id, exit.id];
+    },
+    probe: async (pair) => { probed.push(pair.exit.id); },
+    inEffect: async (pair) => routeIs({ route }, pair),
+  });
+  assert.deepEqual(probed, ["ss"]);
+  assert.equal(chosen.exit.id, "ss");
+  assert.equal(routeIs({ route: ["au", "ss"] }, pairs[1]), true);
+  assert.equal(routeIs({ route: ["ss"] }, pairs[1]), false);
 });
 
 // The restore without a password, on the customer's case: the VLESS exit in

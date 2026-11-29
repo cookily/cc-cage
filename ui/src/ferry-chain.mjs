@@ -48,17 +48,27 @@ export function chainCandidates({ exits, candidates, results, maxRelays = 3, max
   return pairs;
 }
 
+// routeIs: the applied route is exactly relay → exit.
+export function routeIs(proxy, { relay, exit }) {
+  const route = proxy?.route || [];
+  return route.length === 2 && route[0] === relay.node.id && route[1] === exit.id;
+}
+
 // applyWorkingChain applies each pair in turn and keeps the first whose exit
 // answers through its relay; null when none does. An apply job that ran and
 // failed (jobEnded: with the environment running, the job checks the network
 // through the new chain) is that pair's failure; any other failure to apply
-// (another job running) stops the search.
-export async function applyWorkingChain({ pairs, apply, probe }) {
+// (another job running) stops the search. After a failed job the pair is
+// probed only when inEffect says the route is the pair's: a job refused
+// before applying, or rolled back, leaves the previous route, whose exit
+// may answer and would be taken for this pair.
+export async function applyWorkingChain({ pairs, apply, probe, inEffect = async () => true }) {
   for (const pair of pairs) {
     try {
       await apply(pair);
     } catch (e) {
       if (!e?.jobEnded) throw e;
+      if (!(await inEffect(pair).catch(() => false))) continue;
     }
     try {
       await probe(pair);
@@ -95,6 +105,7 @@ export async function restoreFerryChain(api, runJob) {
     pairs,
     apply: ({ relay, exit }) => runJob("route", { node_ids: [relay.node.id, exit.id] }),
     probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+    inEffect: async (pair) => routeIs(await api("/proxy"), pair),
   });
   if (!chosen) {
     // Keep the network working through the best relay alone.

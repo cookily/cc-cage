@@ -4,7 +4,7 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits, routeIs } from "./ferry-chain.mjs";
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
@@ -207,10 +207,12 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         pairs,
         apply: ({ relay, exit }) => proxyJob("route", { node_ids: [relay.node.id, exit.id] }),
         probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+        inEffect: async (pair) => routeIs(await api("/proxy"), pair),
       });
       if (!chosen) {
-        // Keep the network working through the best relay alone.
-        await proxyJob("select", { node_id: pairs[0].relay.node.id });
+        // Keep the network working through the best relay alone. Its own
+        // failure would hide why: no pair reached a Ferry exit.
+        await proxyJob("select", { node_id: pairs[0].relay.node.id }).catch(() => {});
         throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
       const { relay, exit, region } = chosen;
