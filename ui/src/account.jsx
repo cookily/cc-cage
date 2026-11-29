@@ -195,6 +195,12 @@ function PasswordField({
 export function AccountGate({ children }) {
   const tr = useTranslation();
   const { account, error: connectionError, refresh, act, deviceSupport, deviceAction, setDeviceNotice, recovery } = useAccount();
+  // The Ferry first run waits here while its new account's recovery key is
+  // shown, then goes on with its steps.
+  const recoveryWaiters = useRef([]);
+  useEffect(() => {
+    if (!recovery) recoveryWaiters.current.splice(0).forEach((resolve) => resolve());
+  }, [recovery]);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -262,14 +268,19 @@ export function AccountGate({ children }) {
   if (setupMode === "ferry") return (
     <main className="account-gate">
       <StartupBrand label={tr("首次设置")} />
-      <FerrySetup
-        account={account}
-        act={act}
-        rememberLogin={rememberAfterCreate}
-        onBack={() => setSetupMode(null)}
-        onManual={() => setSetupMode("done")}
-        onDone={() => setSetupMode("done")}
-      />
+      {recovery && <RecoveryKeyScreen ferry />}
+      {/* Kept mounted under the recovery key: its steps wait for it. */}
+      <div style={{ display: recovery ? "none" : "contents" }}>
+        <FerrySetup
+          account={account}
+          act={act}
+          rememberLogin={rememberAfterCreate}
+          waitRecovery={() => new Promise((resolve) => recoveryWaiters.current.push(resolve))}
+          onBack={() => setSetupMode(null)}
+          onManual={() => setSetupMode("done")}
+          onDone={() => setSetupMode("done")}
+        />
+      </div>
     </main>
   );
   if (recovery) return <RecoveryKeyScreen />;
@@ -433,15 +444,25 @@ export function AccountGate({ children }) {
   );
 }
 
-function RecoveryKeyScreen() {
+// RecoveryKeyScreen shows a new recovery key once. In the Ferry first run
+// (ferry) it sits inside that run's page and says what the password is and
+// what losing it and the key costs, since the customer never chose a Cage
+// password of their own.
+function RecoveryKeyScreen({ ferry = false }) {
   const tr = useTranslation();
   const { recovery, dismissRecovery } = useAccount();
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState("");
-  return <main className="account-gate">
+  const Frame = ferry ? "div" : "main";
+  return <Frame className={ferry ? undefined : "account-gate"} style={ferry ? { display: "contents" } : undefined}>
     <section className="account-entry account-recovery" aria-label={tr("保存恢复密钥")}>
       <h1>{recovery.reset ? tr("密码已重置") : tr("保存你的恢复密钥")}</h1>
       <p className="account-entry-intro">{recovery.reset && tr("请保存新的恢复密钥。")}{tr("账户：")}{recovery.username}</p>
+      {ferry && <div className="account-recovery-ferry" role="note">
+        <p><strong>{tr("Cage 密码：同 Ferry 密码")}</strong></p>
+        <p>{tr("之后改其中一个，另一个不会跟着改。")}</p>
+        <p className="account-recovery-warning">{tr("Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。")}</p>
+      </div>}
       <label className="account-field">{tr("恢复密钥")}<textarea aria-label={tr("恢复密钥")} readOnly value={recovery.key} rows={4} spellCheck={false} autoComplete="off" onFocus={(event) => event.target.select()} /></label>
       <div className="account-recovery-actions">
         <button className="quiet-button" onClick={async () => {
@@ -464,9 +485,9 @@ function RecoveryKeyScreen() {
       {notice && <p className="field-help" role="status">{tr(notice)}</p>}
       <p className="field-help">{tr("完整密钥仅在此处显示。关闭或刷新后，可验证账户密码重新生成；重新生成后旧密钥失效。")}{recovery.reset && tr("原来的资料和 Claude 登录状态已保留，Cage lite 的记住我和快捷解锁已关闭，请用新密码登录后重新设置。")}</p>
       <label className="account-device-option check-line"><input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} /><span>{tr("我已安全保存完整恢复密钥")}</span></label>
-      <button className="primary account-submit" disabled={!saved} onClick={dismissRecovery}>{recovery.reset ? tr("返回登录") : tr("继续使用 Cage lite")}</button>
+      <button className="primary account-submit" disabled={!saved} onClick={dismissRecovery}>{recovery.reset ? tr("返回登录") : ferry ? tr("继续配置") : tr("继续使用 Cage lite")}</button>
     </section>
-  </main>;
+  </Frame>;
 }
 
 function AccountRecovery({ onBack, onReset }) {

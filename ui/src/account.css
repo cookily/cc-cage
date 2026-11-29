@@ -126,6 +126,17 @@
   font-size: 12px;
   margin: 24px 0 8px;
 }
+.account-recovery-ferry {
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 12px 0 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--soft, rgba(127, 127, 127, 0.08));
+}
+.account-recovery-ferry p { margin: 0; }
+.account-recovery-warning { color: var(--danger, #b33d36); margin-top: 6px !important; }
 .account-recovery-note {
   font-size: 12px;
   line-height: 1.6;
