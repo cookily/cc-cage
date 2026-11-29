@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -662,18 +660,12 @@ func (s *Server) writeHostToolsConfig(ctx context.Context, token, action string)
 	if err != nil {
 		return err
 	}
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec python3 - computer "+action)
-	cmd.Stdin = strings.NewReader(hostToolsConfigInput(entry))
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && stderr.Len() > 0 {
-			return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
-		}
-		return err
+	// Repeated every minute for profiles created meanwhile.
+	_, stderr, err := s.guestSharedInput(ctx, "exec python3 - computer "+action, []byte(hostToolsConfigInput(entry)), 64<<10)
+	if err != nil && strings.TrimSpace(stderr) != "" {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr))
 	}
-	return nil
+	return err
 }
 
 // hostToolsConfigInput is the script preceded by the values it reads back

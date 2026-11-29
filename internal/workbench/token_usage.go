@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -219,15 +218,12 @@ func (s *Server) readTokenUsage(ctx context.Context, cutoff float64, scan bool) 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, _ := json.Marshal(input)
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec "+tokenUsageCommand())
-	cmd.Stdin = strings.NewReader(string(data))
-	var output bytes.Buffer
-	cmd.Stdout = &boundedStatusWriter{buffer: &output, remaining: 4 << 20}
-	cmd.WaitDelay = 2 * time.Second
-	if err := cmd.Run(); err != nil {
+	// Collected every minute while the environment runs.
+	output, _, err := s.guestSharedInput(ctx, "exec "+tokenUsageCommand(), data, 4<<20)
+	if err != nil {
 		return result, err
 	}
-	if err := json.Unmarshal(output.Bytes(), &result); err != nil {
+	if err := json.Unmarshal(output, &result); err != nil {
 		return result, err
 	}
 	return result, nil

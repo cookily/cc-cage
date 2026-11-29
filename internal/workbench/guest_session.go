@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -322,4 +323,41 @@ func (s *Server) guestQuick(ctx context.Context, script string) ([]byte, error) 
 		return nil, fmt.Errorf("guest control script: exit status %d", reply.code)
 	}
 	return reply.stdout, nil
+}
+
+// guestSharedInput is guestQuick for a script that reads standard input and
+// may answer with up to limit bytes. Like guestQuick it is for idempotent
+// scripts that do not depend on environment changed after the connection was
+// opened; what runs once a minute should not open an SSH session each time.
+func (s *Server) guestSharedInput(ctx context.Context, script string, input []byte, limit int) (stdout []byte, stderr string, err error) {
+	// The guest keeps a little more than the limit, so that an answer over
+	// it can be told from one that fits exactly.
+	reply, sent, err := s.controlSession.runInput(ctx, s.lifetimeContext(), s.guestSessionCommand, script, input, limit+256)
+	if !sent {
+		var output bytes.Buffer
+		var captured fileControlStderr
+		cmd := s.guestSharedInputCommand(ctx, script)
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stdout = &boundedStatusWriter{buffer: &output, remaining: limit}
+		cmd.Stderr = &captured
+		cmd.WaitDelay = 2 * time.Second
+		err = cmd.Run()
+		return output.Bytes(), string(captured.data), err
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if len(reply.stdout) > limit {
+		return nil, string(reply.stderr), errors.New("guest control response exceeded its limit")
+	}
+	if reply.code != 0 {
+		return reply.stdout, string(reply.stderr), fmt.Errorf("guest control script: exit status %d", reply.code)
+	}
+	return reply.stdout, string(reply.stderr), nil
+}
+
+// guestSharedInputCommand runs the script on a connection of its own, in the
+// shell the shared connection would have used.
+func (s *Server) guestSharedInputCommand(ctx context.Context, script string) *exec.Cmd {
+	return s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec /bin/bash --noprofile --norc -c "+shellescape.Quote(script))
 }
