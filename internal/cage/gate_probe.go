@@ -352,15 +352,6 @@ func coreInterfaceDialRefused(since time.Time) bool {
 	return false
 }
 
-func interfaceDialRefusedError(reported []string) error {
-	reason := "代理核心经本机网卡连接代理节点时被 Windows 拒绝（核心日志：connectex: The requested address is not valid in its context，Winsock 错误 10049）；本次检测的 TLS 连接也在收到响应前中断"
-	if len(reported) > 0 {
-		reason += "；" + strings.Join(reported, "；")
-	}
-	next := "常见原因是代理核心绑定的本机网卡在当前网络下无法发起连接，也可能是节点域名被解析为无效地址（如 0.0.0.0）。如果拨号失败来自所选节点，更换加密 DNS 端点、开启“TLS ClientHello 分段传输兼容模式”或修改 client-fingerprint 都不会有帮助。可在“诊断”中重启 Cage 核心，或重新连接当前网络、改用有线网络后重试；仍失败时请导出诊断包反馈；外网保持关闭。"
-	return usererror.New("本机网卡连接代理节点", reason, next, ErrInterfaceDialRefused)
-}
-
 // proxyReaches reports whether one GET to endpoint returned HTTP 204 through
 // the client, and otherwise whether the request timed out.
 func proxyReaches(ctx context.Context, client *http.Client, endpoint string) (reached, timedOut bool) {
