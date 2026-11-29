@@ -365,7 +365,8 @@ function Test-WindowsRepositoryLink {
     if (-not $item -or -not $target) { return $false }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         $resolved = $item.ResolveLinkTarget($true)
-        return $null -ne $resolved -and $resolved.Exists
+        $comparison = if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        return $null -ne $resolved -and $resolved.Exists -and $resolved.FullName.Equals($target.FullName, $comparison)
     }
     # A hard link, or a copy, is usable only while it matches the target.
     # Git replaces an updated target with a new file, leaving old hard links stale.

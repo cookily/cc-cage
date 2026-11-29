@@ -15,21 +15,45 @@ if ($links.Count -eq 0) {
     Write-Host 'No Git symbolic links were found in this checkout.'
     return
 }
-if ($Undo) {
-    $git = Get-BuildCommand @('git')
-    # Git removes each file before writing it, so the shared targets are kept.
-    Invoke-BuildTool $git (@('-C', $Repository, 'restore', '--') + @($links | ForEach-Object { $_.Path }))
-    Write-Host "Restored $($links.Count) link entries to the state recorded by Git."
-    return
-}
+$git = Get-BuildCommand @('git')
+$backupRoot = $null
 $restored = @(foreach ($link in $links) {
-    if (Test-WindowsRepositoryLink $link) { continue }
+    $targetMatches = Test-WindowsRepositoryLink $link
+    if ($targetMatches -and -not $Undo) { continue }
     $target = Get-Item -LiteralPath $link.Destination -Force -ErrorAction SilentlyContinue
-    if (-not $target) { throw "The target of $($link.Path) is missing: $($link.Target)" }
-    if (Test-Path -LiteralPath $link.Source -PathType Container) {
-        $existing = Get-Item -LiteralPath $link.Source -Force
-        if (-not ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Refusing to replace the directory $($link.Path)." }
+    if (-not $Undo -and -not $target) { throw "The target of $($link.Path) is missing: $($link.Target)" }
+
+    try { $existing = Get-Item -LiteralPath $link.Source -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { $existing = $null }
+    if ($existing) {
+        $reparse = $existing.Attributes -band [IO.FileAttributes]::ReparsePoint
+        if ($existing -is [IO.DirectoryInfo] -and -not $reparse) { throw "Refusing to replace the directory $($link.Path)." }
+        # Git's placeholder is exactly the UTF-8 target path. A stale hard link
+        # and an independently edited file can have identical metadata.
+        $placeholder = -not $reparse -and $existing.Length -eq [Text.Encoding]::UTF8.GetByteCount($link.Target) -and
+            [IO.File]::ReadAllText($link.Source).Equals($link.Target, [StringComparison]::Ordinal)
+        if (-not $targetMatches -and -not $placeholder) {
+            if ($reparse) { throw "The working link $($link.Source) points somewhere other than its Git target. Move that link aside, then run this command again." }
+            if (-not $backupRoot) {
+                $gitDirectory = & $git -C $Repository rev-parse --absolute-git-dir
+                $backupRoot = Join-Path $gitDirectory 'cage-link-backups' ([guid]::NewGuid().ToString('N'))
+            }
+            # A sibling backup would be packaged along with the Lima templates.
+            $backup = Join-Path $backupRoot $link.Path
+            [void][IO.Directory]::CreateDirectory((Split-Path $backup -Parent))
+            [IO.File]::Copy($link.Source, $backup)
+            Write-Warning "Preserved the previous working copy of $($link.Path) at $backup."
+        } elseif ($Undo -and $existing -is [IO.DirectoryInfo]) {
+            # Remove only the junction; git restore treats a directory as a tree.
+            [IO.Directory]::Delete($link.Source)
+        }
     }
+    if ($Undo) {
+        # Git unlinks the old file before writing, preserving its hard-link target.
+        Invoke-BuildTool $git @('-C', $Repository, 'restore', '--', $link.Path)
+        continue
+    }
+
     if ($target -is [IO.DirectoryInfo]) {
         Remove-Item -LiteralPath $link.Source -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Junction -Path $link.Source -Target $target.FullName | Out-Null
@@ -41,6 +65,10 @@ $restored = @(foreach ($link in $links) {
     }
     $link.Path
 })
+if ($Undo) {
+    Write-Host "Restored $($links.Count) link entries to the state recorded by Git."
+    return
+}
 Assert-WindowsRepositoryLinks $Repository
 if ($restored.Count -eq 0) {
     Write-Host "All $($links.Count) Git symbolic links already match their targets."

@@ -53,6 +53,34 @@ try {
     if ([IO.File]::ReadAllText($image) -ne "images: [updated]`n") { throw 'Undo changed the shared link target.' }
     Assert-LinksRejected $root 'undone links'
 
+    $repair = Join-Path $PSScriptRoot 'link-windows.ps1'
+    foreach ($undo in @($false, $true)) {
+        $localContent = "locally edited template (undo=$undo)"
+        [IO.File]::WriteAllText($link, $localContent)
+        & $repair -Repository $root -Undo:$undo
+        $backups = @(Get-ChildItem -LiteralPath (Join-Path $root '.git/cage-link-backups') -Recurse -File -Filter 'debian.yaml' |
+            Where-Object { [IO.File]::ReadAllText($_.FullName) -ceq $localContent })
+        if ($backups.Count -ne 1) { throw "Lost the local edit during repair (undo=$undo)." }
+        if (-not $undo) {
+            Assert-WindowsRepositoryLinks $root
+            & $repair -Repository $root -Undo
+        } elseif ([IO.File]::ReadAllText($link) -ne '_images/debian.yaml') {
+            throw 'Undo did not restore the placeholder after preserving the local edit.'
+        }
+    }
+
+    # Junctions exercise the reparse-point branch on Windows without symlink privileges.
+    $expected = New-Item -ItemType Directory -Path (Join-Path $plain 'expected')
+    $other = New-Item -ItemType Directory -Path (Join-Path $plain 'other')
+    $alias = Join-Path $plain 'alias'
+    $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+    $directoryLink = [pscustomobject]@{ Source = $alias; Destination = $expected.FullName }
+    New-Item -ItemType $type -Path $alias -Target $other.FullName | Out-Null
+    if (Test-WindowsRepositoryLink $directoryLink) { throw 'A link to a different existing directory passed.' }
+    [IO.Directory]::Delete($alias)
+    New-Item -ItemType $type -Path $alias -Target $expected.FullName | Out-Null
+    if (-not (Test-WindowsRepositoryLink $directoryLink)) { throw 'A link to the expected directory was rejected.' }
+
     if (@(Get-WindowsRepositoryLinks $plain).Count -ne 0) { throw 'A directory without Git metadata reported repository links.' }
     Assert-WindowsRepositoryLinks $plain
 } finally {
