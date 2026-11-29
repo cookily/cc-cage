@@ -4,7 +4,7 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
 import "./ferry-setup.css";
@@ -187,19 +187,24 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       if (!ctx.ferrySource?.nodes.length) throw new Error(tr("Ferry 账号没有可用出口"));
     },
     chain: async (ctx) => {
-      const nodes = ctx.ferrySource.nodes.filter((n) => !n.blocked_reason);
-      let exit = null, info = null;
-      for (const candidate of ctx.exits) {
-        exit = nodes.find((n) => n.name === candidate.name);
-        if (exit) { info = candidate; break; }
+      // Each relay → exit pair is applied and tried through to the exit; the
+      // first that answers is kept (ferry-chain.mjs).
+      const exits = orderedExits(ctx.ferrySource.nodes, ctx.exits);
+      if (!exits.length) throw new Error(tr("Ferry 账号没有可用出口"));
+      const pairs = chainCandidates({ exits, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
+      if (!pairs.length) throw new Error(tr("前置订阅没有可用节点"));
+      const chosen = await applyWorkingChain({
+        pairs,
+        apply: ({ relay, exit }) => proxyJob("route", { node_ids: [relay.node.id, exit.id] }),
+        probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+      });
+      if (!chosen) {
+        // Keep the network working through the best relay alone.
+        await proxyJob("select", { node_id: pairs[0].relay.node.id });
+        throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
-      exit ||= nodes[0];
-      if (!exit) throw new Error(tr("Ferry 账号没有可用出口"));
-      const region = exitRegion(info || { name: exit.name });
-      const pick = pickRelay({ region, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
-      if (!pick) throw new Error(tr("前置订阅没有可用节点"));
-      await proxyJob("route", { node_ids: [pick.node.id, exit.id] });
-      setSummary({ relay: pick.node.name, delay: pick.delay, sameRegion: pick.sameRegion, exit: exit.name, region });
+      const { relay, exit, region } = chosen;
+      setSummary({ relay: relay.node.name, delay: relay.delay, sameRegion: relay.sameRegion, exit: exit.name, region });
     },
   };
 

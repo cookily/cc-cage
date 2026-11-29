@@ -3273,6 +3273,7 @@
   "组成代理链": "Build chain",
   "前置订阅": "Relay subscription",
   "前置订阅没有可用节点": "No working node in the relay subscription",
+  "前置节点都连不上 Ferry 出口（试了 {0} 个组合）": "No relay node reaches a Ferry exit ({0} combinations tried)",
   "Ferry 账号没有可用出口": "No exit for this Ferry account",
   "代理链已就绪": "Chain ready",
   "前置": "Relay",

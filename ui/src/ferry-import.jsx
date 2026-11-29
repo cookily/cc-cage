@@ -3,7 +3,8 @@ import { LoaderCircle } from "lucide-react";
 import { api } from "./api";
 import { useAccount } from "./account";
 import { FerryMark, FerrySetup, RELAY_SOURCE } from "./ferry-setup.jsx";
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { exitRegion } from "./relay-pick.mjs";
+import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { hopsFromProxy, isGroup } from "./relay-group.mjs";
@@ -74,19 +75,21 @@ export function FerryImport({ proxy, busy, onChanged }) {
       // Measuring needs the core: apply a relay node first when it is stopped.
       if (!proxy.running) await proxyJob("select", { node_id: ids[0] }, tr);
       const measured = await api("/proxy/delay", { node_ids: ids });
-      let exit = exitNode;
-      if (!exit) {
-        const usable = ferrySource.nodes.filter((node) => !node.blocked_reason);
-        for (const candidate of exits) {
-          exit = usable.find((node) => node.name === candidate.name);
-          if (exit) break;
-        }
-        exit ||= usable[0];
+      // The exit in use first, then Ferry's order; each pair is tried through
+      // to the exit before it is kept (ferry-chain.mjs).
+      const ordered = orderedExits(ferrySource.nodes, exits, exitNode);
+      if (!ordered.length) throw new Error(tr("Ferry 账号没有可用出口"));
+      const pairs = chainCandidates({ exits: ordered, candidates: relaySource.nodes, results: measured.results || [] });
+      if (!pairs.length) throw new Error(tr("前置订阅没有可用节点"));
+      const chosen = await applyWorkingChain({
+        pairs,
+        apply: ({ relay, exit }) => proxyJob("route", { node_ids: [relay.node.id, exit.id] }, tr),
+        probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+      });
+      if (!chosen) {
+        await proxyJob("select", { node_id: pairs[0].relay.node.id }, tr);
+        throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
-      if (!exit) throw new Error(tr("Ferry 账号没有可用出口"));
-      const pick = pickRelay({ region: regionOf(exit), candidates: relaySource.nodes, results: measured.results || [] });
-      if (!pick) throw new Error(tr("前置订阅没有可用节点"));
-      await proxyJob("route", { node_ids: [pick.node.id, exit.id] }, tr);
       await onChanged?.();
     } catch (e) {
       setError(e.message);
