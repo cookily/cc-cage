@@ -136,6 +136,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     loading = useRef(false),
     latest = useRef(null),
     appliedFailure = useRef(null),
+    failedRecovery = useRef(""),
     measuring = useRef(false),
     portDirty = useRef(false);
   const reload = async () => {
@@ -223,6 +224,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     if (mutating.current) return false;
     mutating.current = true;
     appliedFailure.current = null;
+    failedRecovery.current = "";
     setError("");
     setFailure(null);
     setNotice("");
@@ -243,6 +245,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
         if (current.settings_saved) {
           appliedFailure.current = { message: current.error };
         }
+        failedRecovery.current = current.recovery || "";
         throw Object.assign(new Error(current.error), { failure: current.failure });
       }
       if (alive.current) {
@@ -274,6 +277,32 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       mutating.current = false;
       if (alive.current) setPending("");
     }
+  };
+  // An update without a node of the applied route (#1136) keeps the old
+  // configuration unless the user accepts disconnecting: the second update
+  // clears the whole route, and the network stays closed until a node is
+  // applied. Cancel keeps the failure on the page.
+  const refreshSource = async (input) => {
+    if (await mutate("refresh", input)) return true;
+    if (failedRecovery.current !== "proxy-route-removed" || !alive.current) return false;
+    if (
+      !(await onConfirm({
+        title: tr("断开网络并更新？"),
+        body: tr("当前出口或前置不在更新后的订阅里，更新后断网，直到应用新节点。"),
+        confirm: tr("断开并更新"),
+        danger: true,
+      }))
+    )
+      return false;
+    if (!(await mutate("refresh", { ...input, disconnect_route: true }))) return false;
+    if (alive.current) {
+      setTab("nodes");
+      setSearch("");
+      setSource(input.id);
+      setRegion("");
+      setNotice(tr("订阅已更新，网络已断开"));
+    }
+    return true;
   };
   const applyRoute = async (nodeIDs) => {
     if (
@@ -419,7 +448,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       // A local source is updated in place from new YAML; node IDs, the
       // selection and exit rules follow unchanged node names (#507).
       const id = form.id, content = form.content;
-      importPhase.finish(await mutate("edit", value) && await mutate("refresh", { id, content }));
+      importPhase.finish(await mutate("edit", value) && await refreshSource({ id, content }));
       return;
     }
     importPhase.finish(await mutate(form.id ? "edit" : "import", value));
@@ -617,7 +646,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       return;
     }
     if ((name === "refresh" || name === "refresh-host" || name === "refresh-node") && failure?.target) {
-      if (!(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host", via_node: name === "refresh-node" }))) throw new Error("refresh");
+      if (!(await refreshSource({ id: failure.target, host_download: name === "refresh-host", via_node: name === "refresh-node" }))) throw new Error("refresh");
       return;
     }
     // An import that failed has no source yet: the form is imported again.
@@ -1066,7 +1095,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
                     disabled={busy}
                     aria-label={tr("更新 {0}", (s.name))}
                     onClick={() =>
-                      mutate("refresh", { id: s.id })
+                      refreshSource({ id: s.id })
                     }
                   >
                     <RefreshCw size={14} />

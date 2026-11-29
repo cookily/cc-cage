@@ -90,11 +90,20 @@ func TestLocalSourceRefreshFromNewYAMLKeepsSelectionAndBinding(t *testing.T) {
 		t.Fatal("update changed the source identity")
 	}
 	// Removing the applied exit keeps the saved source untouched.
-	if err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`}, nil); err == nil || !strings.Contains(err.Error(), "原配置已保留") {
+	if err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`}, nil); err == nil || !strings.Contains(err.Error(), "更新后的订阅里没有「A」") {
 		t.Fatalf("removing the current exit was accepted: %v", err)
 	}
 	if nodeConfig(t, s, "local", "A") == nil {
 		t.Fatal("failed update changed the source")
+	}
+	if err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`, DisconnectRoute: true}, nil); err != nil {
+		t.Fatalf("confirmed update was rejected: %v", err)
+	}
+	if p, _ = managedproxy.Load(s.profile); p.Selected != "" || p.Chain != nil || p.RouteHops != nil {
+		t.Fatalf("confirmed update kept the removed exit: selected=%q chain=%v", p.Selected, p.Chain)
+	}
+	if nodeConfig(t, s, "local", "A") != nil || nodeConfig(t, s, "local", "C") == nil {
+		t.Fatal("confirmed update did not save the new node list")
 	}
 	if err := s.changeProxy("refresh", proxyInput{ID: "local"}, nil); err == nil {
 		t.Fatal("local refresh without content accepted")

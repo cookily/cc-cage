@@ -6481,5 +6481,12 @@
   "经前置": "through the relay",
   "帮助": "Help",
   "正在更新订阅…": "Updating the subscription…",
-  "正在安装更新，Cage lite 将自动重新启动": "Installing the update. Cage lite will restart by itself"
+  "正在安装更新，Cage lite 将自动重新启动": "Installing the update. Cage lite will restart by itself",
+  "断开网络并更新？": "Disconnect and update?",
+  "当前出口或前置不在更新后的订阅里，更新后断网，直到应用新节点。": "The current exit or relay isn't in the updated subscription. After the update the network stays off until you apply a new node.",
+  "断开并更新": "Disconnect and update",
+  "订阅已更新，网络已断开": "Subscription updated, network disconnected",
+  "原因是更新后的订阅里没有所选节点": "the updated subscription no longer has the selected node",
+  "更新订阅并确认断网，或先换节点": "Update the subscription and confirm disconnecting, or switch nodes first",
+  "原因是更新后的订阅跳过了所选节点（{0}）": "the updated subscription skipped the selected node ({0})"
 }

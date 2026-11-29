@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/sylvinus/agent-vm/internal/managedproxy"
 	"github.com/sylvinus/agent-vm/internal/usererror"
 	"runtime/debug"
 	"strings"
@@ -255,6 +256,10 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 		if errors.As(original, &projectFailure) {
 			m.state.Recovery = projectFailure.Recovery
 			m.state.Workspace = projectFailure.Path
+		}
+		var routeRemoved *managedproxy.RouteRemovedError
+		if errors.As(original, &routeRemoved) {
+			m.state.Recovery = "proxy-route-removed"
 		}
 		var recoveryFailure *jobRecoveryError
 		if m.state.Recovery == "" && errors.As(original, &recoveryFailure) {

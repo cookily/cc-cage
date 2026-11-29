@@ -38,21 +38,21 @@ var (
 )
 
 type proxyInput struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	URL          string                  `json:"url"`
-	Content      string                  `json:"content"`
-	Interval     int                     `json:"interval_hours"`
-	HostDownload bool                    `json:"host_download"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	URL          string `json:"url"`
+	Content      string `json:"content"`
+	Interval     int    `json:"interval_hours"`
+	HostDownload bool   `json:"host_download"`
 	// ViaNode downloads this once through the selected node (the
 	// 「经所选节点更新」 tool), whatever the preference says.
-	ViaNode bool `json:"via_node"`
-	NodeID       string                  `json:"node_id"`
-	NodeIDs      []string                `json:"node_ids"`
-	Hops         []managedproxy.RouteHop `json:"hops"`
-	Port         int                     `json:"port"`
-	Server       string                  `json:"server"`
-	ServerPort   int                     `json:"server_port"`
+	ViaNode    bool                    `json:"via_node"`
+	NodeID     string                  `json:"node_id"`
+	NodeIDs    []string                `json:"node_ids"`
+	Hops       []managedproxy.RouteHop `json:"hops"`
+	Port       int                     `json:"port"`
+	Server     string                  `json:"server"`
+	ServerPort int                     `json:"server_port"`
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`
@@ -60,6 +60,8 @@ type proxyInput struct {
 	// the subscription is fetched through the relay hop, like the sign-in,
 	// since this computer's network may not reach Ferry.
 	viaFerry bool
+	// DisconnectRoute confirms a refresh that removes a hop of the route.
+	DisconnectRoute bool `json:"disconnect_route"`
 }
 
 func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
@@ -554,10 +556,18 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 		}
+		importSource := p.ImportWithPruned
+		if action == "refresh" && in.DisconnectRoute {
+			// The subscription is already downloaded through the current route;
+			// the network closes below only after the new nodes validate.
+			importSource = p.ImportDroppingRoute
+		}
 		if next, followed := s.ferryFollowExitOn(action, p, index, in, data, usage); followed {
 			p = next
-		} else if prunedRelayNodes, err = p.ImportWithPruned(in.Name, in.URL, data, in.ID, in.Interval, usage); err != nil {
+		} else if prunedRelayNodes, err = importSource(in.Name, in.URL, data, in.ID, in.Interval, usage); err != nil {
 			if f := importFailure(action, err); f != nil {
+				err = f
+			} else if f := routeRemovedFailure(action, err, in.ID); f != nil {
 				err = f
 			}
 			s.proxySourceFailure(in.ID, err)

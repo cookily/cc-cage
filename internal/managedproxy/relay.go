@@ -449,7 +449,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 					break
 				}
 			}
-			return nil, 0, fmt.Errorf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason)
+			return nil, 0, &RouteRemovedError{Message: fmt.Sprintf("订阅更新移除或跳过了当前出口或中转节点 %q：%s；原配置已保留，请先应用其他节点再更新", old.Name, reason), Node: old.Name, Skipped: skippedReason(reason)}
 		}
 	}
 	nextHops := cloneRouteHops(s.RouteHops)
@@ -468,7 +468,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 			kept = append(kept, id)
 		}
 		if len(kept) == 0 {
-			return nil, 0, ErrRelayRefreshEmptied
+			return nil, 0, &RouteRemovedError{Message: ErrRelayRefreshEmptied.Error(), Err: ErrRelayRefreshEmptied}
 		}
 		relay.NodeIDs = kept
 	}
@@ -478,7 +478,7 @@ func (s *Store) refreshRouteHopsForSource(sourceIndex int, updated Source) ([]Ro
 	trial.RouteHops = nextHops
 	if _, err := trial.resolveRoute(trial.BlockedNodes(), 1); err != nil {
 		if errors.Is(err, ErrRelayNoNodes) || errors.Is(err, ErrRelayNodeGone) {
-			return nil, 0, ErrRelayRefreshNoNodes
+			return nil, 0, &RouteRemovedError{Message: ErrRelayRefreshNoNodes.Error(), Err: ErrRelayRefreshNoNodes}
 		}
 		return nil, 0, err
 	}
