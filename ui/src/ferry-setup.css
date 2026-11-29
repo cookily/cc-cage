@@ -211,6 +211,15 @@
 .ferry-confirm-ok { border: 1px solid var(--line); background: transparent; color: var(--muted); }
 .ferry-confirm-cancel:focus-visible,
 .ferry-confirm-ok:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+/* Hover keeps each button as it is, only a shade apart: the global button
+   hover (style.css) would give 取消 the pale hover fill under its paper-colored
+   text, dimming the one button meant to stand out. */
+.modal-footer .ferry-confirm-cancel:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--strong) 86%, var(--paper));
+  border-color: color-mix(in srgb, var(--strong) 86%, var(--paper));
+  color: var(--paper);
+}
+.modal-footer .ferry-confirm-ok:hover:not(:disabled) { background: var(--hover); border-color: var(--line); color: var(--ink); }
 
 /* What a page is for, behind its 「?」. */
 .ferry-help-text { padding: 16px 22px 6px; font-size: 14px; line-height: 1.7; }
