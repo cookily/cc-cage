@@ -81,15 +81,22 @@ function Initialization({ initial, onComplete }) {
   const [step, setStep] = useState(initial.started || account?.guest_system ? "install" : "system");
   const [status, setStatus] = useState(null);
   const [proxy, setProxy] = useState(null);
-  // A node or chain already applied that answers (the Ferry setup applies
-  // one): 系统与存储 goes straight on to the install, skipping 网络代理
-  // (user, 2026-11-29). 上一步 from the install still opens it.
+  // Only after 从 Ferry 配置 (user, 2026-11-29): the chain the Ferry setup
+  // applied ends at a Ferry exit; when it answers, 系统与存储 goes straight on
+  // to the install, skipping 网络代理. 从 Cage 配置 always shows that step.
+  // 上一步 from the install still opens it.
   const [proxyWorks, setProxyWorks] = useState(false);
   useEffect(() => {
     setProxyWorks(false);
     if (step !== "system" || needsProxySetup(null, status, proxy) || !proxy?.running) return;
     let live = true;
-    api("/proxy/delay", { node_id: proxy.selected }).then(() => { if (live) setProxyWorks(true); }, () => {});
+    (async () => {
+      const known = await api("/ferry");
+      const ferrySource = (proxy.sources || []).find((source) => source.id && source.id === known?.source);
+      if (!ferrySource?.nodes?.some((node) => node.id === proxy.selected)) return;
+      await api("/proxy/delay", { node_id: proxy.selected });
+      if (live) setProxyWorks(true);
+    })().catch(() => {});
     return () => { live = false; };
   }, [step, proxy?.selected, proxy?.running, proxy?.active]);
   const [choice, setChoice] = useState(undefined);
