@@ -71,7 +71,9 @@ const emptyForm = {
   url: "",
   content: "",
   interval_hours: 24,
-  host_download: false,
+  // A new subscription downloads over the host network: before a node is
+  // applied there is no other way, and Ferry's relay import does the same.
+  host_download: true,
 };
 const emptyManual = {
   name: "",

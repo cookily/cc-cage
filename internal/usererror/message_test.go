@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -53,5 +56,50 @@ func TestKnownFailureIsReadableAndPreservesCause(t *testing.T) {
 	localized := &fs.PathError{Op: "open", Path: "/Users/测试用户/private-secret", Err: fs.ErrPermission}
 	if message := Display("保存配置", localized, "请检查写入权限。").Error(); !strings.Contains(message, "拒绝访问") || strings.Contains(message, "private-secret") {
 		t.Fatalf("localized system error bypassed safe explanation: %s", message)
+	}
+}
+
+// Windows sockets report WSA codes; the portable checks take them as well.
+func TestWindowsSocketCodesAreNamed(t *testing.T) {
+	wrap := func(op string, code syscall.Errno) error {
+		return &net.OpError{Op: op, Net: "tcp", Err: os.NewSyscallError(op, code)}
+	}
+	if !ConnReset(wrap("read", syscall.ECONNRESET)) || !ConnRefused(wrap("dial", syscall.ECONNREFUSED)) || !TimedOut(wrap("dial", syscall.ETIMEDOUT)) {
+		t.Fatal("portable codes")
+	}
+	if runtime.GOOS != "windows" {
+		if ConnReset(wrap("read", 10054)) {
+			t.Fatal("a WSA code matched outside Windows")
+		}
+		return
+	}
+	for _, tc := range []struct {
+		code syscall.Errno
+		want string
+	}{
+		{10053, "连接在返回完整结果前中断"},
+		{10054, "连接在返回完整结果前中断"},
+		{10060, "等待响应超时"},
+		{10061, "目标服务拒绝了连接"},
+		{10051, "当前网络无法到达目标服务"},
+		{10065, "当前网络无法到达目标服务"},
+	} {
+		if got := Reason(wrap("connectex", tc.code)); got != tc.want {
+			t.Errorf("%d: %q, want %q", tc.code, got, tc.want)
+		}
+	}
+}
+
+// The event log gets every level behind an error once, and the system code.
+func TestCausesListsTheChain(t *testing.T) {
+	inner := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}
+	// Fixed page messages hide their cause, as a failed download does.
+	err := &failure{message: "导入订阅失败，原因未识别", cause: &failure{message: "订阅下载失败", cause: fmt.Errorf("connect: %w", inner)}}
+	got := Causes(err)
+	if got != "订阅下载失败 | connect: "+inner.Error()+" | errno 10054" {
+		t.Fatalf("Causes = %q", got)
+	}
+	if Causes(errors.New("alone")) != "<nil>" {
+		t.Fatal("an error without causes")
 	}
 }

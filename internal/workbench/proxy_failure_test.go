@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
@@ -57,11 +60,25 @@ func TestSubscriptionFailureNamesWhy(t *testing.T) {
 			"原因是经电脑本机网络解析不了订阅服务器的域名", []string{"refresh"}},
 		{"too big", errors.New("订阅下载中断或超过 8 MiB"), false, 0,
 			"原因是订阅下载中断或超过 8 MiB", []string{"refresh"}},
+		{"system proxy and direct", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("Bad Gateway"), Direct: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}}, true, 0,
+			"原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：连接在返回完整结果前中断）", []string{"refresh"}},
+		{"unreadable system proxy and direct", subscriptionDownload{&managedproxy.HostRouteError{ViaProxy: errors.New("无法读取主机系统代理"), Direct: errors.New("odd")}}, true, 5,
+			"原因是读取不了本机系统代理，直连也下载不了订阅（原因未识别），仍在用上次的 5 个节点", []string{"refresh"}},
 	} {
 		f := subscriptionFailure("更新订阅", tc.err, tc.viaHost, tc.previous, "src-1")
 		if f == nil || f.Lead != "更新订阅失败" || f.Level != usererror.LevelWarn || f.Reason != tc.reason || !reflect.DeepEqual(f.Tools, tc.tools) || f.Target != "src-1" {
 			t.Errorf("%s: %+v, want %q %v", tc.name, f, tc.reason, tc.tools)
 		}
+	}
+	// Windows reports a reset connection as WSAECONNRESET, not ECONNRESET.
+	if runtime.GOOS == "windows" {
+		reset := subscriptionDownload{&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}}
+		if f := subscriptionFailure("导入订阅", reset, true, 0, ""); f == nil || f.Reason != "原因是订阅服务器中途断开了连接" {
+			t.Errorf("windows reset: %+v", f)
+		}
+	}
+	if f := subscriptionFailure("导入订阅", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("x"), Direct: errors.New("y")}}, true, 0, ""); f == nil || f.Next != "检查本机代理软件后重试" {
+		t.Errorf("system proxy next step: %+v", f)
 	}
 	// Product rules keep their own message.
 	if f := subscriptionFailure("更新订阅", errors.New("订阅地址重定向到了非 HTTPS 地址"), false, 0, ""); f != nil {

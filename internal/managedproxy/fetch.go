@@ -61,54 +61,168 @@ type subscriptionHostTransport struct {
 	resolvers []string
 }
 
+// RoundTrip downloads over the host network the way a browser there would:
+// through the system (or environment) proxy when one is set, else directly.
+//
+// Through a proxy, the request names the subscription's host, not an IP:
+// proxy apps such as Clash route by domain rules, and an IP they cannot match
+// is sent on directly, where a blocked server cuts it off (the browser, which
+// sends the name, works). The name is still resolved first, so a subscription
+// on a private address is refused either way.
+//
+// Users often do not know a proxy app set the system proxy, or it exited and
+// left the setting pointing at a closed port. A connection failure through
+// the proxy is therefore tried once more directly; when both fail, the error
+// names the proxy (HostRouteError).
 func (t subscriptionHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Resolve routing for the original hostname (including on redirects).
-	// Pin both DoH and the subscription transfer to the selected route.
 	routing := req.Clone(req.Context())
 	routing.URL.Path, routing.URL.RawPath, routing.URL.RawQuery = "", "", ""
 	route, err := t.host.Proxy(routing)
-	if err != nil {
-		return nil, err
+	if err == nil && route == nil {
+		return t.direct(req)
 	}
+	proxy := ""
+	if err == nil {
+		proxy = route.Host
+		var res *http.Response
+		if res, err = t.viaProxy(req, route); err == nil || final(req.Context(), err) {
+			return res, err
+		}
+	}
+	res, direct := t.direct(req)
+	if direct == nil || final(req.Context(), direct) {
+		return res, direct
+	}
+	return nil, &HostRouteError{Proxy: proxy, ViaProxy: err, Direct: direct}
+}
+
+// proxyAttemptTimeout bounds the proxy attempt up to the response headers,
+// leaving the direct attempt time within the client's 30 seconds.
+var proxyAttemptTimeout = 12 * time.Second
+
+// final: an answer the other path would not change, or the caller gave up.
+func final(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, errPrivateSubscription) || errors.Is(err, errInfrastructureName)
+}
+
+// viaProxy asks the proxy for the subscription's host by name, after checking
+// that the name resolves to a public address. DoH goes through the proxy too.
+func (t subscriptionHostTransport) viaProxy(req *http.Request, route *url.URL) (*http.Response, error) {
 	tr := t.host.Clone()
 	tr.Proxy = http.ProxyURL(route)
 	tr.DisableKeepAlives = true
-	host := req.URL.Hostname()
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		dnsClient := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") }}
-		ip, err = resolveInfrastructureWith(req.Context(), host, dnsClient, t.resolvers)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if !publicIP(ip) {
-		return nil, errPrivateSubscription
-	}
-
-	// CONNECT (or SOCKS) must address the validated IP, while HTTP Host and
-	// TLS SNI/certificate checks still use the subscription's original name.
-	// DoH requests may still be finishing, so configure a separate transport.
-	target := tr.Clone()
-	if target.TLSClientConfig == nil {
-		target.TLSClientConfig = &tls.Config{}
-	}
-	if route != nil && route.Scheme == "https" {
+	if route.Scheme == "https" {
 		// The outer TLS handshake authenticates the proxy, independently of
 		// the inner TLS session established through its CONNECT tunnel.
-		outer := target.TLSClientConfig.Clone()
-		outer.ServerName, outer.NextProtos = route.Hostname(), []string{"http/1.1"}
-		target.DialTLSContext = (&tls.Dialer{Config: outer, NetDialer: &net.Dialer{Timeout: 10 * time.Second}}).DialContext
+		outer := &tls.Config{ServerName: route.Hostname(), NextProtos: []string{"http/1.1"}}
+		if tr.TLSClientConfig != nil {
+			outer = tr.TLSClientConfig.Clone()
+			outer.ServerName, outer.NextProtos = route.Hostname(), []string{"http/1.1"}
+		}
+		tr.DialTLSContext = (&tls.Dialer{Config: outer, NetDialer: &net.Dialer{Timeout: 10 * time.Second}}).DialContext
 	}
-	target.TLSClientConfig.ServerName = host
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(proxyAttemptTimeout, cancel)
+	fail := func(err error) (*http.Response, error) {
+		// A stopped timer that had not fired leaves err as the proxy said it.
+		if !timer.Stop() && req.Context().Err() == nil {
+			err = proxyAttemptTimedOut{}
+		}
+		cancel()
+		return nil, err
+	}
+	if _, err := t.publicHost(req.WithContext(ctx), tr); err != nil {
+		return fail(err)
+	}
+	res, err := tr.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		return fail(err)
+	}
+	if !timer.Stop() {
+		// The headers came just as the attempt ran out: its body is cut off.
+		res.Body.Close()
+		cancel()
+		return nil, proxyAttemptTimedOut{}
+	}
+	res.Body = cancelOnClose{res.Body, cancel}
+	return res, nil
+}
+
+// direct connects to the resolved, validated IP itself, while HTTP Host and
+// TLS SNI/certificate checks still use the subscription's original name.
+func (t subscriptionHostTransport) direct(req *http.Request) (*http.Response, error) {
+	tr := t.host.Clone()
+	tr.Proxy = nil
+	tr.DisableKeepAlives = true
+	ip, err := t.publicHost(req, tr)
+	if err != nil {
+		return nil, err
+	}
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	} else {
+		tr.TLSClientConfig = tr.TLSClientConfig.Clone()
+	}
+	tr.TLSClientConfig.ServerName = req.URL.Hostname()
 	pinned := req.Clone(req.Context())
 	pinned.Host = req.URL.Host
 	pinned.URL.Host = ip.String()
 	if port := req.URL.Port(); port != "" {
 		pinned.URL.Host = net.JoinHostPort(ip.String(), port)
 	}
-	return target.RoundTrip(pinned)
+	return tr.RoundTrip(pinned)
 }
+
+// publicHost resolves the request's host with the infrastructure resolvers,
+// over tr, and refuses an address that is not public.
+func (t subscriptionHostTransport) publicHost(req *http.Request, tr *http.Transport) (netip.Addr, error) {
+	host := req.URL.Hostname()
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		// DoH requests may still be finishing when the download starts, so
+		// they use a copy of the transport.
+		dnsClient := &http.Client{Transport: tr.Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("DNS redirect refused") }}
+		if ip, err = resolveInfrastructureWith(req.Context(), host, dnsClient, t.resolvers); err != nil {
+			return netip.Addr{}, err
+		}
+	}
+	if !publicIP(ip) {
+		return netip.Addr{}, errPrivateSubscription
+	}
+	return ip, nil
+}
+
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error { err := c.ReadCloser.Close(); c.cancel(); return err }
+
+type proxyAttemptTimedOut struct{}
+
+func (proxyAttemptTimedOut) Error() string {
+	return "no answer from the system proxy within " + proxyAttemptTimeout.String()
+}
+func (proxyAttemptTimedOut) Timeout() bool { return true }
+
+// HostRouteError: a host download failed both through the system proxy and
+// directly. Proxy is the proxy's host:port, or empty when the system proxy
+// setting could not be read.
+type HostRouteError struct {
+	Proxy            string
+	ViaProxy, Direct error
+}
+
+func (e *HostRouteError) Error() string {
+	// For the event log only; the page names the proxy itself.
+	return "system proxy " + e.Proxy + ": " + e.ViaProxy.Error() + " | direct: " + e.Direct.Error()
+}
+
+// Unwrap gives the direct failure only: it is what the computer's own network
+// did, which the page then names; the proxy is named by Proxy.
+func (e *HostRouteError) Unwrap() error { return e.Direct }
 
 func usageSummary(raw string) string {
 	parts := []string{}
@@ -245,6 +359,11 @@ func fetchSubscription(ctx context.Context, client *http.Client, target string) 
 	res, err := client.Do(req)
 	if err != nil {
 		retry = transient(ctx, err)
+		var both *HostRouteError
+		if errors.As(err, &both) {
+			// Two paths were tried already; a third pass would only wait longer.
+			return nil, "", false, withCause("订阅下载失败，请检查下载路径和服务地址", err)
+		}
 		for _, final := range []error{errSubscriptionRedirect, errPrivateSubscription, errInfrastructureName} {
 			if errors.Is(err, final) {
 				return nil, "", false, final

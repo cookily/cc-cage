@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,7 +187,10 @@ func TestInfrastructureDNSLiveIntegration(t *testing.T) {
 	}
 }
 
-func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
+// Through a proxy the subscription is asked for by name, as a browser does:
+// proxy apps route by domain rules. The name still resolves to a public
+// address first.
+func TestHostSubscriptionAsksTheProxyByNameAfterAPublicCheck(t *testing.T) {
 	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDNSAnswer(t, w, r, nil) }))
 	defer resolver.Close()
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +212,7 @@ func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
 			case resolver.Listener.Addr().String():
 				upstream = r.Host
 				dnsCalls.Add(1)
-			case "8.8.8.8:443":
+			case "example.com:443":
 				upstream = origin.Listener.Addr().String()
 				sourceCalls.Add(1)
 			default:
@@ -251,6 +255,105 @@ func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
 		if _, _, err = Fetch(t.Context(), client, "https://127.0.0.1/private"); err == nil {
 			t.Fatal("private destination accepted")
 		}
+	}
+}
+
+// A system proxy that does not work — a proxy app's leftover setting on a
+// closed port, a CONNECT it refuses, one that never answers — is tried once,
+// then the download goes direct to the resolved public IP. When the direct
+// attempt fails too, the error names the proxy and is not retried.
+func TestHostSubscriptionTriesDirectAfterTheSystemProxyFails(t *testing.T) {
+	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDNSAnswer(t, w, r, nil) }))
+	defer resolver.Close()
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
+			t.Error("subscription authority or TLS name changed")
+		}
+		io.WriteString(w, "proxies: []")
+	}))
+	defer origin.Close()
+	old := proxyAttemptTimeout
+	proxyAttemptTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { proxyAttemptTimeout = old })
+
+	closed, _ := net.Listen("tcp", "127.0.0.1:0")
+	closedAddr := closed.Addr().String()
+	closed.Close()
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no route", http.StatusBadGateway)
+	}))
+	defer refusing.Close()
+	silent, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer silent.Close()
+	go func() {
+		for {
+			conn, err := silent.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close() // never answers the CONNECT
+		}
+	}()
+
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.ECONNRESET)}
+	for _, tc := range []struct {
+		name, proxy  string
+		directBroken bool
+	}{
+		{"closed port", closedAddr, false},
+		{"CONNECT refused", strings.TrimPrefix(refusing.URL, "http://"), false},
+		{"no answer", silent.Addr().String(), false},
+		{"both fail", closedAddr, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var direct atomic.Int32
+			host := origin.Client().Transport.(*http.Transport).Clone()
+			host.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: tc.proxy})
+			dialer := &net.Dialer{}
+			host.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if addr == "8.8.8.8:443" {
+					// The direct attempt, to the resolved public IP.
+					direct.Add(1)
+					if tc.directBroken {
+						return nil, reset
+					}
+					addr = origin.Listener.Addr().String()
+				}
+				return dialer.DialContext(ctx, network, addr)
+			}
+			client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}, Timeout: 10 * time.Second}
+			started := time.Now()
+			data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
+			if !tc.directBroken {
+				if err != nil || string(data) != "proxies: []" || direct.Load() != 1 {
+					t.Fatalf("data=%q err=%v direct=%d", data, err, direct.Load())
+				}
+				return
+			}
+			var both *HostRouteError
+			if !errors.As(err, &both) || both.Proxy != tc.proxy || !errors.Is(err, syscall.ECONNRESET) || direct.Load() != 1 {
+				t.Fatalf("err=%v direct=%d", err, direct.Load())
+			}
+			if err.Error() != "订阅下载失败，请检查下载路径和服务地址" || strings.Contains(errors.Unwrap(err).Error(), "test-token") {
+				t.Fatalf("page message or cause changed: %v / %v", err, errors.Unwrap(err))
+			}
+			if time.Since(started) > 5*time.Second {
+				t.Fatal("both paths failed but the download was retried")
+			}
+		})
+	}
+
+	// A private address is refused on the proxy path, not tried directly.
+	var direct atomic.Int32
+	host := origin.Client().Transport.(*http.Transport).Clone()
+	host.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: closedAddr})
+	host.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		direct.Add(1)
+		return nil, errors.New("dialed")
+	}
+	client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}}
+	if _, _, err := Fetch(t.Context(), client, "https://10.0.0.1/private"); err == nil || err.Error() != errPrivateSubscription.Error() || direct.Load() != 0 {
+		t.Fatalf("private address: err=%v dials=%d", err, direct.Load())
 	}
 }
 

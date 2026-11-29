@@ -268,7 +268,7 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 				m.state.Message = "设置已保存，环境已启动，联网检查未通过"
 			}
 		}
-		diagnostics.Log("error", "task", fmt.Sprintf("%s: %v; cause=%v", m.state.Kind, err, errors.Unwrap(err)))
+		diagnostics.Log("error", "task", fmt.Sprintf("%s: %v; cause=%s", m.state.Kind, err, usererror.Causes(err)))
 	default:
 		m.state.Message = "已完成"
 		diagnostics.Log("info", "task", m.state.Kind+" completed")

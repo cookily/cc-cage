@@ -828,7 +828,7 @@ func jsonReply(w http.ResponseWriter, v any) {
 	_, _ = w.Write(append(data, '\n'))
 }
 func requestError(w http.ResponseWriter, err error) {
-	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err)))
+	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%s", err, usererror.Causes(err)))
 	failureHeader(w, err)
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
