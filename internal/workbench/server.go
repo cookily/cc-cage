@@ -88,7 +88,7 @@ type Server struct {
 	claudeAccounts                                   claudeAccountManager
 	tokenUsage                                       tokenUsageService
 	accountNetworks                                  accountNetworks
-	favoritesMu                                      sync.Mutex
+	favoriteStore                                    favoriteStore
 	diagnosticMu                                     sync.Mutex
 	diagnosticReports                                eventBudget
 	guestThemeMu                                     sync.Mutex
