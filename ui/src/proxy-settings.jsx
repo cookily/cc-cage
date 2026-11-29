@@ -39,7 +39,7 @@ import { usePrivacyMask } from "./privacy-mask.mjs";
 import { isSourceFormDirty } from "./proxy-source-form.mjs";
 import { FailureCard } from "./failure-card";
 import { failureOf } from "./failure-text.mjs";
-import { enableClientHelloSplit, openSettingsSection, restartEnvironment, restoreFerry } from "./failure-flows.mjs";
+import { ROUTE_REMOVED_CONFIRM, enableClientHelloSplit, openSettingsSection, restartEnvironment, restoreFerry } from "./failure-flows.mjs";
 import { StatusIcon } from "./status-icon";
 import { ProxyRouteEditor } from "./proxy-route-editor";
 import { groupRange, groupValid, hopsFromProxy, isGroup, routeBody, routeKey, toggleNode } from "./relay-group.mjs";
@@ -285,14 +285,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   const refreshSource = async (input) => {
     if (await mutate("refresh", input)) return true;
     if (failedRecovery.current !== "proxy-route-removed" || !alive.current) return false;
-    if (
-      !(await onConfirm({
-        title: tr("断开网络并更新？"),
-        body: tr("当前出口或前置不在更新后的订阅里，更新后断网，直到应用新节点。"),
-        confirm: tr("断开并更新"),
-        danger: true,
-      }))
-    )
+    if (!(await onConfirm({ ...ROUTE_REMOVED_CONFIRM, title: tr(ROUTE_REMOVED_CONFIRM.title), body: tr(ROUTE_REMOVED_CONFIRM.body), confirm: tr(ROUTE_REMOVED_CONFIRM.confirm) })))
       return false;
     if (!(await mutate("refresh", { ...input, disconnect_route: true }))) return false;
     if (alive.current) {

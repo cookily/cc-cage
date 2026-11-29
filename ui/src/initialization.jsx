@@ -338,7 +338,7 @@ function Initialization({ initial, onComplete }) {
     if (name === "ferry-restore") await restoreFerry(setupApi);
     // A subscription's failure (an update the monitor started) is mended by
     // updating it again, as on the workbench; nothing to install for it.
-    if (name === "refresh" || name === "refresh-host" || name === "refresh-node") return refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node");
+    if (name === "refresh" || name === "refresh-host" || name === "refresh-node") return refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
     if (name === "tls12-retry") return enableInstallTLS12(setupApi, install);
     return install();
   };

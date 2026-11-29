@@ -58,12 +58,34 @@ export async function recheckNetwork(api) {
   return ended(await waitForJob(api, job.id));
 }
 
+// ROUTE_REMOVED_CONFIRM asks before an update that drops a node of the
+// applied route (#1136): the second update clears the whole route and the
+// network stays closed until a node is applied. Untranslated: the page's
+// confirm translates it.
+export const ROUTE_REMOVED_CONFIRM = {
+  title: "断开网络并更新？",
+  body: "当前出口或前置不在更新后的订阅里，更新后断网，直到应用新节点。",
+  confirm: "断开并更新",
+  danger: true,
+};
+
+// routeRemoved: a job that kept the old configuration because the update
+// dropped a node of the applied route.
+export const routeRemoved = (job) => Boolean(job?.error) && job.recovery === "proxy-route-removed";
+
 // refreshSource downloads a subscription again: through the computer's own
-// network with host, through the selected node with node.
-export async function refreshSource(api, id, host = false, node = false) {
+// network with host, through the selected node with node. When the update
+// drops a node of the applied route, confirm (the page's dialog) is asked
+// first; without it, or when declined, the update stays refused.
+export async function refreshSource(api, id, host = false, node = false, confirm) {
   if (!id) throw new Error("订阅来源不存在");
-  const job = await api("/proxy/refresh", { id, host_download: Boolean(host), via_node: Boolean(node) });
-  return ended(await waitForJob(api, job.id));
+  const body = { id, host_download: Boolean(host), via_node: Boolean(node) };
+  const job = await waitForJob(api, (await api("/proxy/refresh", body)).id);
+  if (routeRemoved(job) && confirm) {
+    if (!(await confirm(ROUTE_REMOVED_CONFIRM))) return TOOL_CANCELED;
+    return ended(await waitForJob(api, (await api("/proxy/refresh", { ...body, disconnect_route: true })).id));
+  }
+  return ended(job);
 }
 
 // enableClientHelloSplit saves the TLS ClientHello split setting, then
