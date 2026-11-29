@@ -347,6 +347,12 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	// Ferry's own subscription is the exits, not a relay: a 前置订阅 that is
+	// Ferry's (same host and port as the subscription it sends) is refused.
+	if p, err := managedproxy.Load(s.profile); err == nil && ferryRelayIsFerry(p, reply.SubURL) {
+		http.Error(w, errFerryRelayIsFerry.Error(), http.StatusConflict)
+		return
+	}
 	// The subscription link is a credential: like every saved source it stays
 	// in the backend (proxy status shows only its host). The exits are
 	// imported here as a source of their own, through the applied route.
@@ -375,6 +381,30 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, map[string]any{"job": job, "user": reply.User, "source": ferrySourceName, "exits": reply.Exits})
+}
+
+// ferryRelaySourceName is the name the Ferry steps import the relay
+// subscription as (ferry-setup.jsx RELAY_SOURCE).
+const ferryRelaySourceName = "前置订阅"
+
+var errFerryRelayIsFerry = errors.New("前置订阅不能用 Ferry 的订阅链接")
+
+// ferryRelayIsFerry: the relay subscription is served from the host and port
+// Ferry sends its own subscription from.
+func ferryRelayIsFerry(p managedproxy.Store, subURL string) bool {
+	sub, err := url.Parse(subURL)
+	if err != nil || sub.Host == "" {
+		return false
+	}
+	for _, src := range p.Sources {
+		if src.Name != ferryRelaySourceName || src.URL == "" {
+			continue
+		}
+		if relay, err := url.Parse(src.URL); err == nil && strings.EqualFold(relay.Host, sub.Host) {
+			return true
+		}
+	}
+	return false
 }
 
 // The source the exits are imported as, and how often it is refreshed

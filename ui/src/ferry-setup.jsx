@@ -5,6 +5,7 @@ import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
 import "./ferry-setup.css";
@@ -63,6 +64,8 @@ const httpsAddress = (value) => {
   try { const u = new URL(value.trim()); return u.protocol === "https:" && Boolean(u.hostname); } catch { return false; }
 };
 const newSource = (before, after) => after.sources.find((s) => !before.sources.some((b) => b.id === s.id)) || null;
+// Ferry's own subscription refused as the relay (ferry-link.mjs).
+const RELAY_IS_FERRY = "前置订阅不能用 Ferry 的订阅链接";
 
 // Ferry first run, in pages: the employee's own subscription (the relay),
 // then the Ferry user name and password, then the steps. The account is
@@ -92,7 +95,8 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   const field = (key) => ({ value: form[key], onChange: (event) => setForm({ ...form, [key]: event.target.value }) });
   const serverValid = httpsAddress(form.server);
   // Inline, an empty field keeps the relay subscription imported before.
-  const relayValid = httpsAddress(form.relay) || inline && Boolean(relaySource) && !form.relay.trim();
+  const relayIsFerry = Boolean(form.relay.trim()) && ferryOwnLink(form.relay, form.server);
+  const relayValid = httpsAddress(form.relay) && !relayIsFerry || inline && Boolean(relaySource) && !form.relay.trim();
   const stepList = inline ? STEPS.filter(([key]) => key !== "account") : STEPS;
   const loginValid = form.username.trim() && [...form.username.trim()].length <= 40 && [...form.password].length >= 8;
 
@@ -166,6 +170,12 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         answer = await api("/ferry/login", { server: form.server.trim(), username, password: form.password });
       } catch (e) {
         setLoginFailed(e.status === 422);
+        if (e.message?.trim() === RELAY_IS_FERRY) {
+          // The relay link must change: its page, and its steps run again.
+          ctx.relayRejected = true;
+          for (const key of ["relay", "connect", "chain"]) ctx.done.delete(key);
+          ctx.relayUrl = "";
+        }
         throw e;
       }
       setLoginFailed(false);
@@ -214,6 +224,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
     setRunning(true);
     setError("");
     const ctx = run.current;
+    ctx.relayRejected = false;
     // A changed relay link imports it again, then measures and chains anew.
     if (ctx.done.has("relay") && form.relay.trim() && form.relay.trim() !== ctx.relayUrl) {
       for (const key of ["relay", "connect", "chain"]) ctx.done.delete(key);
@@ -308,7 +319,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   // 修改 after a failure opens the page of what failed: the relay link for its
   // import or connection, else the sign-in.
   const failedStep = stepList.find(([key]) => states[key] === "failed")?.[0];
-  const editPage = failedStep === "relay" || failedStep === "connect" ? "relay" : "login";
+  const editPage = failedStep === "relay" || failedStep === "connect" || run.current.relayRejected ? "relay" : "login";
   const gear = serverEditable && (
     <button type="button" className={inline ? "icon-button" : "setup-gear"} aria-label={tr("Ferry 地址")} title={tr("Ferry 地址")} onClick={() => setShowServer(true)}>
       <Settings size={inline ? 16 : 17} />
@@ -333,8 +344,9 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         <form onSubmit={(event) => { event.preventDefault(); if (relayValid && serverValid) setPage("login"); }}>
           <fieldset>
             <label className="account-field">{tr("前置订阅")}
-              <input autoFocus type="url" inputMode="url" spellCheck={false} placeholder={inline && relaySource?.host ? relaySource.host : "https://"} {...field("relay")} />
+              <input autoFocus type="url" inputMode="url" spellCheck={false} aria-invalid={relayIsFerry} placeholder={inline && relaySource?.host ? relaySource.host : "https://"} {...field("relay")} />
             </label>
+            {relayIsFerry && <p className="account-error" role="alert">{tr(RELAY_IS_FERRY)}</p>}
             <button className="primary account-submit" disabled={!relayValid || !serverValid}>{tr("下一步")}</button>
           </fieldset>
         </form>

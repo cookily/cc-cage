@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/managedproxy"
 )
 
 // sessionFerry answers login, heartbeat, logout and password like Ferry does
@@ -232,5 +234,25 @@ func TestFerryPasswordChangeGoesToFerryFirst(t *testing.T) {
 	f.Close()
 	if err := s.ferryChangePassword(context.Background(), "old password", "new password"); err != errFerryPasswordOffline {
 		t.Fatal("offline", err)
+	}
+}
+
+// Ferry's own subscription is the exits: as the 前置订阅 it is refused. Other
+// sources on that host (a user's own import) are not the relay.
+func TestFerryRelayCannotBeFerrysOwnSubscription(t *testing.T) {
+	p := managedproxy.Store{Sources: []managedproxy.Source{
+		{Name: "AU", URL: "https://kova.example.com:8443/sub/a?f=clash"},
+		{Name: "前置订阅", URL: "https://airport.example.net/link/x?clash=3"},
+	}}
+	sub := "https://kova.example.com:8443/sub/b?f=cage"
+	if ferryRelayIsFerry(p, sub) {
+		t.Fatal("an airport relay was refused")
+	}
+	p.Sources[1].URL = "https://KOVA.example.com:8443/sub/c?f=cage"
+	if !ferryRelayIsFerry(p, sub) {
+		t.Fatal("Ferry's own subscription was taken as the relay")
+	}
+	if ferryRelayIsFerry(p, "https://kova.example.com/sub/b?f=cage") {
+		t.Fatal("another port is another server")
 	}
 }
