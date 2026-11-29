@@ -138,7 +138,7 @@ Cage 在配置目录旁建立内部传输目录（默认为 `%USERPROFILE%\.clau
 | 代理基础设施 DNS 不可用 | 确认主机能访问 Cloudflare 或阿里 DoH；Cage 会并行尝试二者。业务 DNS 设置不改变节点域名的启动解析。 |
 | 已暂停或检查报告过期 | 确认配置后重新检查。关键项通过才会恢复外网。 |
 | 主机网络切换后暂时离线 | 等待 Cage 重新绑定当前物理网卡并完成检查；若曾手动暂停，仍需主动重检。 |
-| Windows 上出口检查报“本机网卡连接代理节点失败”，或加密 DNS 测试显示“本机网卡无法连接节点” | 内置代理核心经物理网卡连接节点时被 Windows 拒绝（核心日志为 `connectex: The requested address is not valid in its context`，Winsock 错误 10049），请求没有发出本机。更换加密 DNS 端点、开启 TLS ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。可在“诊断”中重启 Cage 核心，或重新连接当前网络、改用有线网络后重试；也请确认节点域名没有被本机 hosts 或 DNS 解析为 `0.0.0.0`。仍失败时导出诊断包反馈。 |
+| Windows 上出口检查报“本机网卡连接代理节点失败”，或加密 DNS 测试显示“本机网卡无法连接节点” | 内置代理核心经物理网卡连接节点时被 Windows 拒绝（核心日志为 `connectex: The requested address is not valid in its context`，Winsock 错误 10049）。如这条核心日志来自所选节点，更换加密 DNS 端点、开启 TLS ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。可在“诊断”中重启 Cage 核心，或重新连接当前网络、改用有线网络后重试；也请确认节点域名没有被本机 hosts 或 DNS 解析为 `0.0.0.0`。仍失败时导出诊断包反馈。 |
 
 位置查询通过所选代理，依次向 ipwho.is、IP.SB、ipwhois.app、GeoJS 和 ipapi.co 发送已经测得的出口 IP，取得有效位置后立即停止。每家最多等待 8 秒，五家串行查询最多约 40 秒，也受当前检查的剩余时间限制；所有服务都失败时不会改用直连。若在“设置 → 网络与代理”中显式开启了“出口位置查询备用服务 ipinfo.io”（默认关闭），五家都失败后还会经所选代理向 ipinfo.io 发送同一出口 IP，最多再等 8 秒；它的结果只用于国家或地区判断，界面显示两位代码，州、省和城市留空，按州、省或城市限定的出口规则此时仍保持外网关闭。
 

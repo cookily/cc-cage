@@ -15,8 +15,10 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -169,6 +171,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	allProxyConnectFailed := true
 	allTLSHandshakeFailed := true
 	allSchemeMismatch := true
+	allHandshakeInterruptions := true
 	started, pending := 1, 1
 	start(0)
 	timer := time.NewTimer(stagger)
@@ -205,6 +208,9 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if !result.timing.proxyError {
 			allProxyConnectFailed = false
 		}
+		if !result.timing.tlsError || !connectionInterrupted(result.err) {
+			allHandshakeInterruptions = false
+		}
 		if !result.timing.tlsError {
 			allTLSHandshakeFailed = false
 		}
@@ -240,11 +246,10 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// fallback web server, which produces exactly this answer.
 		return "", probeSchemeMismatch(failures, errors.Join(ErrTLSHandshakeFailed, http.ErrSchemeMismatch))
 	}
-	if !allTimedOut && coreInterfaceDialRefused(probeStarted) {
-		// The services only see the EOF that follows the refused dial, which
-		// looks like a handshake or DNS problem but is neither. A refused
-		// dial ends at once, so requests that all timed out or got an HTTP
-		// answer were not refused, whatever else the core logged meanwhile.
+	if allHandshakeInterruptions && coreInterfaceDialRefused(probeStarted) {
+		// The core log is shared with concurrent requests. Its refusal can
+		// explain an interrupted handshake, but never a response, timeout,
+		// certificate failure or another specific error from this probe.
 		return "", probeInterfaceRefused(ErrInterfaceDialRefused)
 	}
 	if allTLSHandshakeFailed && !allTimedOut {
@@ -317,6 +322,17 @@ func coreRealityAuthFailure(since time.Time) (failed, onRoute bool, hop string) 
 	return failed, len(hops) > 0, hop
 }
 
+func connectionInterrupted(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	// Windows reports a reset or aborted stream as WSAECONNRESET (10054) or
+	// WSAECONNABORTED (10053), which syscall.ECONNRESET does not match there.
+	var errno syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &errno) && (errno == 10054 || errno == 10053)
+}
+
 // coreInterfaceDialRefused reports whether the managed proxy core logged a
 // Windows WSAEADDRNOTAVAIL refusal for its own connection since the given time.
 func coreInterfaceDialRefused(since time.Time) bool {
@@ -334,6 +350,15 @@ func coreInterfaceDialRefused(since time.Time) bool {
 		}
 	}
 	return false
+}
+
+func interfaceDialRefusedError(reported []string) error {
+	reason := "代理核心经本机网卡连接代理节点时被 Windows 拒绝（核心日志：connectex: The requested address is not valid in its context，Winsock 错误 10049）；本次检测的 TLS 连接也在收到响应前中断"
+	if len(reported) > 0 {
+		reason += "；" + strings.Join(reported, "；")
+	}
+	next := "常见原因是代理核心绑定的本机网卡在当前网络下无法发起连接，也可能是节点域名被解析为无效地址（如 0.0.0.0）。如果拨号失败来自所选节点，更换加密 DNS 端点、开启“TLS ClientHello 分段传输兼容模式”或修改 client-fingerprint 都不会有帮助。可在“诊断”中重启 Cage 核心，或重新连接当前网络、改用有线网络后重试；仍失败时请导出诊断包反馈；外网保持关闭。"
+	return usererror.New("本机网卡连接代理节点", reason, next, ErrInterfaceDialRefused)
 }
 
 // proxyReaches reports whether one GET to endpoint returned HTTP 204 through

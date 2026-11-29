@@ -180,3 +180,44 @@ func TestExitProbeKeepsTimeoutsAndAnswersDespiteACoreRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestExitProbePreservesHTTPResponseDespiteConcurrentCoreRefusal(t *testing.T) {
+	store := useDiagnosticStore(t)
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = store.Record("warn", "proxy", coreInterfaceRefusal)
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer service.Close()
+	services := []exitProbeService{{id: "limited", name: "主检测服务", endpoint: service.URL}}
+	_, err := probeExitIPServices(t.Context(), service.Client(), services, time.Minute, "")
+	if err == nil || errors.Is(err, ErrInterfaceDialRefused) || !strings.Contains(err.Error(), "HTTP 429") {
+		t.Fatalf("expected the received HTTP response, got %v", err)
+	}
+}
+
+func TestDNSCheckKeepsCertificateFailureDespiteConcurrentCoreRefusal(t *testing.T) {
+	store := useDiagnosticStore(t)
+	service := httptest.NewUnstartedServer(http.NotFoundHandler())
+	service.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			_ = store.Record("warn", "proxy", coreInterfaceRefusal)
+		}
+	}
+	service.StartTLS()
+	defer service.Close()
+	proxy, _ := testProxy(t)
+	cfg := DefaultConfig()
+	cfg.ProxyURL = proxy.URL
+	// The default client cannot verify this endpoint's test certificate.
+	cfg.DNSURL = service.URL + "/dns-query"
+	cfg.DNS = NewDNSOptions(nil, nil, false)
+	egress, err := NewEgress(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer egress.client.CloseIdleConnections()
+	checks := egress.CheckDNSEndpoints(t.Context(), DNSCheckHost)
+	if len(checks) != 1 || checks[0].Result != "connection" || checks[0].Interface || !strings.Contains(checks[0].Detail, "certificate") {
+		t.Fatalf("expected the endpoint's certificate failure, got %+v", checks)
+	}
+}

@@ -3,12 +3,15 @@ package cage
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -28,9 +31,9 @@ type DNSEndpointCheck struct {
 	Result  string `json:"result"`
 	Address string `json:"address,omitempty"`
 	Detail  string `json:"detail,omitempty"`
-	// Interface marks a "connection" result of a check in which Windows
-	// refused the core's own connection to the node (#1106): the endpoint
-	// was never reached, so it is not at fault.
+	// Interface marks a "connection" result whose TLS handshake was cut off
+	// while the core logged Windows refusing its own connection to the node
+	// (#1106): the endpoint was never reached, so it is not at fault.
 	Interface bool `json:"interface,omitempty"`
 }
 
@@ -38,20 +41,11 @@ type DNSEndpointCheck struct {
 // host's IPv4 address, in order, through the same proxy-only transport as
 // guest DNS. It never uses the host resolver.
 func (e *Egress) CheckDNSEndpoints(ctx context.Context, host string) []DNSEndpointCheck {
-	started := time.Now()
 	checks := make([]DNSEndpointCheck, 0, len(e.dnsURLs))
-	anyOK := false
 	for _, endpoint := range e.dnsURLs {
 		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
-		check := e.checkDNSEndpoint(attempt, endpoint, host)
-		anyOK = anyOK || check.Result == "ok"
-		checks = append(checks, check)
+		checks = append(checks, e.checkDNSEndpoint(attempt, endpoint, host))
 		cancel()
-	}
-	if !anyOK && coreInterfaceDialRefused(started) {
-		for i := range checks {
-			checks[i].Interface = checks[i].Result == "connection"
-		}
 	}
 	return checks
 }
@@ -65,6 +59,18 @@ func (e *Egress) checkDNSEndpoint(ctx context.Context, endpoint, host string) DN
 		check.Result, check.Detail = "response", err.Error()
 		return check
 	}
+	// The core log is shared with concurrent requests: its refusal explains
+	// only this request's own interrupted handshake (upstream 899c2b85).
+	started := time.Now()
+	var tlsStarted, tlsDone atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { tlsStarted.Store(true) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				tlsDone.Store(true)
+			}
+		},
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wire))
 	if err != nil {
 		check.Result, check.Detail = "connection", err.Error()
@@ -80,6 +86,7 @@ func (e *Egress) checkDNSEndpoint(ctx context.Context, endpoint, host string) DN
 			err = urlErr.Err
 		}
 		check.Result, check.Detail = "connection", err.Error()
+		check.Interface = tlsStarted.Load() && !tlsDone.Load() && connectionInterrupted(err) && coreInterfaceDialRefused(started)
 		return check
 	}
 	defer resp.Body.Close()
