@@ -94,8 +94,7 @@ type Server struct {
 	diagnosticWindow                                 time.Time
 	diagnosticCount                                  int
 	guestThemeMu                                     sync.Mutex
-	tickets                                          map[string]time.Time
-	ticketScopes                                     map[string]ticketScope
+	tickets                                          sessionTickets
 	browserControl                                   *browserClient
 	guestLink                                        guestLink
 	op                                               sync.Mutex
@@ -1261,47 +1260,15 @@ const (
 	ticketTrustedView
 )
 
-func (s *Server) issueTicket() string {
-	return s.issueScopedTicket(ticketPlain)
-}
+func (s *Server) issueTicket() string { return s.tickets.issue(ticketPlain) }
 
-func (s *Server) issueScopedTicket(scope ticketScope) string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tickets == nil {
-		s.tickets = map[string]time.Time{}
-	}
-	if s.ticketScopes == nil {
-		s.ticketScopes = map[string]ticketScope{}
-	}
-	for token, expires := range s.tickets {
-		if time.Now().After(expires) {
-			delete(s.tickets, token)
-			delete(s.ticketScopes, token)
-		}
-	}
-	token := randomToken()
-	s.tickets[token] = time.Now().Add(time.Minute)
-	if scope != ticketPlain {
-		s.ticketScopes[token] = scope
-	}
-	return token
-}
+func (s *Server) issueScopedTicket(scope ticketScope) string { return s.tickets.issue(scope) }
 
 func (s *Server) consumeTicket(token string) bool {
-	_, ok := s.consumeScopedTicket(token)
+	_, ok := s.tickets.redeem(token)
 	return ok
 }
 
 func (s *Server) consumeScopedTicket(token string) (ticketScope, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	expires, ok := s.tickets[token]
-	scope := s.ticketScopes[token]
-	delete(s.tickets, token)
-	delete(s.ticketScopes, token)
-	if !ok || !time.Now().Before(expires) {
-		return ticketPlain, false
-	}
-	return scope, true
+	return s.tickets.redeem(token)
 }
