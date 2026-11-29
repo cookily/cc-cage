@@ -1182,7 +1182,9 @@ func (s *Server) monitorGuestSettings(ctx context.Context, cfg cage.Config, timi
 	timing.stage("guest_settings")
 	var probe *guestProbeError
 	switch {
-	case errors.As(err, &probe):
+	// An unclassified failure's reason is raw command error text, which
+	// does not belong in the gate's close reason.
+	case errors.As(err, &probe) && probe.kind != "other":
 		return "系统时区或语言的运行状态无法确认：" + probe.reason() + "。请重新检测", true
 	case err != nil:
 		return "系统时区或语言的运行状态无法确认，请重新检测", true

@@ -84,6 +84,7 @@ func TestMonitorGuestSettingsRetriesOnlyALostSSHConnection(t *testing.T) {
 		{name: "recovered", failures: []error{lost}, output: good, calls: 2, retried: true},
 		{name: "lost twice", failures: []error{lost, lost}, output: good, calls: 2, issue: "SSH 连接中断", recoverable: true, retried: true},
 		{name: "probe exit", failures: []error{failed}, output: good, calls: 1, issue: "退出码 1", recoverable: true},
+		{name: "unknown failure", failures: []error{errors.New("guest control response exceeded its limit")}, output: good, calls: 1, issue: "系统时区或语言的运行状态无法确认，请重新检测", recoverable: true},
 		{name: "stale settings", output: stale, calls: 1, issue: "系统时区或语言的运行状态无法确认"},
 		{name: "stale after loss", failures: []error{lost}, output: stale, calls: 2, issue: "系统时区或语言的运行状态无法确认", retried: true},
 	} {
