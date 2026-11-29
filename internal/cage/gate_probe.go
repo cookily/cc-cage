@@ -76,6 +76,14 @@ var exitProbeServices = []exitProbeService{
 // response never supplies an exit IP.
 const exitProbeReachabilityURL = "https://www.gstatic.com/generate_204"
 
+// The exit check accepts only a public IPv4 address. A node whose exit
+// cannot reach IPv4 destinations ends each request the same way as a
+// handshake problem, with an EOF, so the advice for an EOF names that
+// requirement beside the handshake and node causes instead of picking one.
+// probeIPv4Next: the exit check reads a public IPv4 address. An exit that
+// reaches only IPv6 ends its TLS handshakes the same way (#1146).
+const probeIPv4Next = "换一个节点，或向服务商确认节点有 IPv4 出口"
+
 const (
 	// exitProbeRequestTimeout bounds each individual echo service attempt.
 	// 7s accommodates higher-RTT residential proxy chains while keeping
@@ -235,7 +243,10 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// connectivity address has a handshake problem.
 		if reachability != "" && ctx.Err() == nil {
 			if reached, _ := proxyReaches(ctx, client, reachability); !reached {
-				return "", probeUnreachable(failures, ErrProxyConnectFailed)
+				// An exit without IPv4 also ends here (#1146).
+				f := probeUnreachable(failures, ErrProxyConnectFailed)
+				f.Next = probeIPv4Next
+				return "", f
 			}
 		}
 		return "", probeTLS(failures, false, ErrTLSHandshakeFailed)

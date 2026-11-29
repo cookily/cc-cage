@@ -553,8 +553,14 @@ func TestExitProbeClassifiesTLSHandshakeEOFAndTimeout(t *testing.T) {
 	}()
 	eofServices := []exitProbeService{{id: "eof", name: "EOF 服务", endpoint: "https://" + eofLn.Addr().String()}}
 	ip, err := probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "")
-	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手都中断") || !strings.Contains(err.Error(), "分段传输") {
+	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手都中断") || !strings.Contains(err.Error(), "分段传输") || !strings.Contains(err.Error(), "IPv4 出口") {
 		t.Fatalf("TLS EOF expected ErrTLSHandshakeFailed with the split-transfer suggestion, got ip=%q err=%v", ip, err)
+	}
+	// An exit without IPv4 also ends here; when the connectivity check fails
+	// too, the node advice still names the IPv4 requirement (#1146).
+	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "https://"+eofLn.Addr().String())
+	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrTLSHandshakeFailed) || !strings.Contains(err.Error(), "IPv4 出口") {
+		t.Fatalf("TLS EOF with an unreachable connectivity check expected ErrProxyConnectFailed with IPv4 hint, got ip=%q err=%v", ip, err)
 	}
 
 	// Server that accepts TCP and stalls during TLS handshake -> TLS handshake timeout.

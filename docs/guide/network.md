@@ -242,6 +242,10 @@ client-fingerprint: safari
 
 若 `safari` 仍不适用，可改试 `firefox`（部分链路下 `chrome` 与 `random` 仍可能触发相同的大 ClientHello 丢包问题）。保存修改后在代理页刷新或重新导入该来源并重新应用节点，再重新运行出口探测与完整网络检查，确认出口 IP 与全部关键检查均通过。请仅按需为受影响节点添加，不要批量改写所有节点，也不要通过关闭证书校验、放宽出口规则或启用直连回退绕过。
 
+### 节点出口只能访问 IPv6 地址
+
+出口检测只接受公网 IPv4 地址。节点出口无法访问 IPv4 目的地址时（例如只提供 IPv6 出口的 SOCKS5 代理），各检测服务同样会在 TLS 握手阶段以 EOF 中断，提示与上述握手问题相同，但开启 ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。节点测速成功、主机经该代理访问 IPv6 检测站成功，都不能说明出口支持 IPv4。请先向代理服务商确认节点提供公网 IPv4 出口，或更换节点；Cage 不会用 IPv6 出口地址代替这项检查，也不会因此放宽出口规则。
+
 ## 通过 Tailscale 私网使用 SSH
 
 从侧栏「浏览器」下方打开「Tailscale」，在 Cage 浏览器授权后，可让本机与 Cage 环境通过私网双向 SSH。连接步骤、公钥和本机 SSH 服务要求见 [Tailscale 与 SSH 私网](tailscale.md)。

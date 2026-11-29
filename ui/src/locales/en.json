@@ -6488,5 +6488,7 @@
   "订阅已更新，网络已断开": "Subscription updated, network disconnected",
   "原因是更新后的订阅里没有所选节点": "the updated subscription no longer has the selected node",
   "更新订阅并确认断网，或先换节点": "Update the subscription and confirm disconnecting, or switch nodes first",
-  "原因是更新后的订阅跳过了所选节点（{0}）": "the updated subscription skipped the selected node ({0})"
+  "原因是更新后的订阅跳过了所选节点（{0}）": "the updated subscription skipped the selected node ({0})",
+  "换一个节点，或向服务商确认节点有 IPv4 出口": "Switch nodes, or ask your provider whether the node has an IPv4 exit",
+  "开启「TLS ClientHello 分段传输兼容模式」后重试，或确认节点有 IPv4 出口": "Turn on \"TLS ClientHello split-transfer compatibility mode\" and retry, or check that the node has an IPv4 exit"
 }

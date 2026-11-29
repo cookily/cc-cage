@@ -43,10 +43,13 @@ func probeUnreachable(failures []probeFailure, cause error) *usererror.Failure {
 func probeTLS(failures []probeFailure, timedOut bool, cause error) *usererror.Failure {
 	n, _ := probeTally(failures)
 	reason := fmt.Sprintf("原因是经所选节点与 %d 个出口检测服务的 TLS 握手都超时（每个 %d 秒）", n, probeWait())
+	next := "开启「TLS ClientHello 分段传输兼容模式」后重试"
 	if !timedOut {
 		reason = fmt.Sprintf("原因是经所选节点与出口检测服务的 TLS 握手都中断（%d 个都在握手时断开）", n)
+		// An exit that reaches only IPv6 is cut off the same way (#1146).
+		next = "开启「TLS ClientHello 分段传输兼容模式」后重试，或确认节点有 IPv4 出口"
 	}
-	return usererror.Because(reason, "开启「TLS ClientHello 分段传输兼容模式」后重试", cause,
+	return usererror.Because(reason, next, cause,
 		usererror.ToolSplitRetry, usererror.ToolSettingsNetwork, usererror.ToolDiagnostics)
 }
 
