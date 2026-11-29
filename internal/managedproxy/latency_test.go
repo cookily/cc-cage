@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -37,6 +38,21 @@ func attachLocalTestServer(t *testing.T, ctx context.Context, profile string) {
 	if err := API(ctx, profile, "PUT", "/configs", map[string]string{"payload": payload}, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// prepareCoreSocket makes the directory of the core's control socket, as
+// starting the core does. Call it before generating the configuration: on
+// Windows the socket's place is settled when its directory is created.
+func prepareCoreSocket(t *testing.T, profile string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if _, err := WindowsSocket(profile); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.MkdirAll(filepath.Dir(Socket(profile)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(Socket(profile))) })
 }
 
 // This runs the bundled core against local servers. A slow CONNECT handshake
@@ -94,6 +110,7 @@ func TestCoreLatencyExcludesProxyHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Selected, s.Port = s.Sources[0].Nodes[0].ID, 0
+	prepareCoreSocket(t, profile)
 	data, err := s.Runtime(profile)
 	if err != nil {
 		t.Fatal(err)
@@ -117,10 +134,6 @@ func TestCoreLatencyExcludesProxyHandshake(t *testing.T) {
 	if err := Write(config, data); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(Socket(profile)), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(Socket(profile))) })
 	core, err := CorePath()
 	if err != nil {
 		t.Fatal(err)
