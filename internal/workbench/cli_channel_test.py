@@ -432,6 +432,20 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(calls.call_count, 3)
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX job control")
+    def test_a_process_check_that_times_out_does_not_end_the_session(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        slow = subprocess.TimeoutExpired(["ps"], 2)
+        with patch.object(channel.sys, "platform", "darwin"), patch.object(channel.os, "name", "posix"), \
+                patch.object(channel.subprocess, "check_output", side_effect=slow):
+            self.assertEqual(channel.process_status(child.pid), "running")
+            self.assertTrue(channel.live(child.pid))
+        gone = subprocess.CalledProcessError(1, ["ps"])
+        with patch.object(channel.sys, "platform", "darwin"), patch.object(channel.os, "name", "posix"), \
+                patch.object(channel.subprocess, "check_output", side_effect=gone):
+            self.assertEqual(channel.process_status(child.pid), "exited")
+
     def test_paused_terminal_owns_session_without_channel_input_or_handoff(self):
         config = self.home / ".claude"
         self.history(self.session, self.project, [{"type": "user", "message": {"content": "retain history"}}])

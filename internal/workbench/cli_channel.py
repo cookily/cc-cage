@@ -129,6 +129,10 @@ def process_status(pid):
                                            stderr=subprocess.DEVNULL, timeout=2).strip()[:1]
     except (FileNotFoundError, ProcessLookupError, subprocess.CalledProcessError):
         return "exited"
+    except subprocess.TimeoutExpired:
+        # A machine too busy to answer says nothing about the process: its
+        # session stays its own rather than being taken for an ended one.
+        return "running"
     if stat in (b"T", b"t"):
         return "paused"
     return "exited" if stat in (b"", b"Z", b"X", b"x") else "running"
