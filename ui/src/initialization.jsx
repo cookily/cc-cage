@@ -26,6 +26,9 @@ import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
 const steps = [["system", "系统与存储"], ["proxy", "网络代理"], ["install", "安装与检查"]];
+// Jobs the network monitor may start by itself during first run: not the
+// install's state (see installJob).
+const BACKGROUND_JOBS = new Set(["proxy", "proxy-update", "proxy-network"]);
 
 // statusBar is the status bar's content, under the page.
 function InitializationFrame({ children, statusBar }) {
@@ -119,10 +122,21 @@ function Initialization({ initial, onComplete }) {
   const actionPending = useRef(false);
   const restored = useRef(false);
   const job = status?.job || {};
+  // The install step is about the install's own jobs. A proxy job the
+  // network monitor starts by itself (a subscription's scheduled update, the
+  // Ferry exit watcher's early update) can fail meanwhile — with the proxy
+  // down it does — and must not hide the install's failure and its tools,
+  // nor take 继续安装 away (cage-4d, 2026-11-30): it shows on a card of its
+  // own (backgroundFailure).
+  const lastInstallJob = useRef({});
+  const backgroundJob = BACKGROUND_JOBS.has(job.kind);
+  if (!backgroundJob) lastInstallJob.current = job;
+  const installJob = backgroundJob ? lastInstallJob.current : job;
+  const backgroundFailure = backgroundJob && job.error && !job.running ? job : null;
   const busy = submitting || Boolean(job.running);
   const network = networkState(status);
   const needsRestart = needsEnvironmentRestart(status);
-  const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !job.error && !needsRestart && network.mode === "open");
+  const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !installJob.error && !needsRestart && network.mode === "open");
   const confirm = options => new Promise(resolve => setDialog({ ...options, resolve }));
   const settleDialog = value => { dialog?.resolve(value); setDialog(null); };
 
@@ -182,14 +196,14 @@ function Initialization({ initial, onComplete }) {
     if (account?.guest_system) return {};
     if (pending) return { guest_system: pending.system };
     const preferences = guestProfile ? { guest_profile: guestOptionsForSystem(guestProfile, choice?.guest_system) } : {};
-    if (!choice) return job.setup_progress?.system ? { guest_system: job.setup_progress.system } : preferences;
+    if (!choice) return installJob.setup_progress?.system ? { guest_system: installJob.setup_progress.system } : preferences;
     return { guest_system: choice.guest_system, ...preferences };
   }
   async function install(mirrorChoice) {
     if (needsProxySetup(null, status, proxy)) { setError("请先选择并应用代理节点。"); setStep("proxy"); return; }
     // Before the first install, measure the Debian sources through the proxy
     // once; the saved choice is reused by later updates and maintenance.
-    const checkMirrors = !status?.vm_running && !job.setup_progress;
+    const checkMirrors = !status?.vm_running && !installJob.setup_progress;
     await run(async () => {
       setMeasuring(checkMirrors && typeof mirrorChoice !== "string");
       let outcome;
@@ -288,27 +302,29 @@ function Initialization({ initial, onComplete }) {
     if (skipProxy) await install();
   }
 
-  const failed = Boolean(job.error || error);
-  const stopped = !busy && !status?.ready && (job.kind === "stop" || job.canceled);
+  const failed = Boolean(installJob.error || error);
+  const stopped = !busy && !status?.ready && (installJob.kind === "stop" || installJob.canceled);
   const networkPending = Boolean(status?.ready && status.vm_running && network.mode !== "open");
-  const progress = !status?.ready && job.setup_progress ? { ...job, setup_progress: job.setup_progress } : null;
+  const progress = !status?.ready && installJob.setup_progress ? { ...installJob, setup_progress: installJob.setup_progress } : null;
   // The install card stays through the network check after the install and
   // ends with ✓完成 → 进入工作台 (setup-progress.jsx).
   const lastProgress = useRef(null);
   if (progress) lastProgress.current = progress;
-  const checkingCard = !progress && busy && !job.error && job.kind === "start" && lastProgress.current ? lastProgress.current : null;
+  const checkingCard = !progress && installJob.running && !installJob.error && installJob.kind === "start" && lastProgress.current ? lastProgress.current : null;
   const finishedCard = !progress && showReady && lastProgress.current ? lastProgress.current : null;
   const index = steps.findIndex(([key]) => key === step);
   const title = steps[index][1];
   // Only the install's own jobs describe this step; another job's message
   // (such as a saved DNS setting's) is not install state (S1).
-  const installMessage = ["start", "guest-install", "safety", "stop"].includes(job.kind) ? localizeBackendMessage(job.message, tr) : "";
-  const resumable = Boolean(initial.started || pending || job.setup_progress);
+  const installMessage = ["start", "guest-install", "safety", "stop"].includes(installJob.kind) ? localizeBackendMessage(installJob.message, tr) : "";
+  const resumable = Boolean(initial.started || pending || installJob.setup_progress);
   const checkPending = Boolean(status?.ready && network.mode !== "open" && !busy && !needsRestart);
   // The failure card's tools in first run. There is no settings page: the
   // network tools go back to the 网络代理 step, whose 「下一步：安装」 carries
   // on. Every other tool ends where the install ends (环境已就绪).
-  const initializationTool = async (name) => {
+  // failure: the card's own (the install's, or a background job's): a
+  // subscription tool updates the subscription it names.
+  const initializationTool = async (name, failure = installJob.failure) => {
     if (name === "settings:network" || name === "settings:dns") return setStep("proxy");
     if (name === "stop") return stop();
     if (name === "restart" || needsRestart) return restart();
@@ -318,7 +334,7 @@ function Initialization({ initial, onComplete }) {
     if (name === "ferry-restore") await restoreFerry(setupApi);
     // A subscription's failure (an update the monitor started) is mended by
     // updating it again, as on the workbench; nothing to install for it.
-    if (name === "refresh" || name === "refresh-host" || name === "refresh-node") return refreshSource(setupApi, job.failure?.target, name === "refresh-host", name === "refresh-node");
+    if (name === "refresh" || name === "refresh-host" || name === "refresh-node") return refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node");
     if (name === "tls12-retry") return enableInstallTLS12(setupApi, install);
     return install();
   };
@@ -342,7 +358,7 @@ function Initialization({ initial, onComplete }) {
               <GuestProfileOptions value={guestProfile} onChange={setGuestProfile} disabled={busy} system={choice?.guest_system} />
             </>}
           </>}
-          {step === "proxy" && <><ProxySettings initializing status={status} onTool={initializationTool} onConfirm={confirm} onDirty={setProxyDirty} onApplied={async () => { setProxy(await api("/proxy")); pollNow.current?.(); }} /><InitializationDNS status={status} disabled={busy} open={Boolean(job.error)} /></>}
+          {step === "proxy" && <><ProxySettings initializing status={status} onTool={initializationTool} onConfirm={confirm} onDirty={setProxyDirty} onApplied={async () => { setProxy(await api("/proxy")); pollNow.current?.(); }} /><InitializationDNS status={status} disabled={busy} open={Boolean(installJob.error)} /></>}
           {step === "install" && mirrors && <section className="initialization-notice" aria-label={tr("Debian 软件源")}><h2>{tr("Debian 软件源")}</h2>
             <table className="mirror-samples"><tbody>{mirrors.samples.map(sample => <tr key={sample.id}><td>{tr(sample.name)}</td><td><code>{sample.host}</code></td><td>{sample.error ? <span className="mirror-error">{tr(sample.error)}</span> : formatSpeed(sample.bytes_per_second)}</td></tr>)}</tbody></table>
             <label className="mirror-option"><input type="radio" name="debian-mirror" value="auto" checked={mirrorChoice === "auto"} onChange={() => setMirrorChoice("auto")} />{tr("官方源优先")}{mirrors.recommended === "auto" && <em>{tr("推荐")}</em>}</label>
@@ -355,11 +371,15 @@ function Initialization({ initial, onComplete }) {
             {needsRestart && <section className="initialization-notice" aria-label={tr("需要重启环境")}><h2>{tr("需要重启环境")}</h2><button className="primary" disabled={busy || Boolean(connectionError)} onClick={restart}>{status.vm_running ? tr("重启环境并检查") : tr("启动环境并检查")}</button></section>}
             {progress ? <SetupProgress job={progress} onStop={stop} onRetry={needsRestart ? restart : install} onTool={initializationTool} disconnected={Boolean(connectionError) || submitting} /> : checkPending
               // Installed and connected: the network check is this card's state (no second block).
-              ? <div className="initialization-operation" role="status"><p>{status.safety?.error || job.error || status.network_error || tr("网络与隔离未检查")}</p><button className="primary" disabled={Boolean(connectionError)} onClick={checkNetwork}>{tr("网络与隔离检查")}</button></div>
-              : mirrors ? null : <div className="initialization-operation" role="status"><p>{busy && <LoaderCircle size={18} className="spin" />}{measuring ? tr("正在测量软件源速度…") : stopped ? tr("安装已停止") : installMessage || (status.vm_running ? tr("环境已启动") : resumable ? tr("安装未完成") : tr("未开始"))}</p>{!busy && !job.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : resumable ? tr("继续安装") : tr("开始安装")}</button>}{busy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
-            {job.error && !progress && !checkPending && job.failure && <FailureCard failure={job.failure} hide={["settings:project", "settings:resources"]} labels={{ "settings:network": "网络代理", "settings:dns": "网络代理" }}
-              onTool={initializationTool} />}
-            {job.error && !progress && !checkPending && !job.failure && <div className="initialization-notice" role="alert"><SafetyMessage message={job.error} />{!networkPending && !needsRestart && <button className="primary" disabled={busy || Boolean(connectionError)} onClick={install}>{tr("继续安装")}</button>}</div>}
+              ? <div className="initialization-operation" role="status"><p>{status.safety?.error || installJob.error || status.network_error || tr("网络与隔离未检查")}</p><button className="primary" disabled={Boolean(connectionError)} onClick={checkNetwork}>{tr("网络与隔离检查")}</button></div>
+              : mirrors ? null : <div className="initialization-operation" role="status"><p>{busy && <LoaderCircle size={18} className="spin" />}{measuring ? tr("正在测量软件源速度…") : stopped ? tr("安装已停止") : installMessage || (status.vm_running ? tr("环境已启动") : resumable ? tr("安装未完成") : tr("未开始"))}</p>{!busy && !installJob.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : resumable ? tr("继续安装") : tr("开始安装")}</button>}{busy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
+            {installJob.error && !progress && !checkPending && installJob.failure && <FailureCard failure={installJob.failure} hide={["settings:project", "settings:resources"]} labels={{ "settings:network": "网络代理", "settings:dns": "网络代理" }}
+              onTool={(name) => initializationTool(name, installJob.failure)} />}
+            {installJob.error && !progress && !checkPending && !installJob.failure && <div className="initialization-notice" role="alert"><SafetyMessage message={installJob.error} />{!networkPending && !needsRestart && <button className="primary" disabled={busy || Boolean(connectionError)} onClick={install}>{tr("继续安装")}</button>}</div>}
+            {backgroundFailure && (backgroundFailure.failure
+              ? <FailureCard compact failure={{ ...backgroundFailure.failure, level: backgroundFailure.failure.level === "error" ? "warn" : backgroundFailure.failure.level }} hide={["settings:project", "settings:resources"]} labels={{ "settings:network": "网络代理", "settings:dns": "网络代理" }}
+                onTool={(name) => initializationTool(name, backgroundFailure.failure)} />
+              : <div className="initialization-notice" role="status"><SafetyMessage message={backgroundFailure.error} /></div>)}
             </>}
             <div className="initialization-recovery">{canReselect && <button disabled={busy} onClick={() => setStep("system")}>{tr("查看或撤销原安装选择")}</button>}<button onClick={() => setStep("proxy")} disabled={busy}>{tr("网络代理")}</button>{!progress && checks.length > 0 && <button onClick={() => setDetails(true)}>{tr("检查结果")}</button>}</div>
           </>}

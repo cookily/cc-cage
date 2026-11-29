@@ -608,9 +608,20 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   };
   // The failure card's tools in place: each redoes the action on this page
   // and carries it through (the job checks the network after a node).
+  // Each is done once, here: the page's onTool (the wizard's, the
+  // workbench's) would do it a second time, and the wizard would go on to
+  // install from the 网络代理 step (cage-4d, 2026-11-30).
   const proxyTool = async (name) => {
-    if (name === "reapply" && !(await mutate("route", { ...routeBody(savedRoute), port: proxy.port }))) throw new Error("reapply");
-    if ((name === "refresh" || name === "refresh-host" || name === "refresh-node") && failure?.target && !(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host", via_node: name === "refresh-node" }))) throw new Error("refresh");
+    if (name === "reapply") {
+      if (!(await mutate("route", { ...routeBody(savedRoute), port: proxy.port }))) throw new Error("reapply");
+      return;
+    }
+    if ((name === "refresh" || name === "refresh-host" || name === "refresh-node") && failure?.target) {
+      if (!(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host", via_node: name === "refresh-node" }))) throw new Error("refresh");
+      return;
+    }
+    // An import that failed has no source yet: the form is imported again.
+    if (name === "refresh" && !failure?.target && form) return submit({});
     if (name === "refresh-host" && !failure?.target && form) return submit({ hostDownload: true });
     if (name === "refresh-node" && !failure?.target && form) return submit({ viaNode: true });
     if (name === "split-retry") { await enableClientHelloSplit(api); return reload(); }
