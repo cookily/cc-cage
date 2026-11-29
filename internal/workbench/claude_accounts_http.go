@@ -168,6 +168,14 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if !validClaudeID(id) {
 		return claudeAccountList{}, errors.New("未找到待撤销的账号")
 	}
+	// Deferred before the locks are taken, so the guest call runs after both
+	// are released. The removed draft's directory is never handed out again.
+	var discard string
+	defer func() {
+		if discard != "" {
+			s.discardUnusedClaudeProfile(context.Background(), discard)
+		}
+	}()
 	if !s.op.TryLock() {
 		return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
 	}
@@ -218,7 +226,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	err = s.saveClaudeAccounts(list)
 	if err == nil {
 		delete(m.attempted, id)
-		s.discardUnusedClaudeProfile(context.Background(), guestID)
+		discard = guestID
 	}
 	return list, err
 }
