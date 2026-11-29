@@ -96,8 +96,13 @@ func TestAgentLockedAccountKeepsJobAndStatusReadable(t *testing.T) {
 	const secret = "secret-node.example"
 	started, release := make(chan struct{}), make(chan struct{})
 	job, err := s.submitJobWithInitiator(jobInitiatorAgent, "start", func() error {
+		s.setMessage("正在安装 " + secret)
+		s.jobs.execution().setSetupProgress(&SetupProgress{Phase: "tools", Label: secret, Total: 2048})
 		close(started)
-		<-release
+		select {
+		case <-release:
+		case <-t.Context().Done():
+		}
 		return errors.New("代理节点 " + secret + " 拒绝连接")
 	})
 	if err != nil {
@@ -108,12 +113,12 @@ func TestAgentLockedAccountKeepsJobAndStatusReadable(t *testing.T) {
 
 	data, err := AgentJob(context.Background(), s.configPath, job.ID)
 	var running lockedAgentJob
-	if err != nil || json.Unmarshal(data, &running) != nil || running.ID != job.ID || !running.Running || !running.AccountLocked || running.Initiator != jobInitiatorAgent {
+	if err != nil || json.Unmarshal(data, &running) != nil || running.ID != job.ID || !running.Running || !running.AccountLocked || running.Initiator != jobInitiatorAgent || strings.Contains(string(data), secret) || running.Message != "进行中" || running.SetupProgress == nil || running.SetupProgress.Total != 2048 {
 		t.Fatalf("locked job poll: %s %v", data, err)
 	}
 	data, err = AgentCall(context.Background(), s.configPath, "status", nil)
 	var status lockedAgentStatus
-	if err != nil || json.Unmarshal(data, &status) != nil || !status.AccountLocked || status.Job.ID != job.ID || !status.Job.Running {
+	if err != nil || json.Unmarshal(data, &status) != nil || !status.AccountLocked || status.Job.ID != job.ID || !status.Job.Running || strings.Contains(string(data), secret) || status.Job.SetupProgress == nil || status.Job.SetupProgress.Phase != "tools" {
 		t.Fatalf("locked status: %s %v", data, err)
 	}
 	if strings.Contains(string(data), "projects") || strings.Contains(string(data), "location") || strings.Contains(string(data), "safety") {

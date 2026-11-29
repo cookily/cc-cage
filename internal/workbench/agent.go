@@ -334,17 +334,34 @@ func (s *Server) agentRoutes(mux routeRegistrar) {
 }
 
 type lockedAgentStatus struct {
-	AccountLocked bool `json:"account_locked"`
-	Ready         bool `json:"ready"`
-	Running       bool `json:"vm_running"`
-	NetworkOpen   bool `json:"network_open"`
-	NetworkPaused bool `json:"network_paused"`
-	Job           Job  `json:"job"`
+	AccountLocked bool           `json:"account_locked"`
+	Ready         bool           `json:"ready"`
+	Running       bool           `json:"vm_running"`
+	NetworkOpen   bool           `json:"network_open"`
+	NetworkPaused bool           `json:"network_paused"`
+	Job           lockedAgentJob `json:"job"`
 }
 
+// This view is also used inside locked status responses. Only these fields may
+// cross the account lock. In particular Job.Message can contain app titles or paths.
 type lockedAgentJob struct {
-	Job
-	AccountLocked bool `json:"account_locked"`
+	AccountLocked bool                 `json:"account_locked"`
+	ID            string               `json:"id"`
+	Kind          string               `json:"kind"`
+	Initiator     string               `json:"initiator,omitempty"`
+	Running       bool                 `json:"running"`
+	Message       string               `json:"message"`
+	Error         string               `json:"error,omitempty"`
+	Canceled      bool                 `json:"canceled,omitempty"`
+	CanceledBy    string               `json:"canceled_by,omitempty"`
+	SupersededBy  string               `json:"superseded_by,omitempty"`
+	SetupProgress *lockedSetupProgress `json:"setup_progress,omitempty"`
+}
+
+type lockedSetupProgress struct {
+	Phase    string `json:"phase"`
+	Received *int64 `json:"received,omitempty"`
+	Total    int64  `json:"total,omitempty"`
 }
 
 // lockedAgentRead lets an agent keep following its job and the environment's
@@ -373,20 +390,34 @@ func (s *Server) lockedAgentRead(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "Original job no longer available", http.StatusGone)
 		return true
 	}
-	jsonReply(w, lockedAgentJob{Job: lockedJob(job), AccountLocked: true})
+	jsonReply(w, lockedJob(job))
 	return true
 }
 
-// Job errors, logs and targets can quote proxy nodes, project paths or other
-// data the account protects. A failed job keeps a generic error so callers
-// still see the failure.
-func lockedJob(job Job) Job {
-	if job.Error != "" {
-		job.Error = "操作失败；解锁 Cage lite 后可查看失败原因"
+func lockedJob(job Job) lockedAgentJob {
+	view := lockedAgentJob{
+		AccountLocked: true, ID: job.ID, Kind: job.Kind, Initiator: job.Initiator,
+		Running: job.Running, Canceled: job.Canceled, CanceledBy: job.CanceledBy,
+		SupersededBy: job.SupersededBy,
 	}
-	// Our jobs carry no Target; the three-line failure names nodes.
-	job.Recovery, job.Workspace, job.Log, job.Failure = "", "", "", nil
-	return job
+	switch {
+	case job.Running:
+		view.Message = "进行中"
+	case job.Canceled:
+		view.Message = "已取消"
+	case job.Error != "":
+		view.Message = "操作失败"
+		view.Error = "解锁 Cage lite 后可查看失败原因"
+	case job.ID != "":
+		view.Message = "已完成"
+	}
+	if p := job.SetupProgress; p != nil {
+		switch p.Phase {
+		case "image", "packages", "tools", "services":
+			view.SetupProgress = &lockedSetupProgress{Phase: p.Phase, Received: p.Received, Total: p.Total}
+		}
+	}
+	return view
 }
 
 func agentRedact(data string) string {
