@@ -82,6 +82,18 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 			}
 			p.state = 0
 		case 's':
+			if b >= 0xc0 {
+				// A UTF-8 continuation byte can be 0x9c, as in the title
+				// prefix ✳ (E2 9C B3): only a lone 0x9c is an 8-bit ST.
+				if !utf8.FullRune(chunk) {
+					p.pending = append(p.pending, chunk...)
+					return out
+				}
+				if _, n := utf8.DecodeRune(chunk); n > 1 {
+					chunk = chunk[n:]
+					continue
+				}
+			}
 			if b == 0x07 || b == 0x9c {
 				p.state = 0
 			} else if b == 0x1b {
@@ -92,6 +104,7 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 				p.state = 0
 			} else if b != 0x1b {
 				p.state = 's'
+				continue
 			}
 		case '[':
 			if b >= 0x40 && b <= 0x7e {

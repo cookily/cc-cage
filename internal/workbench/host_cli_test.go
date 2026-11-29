@@ -306,6 +306,32 @@ func TestHostCLIConsoleFiltersAcrossFrames(t *testing.T) {
 	}
 }
 
+func TestHostCLIConsoleKeepsUTF8InsideControlStrings(t *testing.T) {
+	// ✳ (E2 9C B3) and 在 (E5 9C A8) contain 0x9c, which is not ST here.
+	title := "\x1b]0;✳ 在看需求\x07"
+	for _, test := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"whole", []string{"前" + title + "后"}, "前后"},
+		{"split rune", []string{"前\x1b]0;\xe2", "\x9c\xb3 在\xe5\x9c", "\xa8\x07后"}, "前后"},
+		{"after ESC", []string{"\x1b]0;\x1b✳ 题\x07后"}, "后"},
+		{"ST", []string{"\x1b]0;✳ 题\x1b\\后"}, "后"},
+		{"8-bit ST", []string{"\x1b]0;题\x9c后"}, "后"},
+		{"C1 OSC", []string{"\x9d0;✳ 题\x07后"}, "后"},
+	} {
+		var p cliScreen
+		var got []byte
+		for _, chunk := range test.chunks {
+			got = append(got, p.filter([]byte(chunk), false)...)
+		}
+		if string(got) != test.want {
+			t.Errorf("%s: %q, want %q", test.name, got, test.want)
+		}
+	}
+}
+
 func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	s := agentTestController(t)
 	s.ready = true
