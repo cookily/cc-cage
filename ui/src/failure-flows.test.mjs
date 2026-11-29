@@ -64,15 +64,15 @@ test("reapplyNode falls back to the selected node", async () => {
 });
 
 // A fake backend for refreshSource: the first update drops a node of the
-// applied route (recovery proxy-route-removed) unless disconnect_route is
-// set, which succeeds.
+// applied route (recovery proxy-route-removed); confirming it with
+// confirm_refresh succeeds.
 function refreshBackend() {
   const posted = [];
   let last = null;
   const api = async (path, body) => {
     if (path === "/proxy/refresh") {
       posted.push(body);
-      last = body.disconnect_route
+      last = body.confirm_refresh
         ? { id: "u" + posted.length, running: false, error: "" }
         : { id: "u" + posted.length, running: false, error: "更新订阅失败", recovery: "proxy-route-removed" };
       return { id: last.id };
@@ -90,7 +90,7 @@ test("refreshSource asks before an update that drops the applied route, then dis
   assert.deepEqual(asked, [ROUTE_REMOVED_CONFIRM]);
   assert.deepEqual(posted, [
     { id: "air", host_download: false, via_node: false },
-    { id: "air", host_download: false, via_node: false, disconnect_route: true },
+    { id: "air", confirm_refresh: "u1" },
   ]);
   assert.equal(job.error, "");
 });

@@ -2,7 +2,9 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -66,6 +68,19 @@ func nodeConfig(t *testing.T, s *Server, source, name string) map[string]any {
 	return nil
 }
 
+func refreshProxyJob(t *testing.T, s *Server, in proxyInput) Job {
+	t.Helper()
+	body, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := request(s, "POST", "/api/proxy/refresh", s.origin, string(body), true)
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	return awaitJobIdle(t, &s.jobs)
+}
+
 func TestLocalSourceRefreshFromNewYAMLKeepsSelectionAndBinding(t *testing.T) {
 	s, a := localUpdateServer(t)
 	err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies:
@@ -90,14 +105,15 @@ func TestLocalSourceRefreshFromNewYAMLKeepsSelectionAndBinding(t *testing.T) {
 		t.Fatal("update changed the source identity")
 	}
 	// Removing the applied exit keeps the saved source untouched.
-	if err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`}, nil); err == nil || !strings.Contains(err.Error(), "更新后的订阅里没有「A」") {
-		t.Fatalf("removing the current exit was accepted: %v", err)
+	conflict := refreshProxyJob(t, s, proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`})
+	if conflict.Recovery != "proxy-route-removed" || !strings.Contains(conflict.Error, "更新后的订阅里没有「A」") {
+		t.Fatalf("removing the current exit was accepted: %+v", conflict)
 	}
 	if nodeConfig(t, s, "local", "A") == nil {
 		t.Fatal("failed update changed the source")
 	}
-	if err := s.changeProxy("refresh", proxyInput{ID: "local", Content: `proxies: [{name: C, type: http, server: 203.0.113.30, port: 3128}]`, DisconnectRoute: true}, nil); err != nil {
-		t.Fatalf("confirmed update was rejected: %v", err)
+	if job := refreshProxyJob(t, s, proxyInput{ID: "local", ConfirmRefresh: conflict.ID}); job.Error != "" {
+		t.Fatalf("confirmed update was rejected: %s", job.Error)
 	}
 	if p, _ = managedproxy.Load(s.profile); p.Selected != "" || p.Chain != nil || p.RouteHops != nil {
 		t.Fatalf("confirmed update kept the removed exit: selected=%q chain=%v", p.Selected, p.Chain)
@@ -154,5 +170,55 @@ func TestEditNodeAddressKeepsCredentialsAndIdentity(t *testing.T) {
 	}
 	if got := nodeConfig(t, s, "local", "A"); got["server"] != "2001:db8::1" || fmt.Sprint(got["port"]) != "443" {
 		t.Fatal("rejected edits changed the node")
+	}
+}
+
+func TestConfirmedRefreshAppliesTheReviewedSubscription(t *testing.T) {
+	s, _ := localUpdateServer(t)
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range p.Sources {
+		if source.ID == "remote" {
+			if err := s.changeProxy("select", proxyInput{NodeID: source.Nodes[0].ID}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	oldFetch := fetchProxySource
+	t.Cleanup(func() { fetchProxySource = oldFetch })
+	requests := 0
+	fetchProxySource = func(context.Context, *http.Client, string) ([]byte, string, error) {
+		requests++
+		if requests == 1 {
+			return []byte(`proxies: [{name: replacement, type: http, server: 203.0.113.30, port: 3128}]`), "first", nil
+		}
+		// A new request would reintroduce the active route.
+		return []byte(`proxies: [{name: R, type: socks5, server: 203.0.113.10, port: 1090}]`), "second", nil
+	}
+	conflict := refreshProxyJob(t, s, proxyInput{ID: "remote", HostDownload: true})
+	if conflict.Recovery != "proxy-route-removed" || conflict.ID == "" || nodeConfig(t, s, "remote", "R") == nil {
+		t.Fatalf("expected a staged conflict preserving the applied source: %+v", conflict)
+	}
+	if job := refreshProxyJob(t, s, proxyInput{ID: "remote", ConfirmRefresh: "obsolete"}); job.Error == "" {
+		t.Fatal("an unrelated job could confirm the refresh")
+	}
+	if job := refreshProxyJob(t, s, proxyInput{ID: "remote", ConfirmRefresh: conflict.ID}); job.Error != "" {
+		t.Fatal(job.Error)
+	}
+	status := request(s, "GET", "/api/proxy", s.origin, "", true)
+	var view struct {
+		Selected    string `json:"selected"`
+		NetworkOpen bool   `json:"network_open"`
+	}
+	if err := json.Unmarshal(status.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 1 || view.Selected != "" || view.NetworkOpen || nodeConfig(t, s, "remote", "R") != nil || nodeConfig(t, s, "remote", "replacement") == nil {
+		t.Fatalf("confirmation did not publish the reviewed source and disconnected status: requests=%d status=%+v", requests, view)
+	}
+	if job := refreshProxyJob(t, s, proxyInput{ID: "remote", ConfirmRefresh: conflict.ID}); job.Error == "" {
+		t.Fatal("an applied confirmation was reused")
 	}
 }

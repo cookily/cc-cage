@@ -6513,5 +6513,7 @@
   "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时由管理员运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后重新检测。Cage lite 不会修改启动设置。": "In an administrator terminal, run the read-only command bcdedit /enum and look at the current boot entry's hypervisorlaunchtype. If it's Off, have an administrator run bcdedit /set hypervisorlaunchtype auto, restart the computer, and check again. Cage lite doesn't change boot settings.",
   "请由管理员在终端运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后再继续。修改后在重启前仍不会生效；Cage lite 不会修改启动设置。": "Have an administrator run bcdedit /set hypervisorlaunchtype auto in a terminal, then restart the computer and continue. The change doesn't take effect until the restart; Cage lite doesn't change boot settings.",
   "解锁 Cage lite 后可查看失败原因": "Unlock Cage lite to see why it failed",
-  "进行中": "In progress"
+  "进行中": "In progress",
+  "确认更新时仅需提供来源 id 和首次更新的作业 confirm_refresh": "A confirmed update takes only the source id and the first update's job (confirm_refresh)",
+  "这次更新的确认已过期，请重新更新来源": "This update's confirmation has expired. Update the source again"
 }

@@ -136,7 +136,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     loading = useRef(false),
     latest = useRef(null),
     appliedFailure = useRef(null),
-    failedRecovery = useRef(""),
+    failedRefreshJob = useRef(""),
     measuring = useRef(false),
     portDirty = useRef(false);
   const reload = async () => {
@@ -224,7 +224,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     if (mutating.current) return false;
     mutating.current = true;
     appliedFailure.current = null;
-    failedRecovery.current = "";
+    failedRefreshJob.current = "";
     setError("");
     setFailure(null);
     setNotice("");
@@ -245,7 +245,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
         if (current.settings_saved) {
           appliedFailure.current = { message: current.error };
         }
-        failedRecovery.current = current.recovery || "";
+        failedRefreshJob.current = current.recovery === "proxy-route-removed" ? current.id : "";
         throw Object.assign(new Error(current.error), { failure: current.failure });
       }
       if (alive.current) {
@@ -259,11 +259,14 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
               ? updated.sources.find((source) => source.id === input.id)
               : null;
         // Imports report their counts; other actions show their result in
-        // the summary and lists, so no "done" line lingers below (S4).
+        // the summary and lists, so no "done" line lingers below (S4). A
+        // confirmed update says the network is off only once it is.
         setNotice(
-          importedSource
+          importedSource && !input.confirm_refresh
             ? tr("已导入 {0} 个节点，跳过 {1} 个", importedSource.nodes.length, importedSource.skipped?.length || 0)
-            : "",
+            : action === "refresh" && input.confirm_refresh && !updated.selected && !updated.network_open
+              ? tr("订阅已更新，网络已断开")
+              : "",
         );
         setDelays({});
         if (action === "import") { setTab("nodes"); setSearch(""); setSource(""); setRegion(""); }
@@ -284,16 +287,16 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   // applied. Cancel keeps the failure on the page.
   const refreshSource = async (input) => {
     if (await mutate("refresh", input)) return true;
-    if (failedRecovery.current !== "proxy-route-removed" || !alive.current) return false;
+    const jobID = failedRefreshJob.current;
+    if (!jobID || !alive.current) return false;
     if (!(await onConfirm({ ...ROUTE_REMOVED_CONFIRM, title: tr(ROUTE_REMOVED_CONFIRM.title), body: tr(ROUTE_REMOVED_CONFIRM.body), confirm: tr(ROUTE_REMOVED_CONFIRM.confirm) })))
       return false;
-    if (!(await mutate("refresh", { ...input, disconnect_route: true }))) return false;
+    if (!(await mutate("refresh", { id: input.id, confirm_refresh: jobID }))) return false;
     if (alive.current) {
       setTab("nodes");
       setSearch("");
       setSource(input.id);
       setRegion("");
-      setNotice(tr("订阅已更新，网络已断开"));
     }
     return true;
   };
