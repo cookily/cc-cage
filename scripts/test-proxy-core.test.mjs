@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { skippedForCore } from './test-proxy-core.mjs';
+import { skippedForCore, suitesFor } from './test-proxy-core.mjs';
 
 test('a test that skipped for want of the core is named', () => {
   const output = [
@@ -20,4 +20,9 @@ test('skips for other reasons are left alone', () => {
     '--- PASS: TestBundledCoreValidatesVLESSXHTTPParameters (0.01s)',
   ].join('\r\n');
   assert.deepEqual(skippedForCore(output), []);
+});
+
+test('the lifecycle run leaves out the package that embeds the built interface', () => {
+  assert.deepEqual(suitesFor().map(suite => suite.name), ['managedproxy', 'workbench']);
+  assert.deepEqual(suitesFor({ lifecycle: true }).map(suite => suite.name), ['managedproxy']);
 });

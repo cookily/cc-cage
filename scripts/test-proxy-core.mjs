@@ -17,11 +17,17 @@ import { isMainModule } from "./is-main-module.mjs";
 //
 // --lifecycle (Linux) also starts and stops the core the way Cage does on a
 // user's machine, which needs a physical network interface: not a container.
+// It runs the proxy package alone, so it needs no built interface.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const suites = [
-  { name: "managedproxy", pkg: "./internal/managedproxy" },
+  { name: "managedproxy", pkg: "./internal/managedproxy", lifecycle: true },
+  // This package embeds the built interface: run it after the interface is built.
   { name: "workbench", pkg: "./internal/workbench", run: "^TestProxyImport" },
 ];
+
+export function suitesFor({ lifecycle = false } = {}) {
+  return lifecycle ? suites.filter(suite => suite.lifecycle) : suites;
+}
 
 // The names of the tests that skipped because the core was not found.
 export function skippedForCore(output) {
@@ -49,7 +55,7 @@ export function testProxyCore(core, { lifecycle = false, log = console.log } = {
     chmodSync(beside, 0o755);
     const env = { ...process.env, CAGE_PROXY_INTEGRATION: "1" };
     if (lifecycle) env.CAGE_LINUX_INTEGRATION = "1";
-    for (const suite of suites) {
+    for (const suite of suitesFor({ lifecycle })) {
       const binary = join(folder, `${suite.name}.test${exe}`);
       const build = run("go", ["test", "-c", "-o", binary, suite.pkg], { cwd: root, stdio: "inherit" });
       if (build.status !== 0) throw new Error(`Could not build the ${suite.name} tests`);
