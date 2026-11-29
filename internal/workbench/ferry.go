@@ -106,12 +106,13 @@ func ferryKnownSource(p managedproxy.Store, state ferryState, input proxyInput) 
 }
 
 func (s *Server) ferryRememberSource(id string) {
-	state := loadFerryState(s.profile)
-	if state.Source == id {
-		return
-	}
-	state.Source = id
-	if err := saveFerryState(s.profile, state); err != nil {
+	if _, err := s.ferryUpdateState(func(state *ferryState) bool {
+		if state.Source == id {
+			return false
+		}
+		state.Source = id
+		return true
+	}); err != nil {
 		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
 	}
 }
@@ -285,6 +286,19 @@ func saveFerryState(profile string, state ferryState) error {
 	return writePrivate(filepath.Join(profile, "ferry.json"), state)
 }
 
+// ferryUpdateState reads ferry.json, lets change edit it, and saves it when
+// change says so, all under one lock: the heartbeat, a sign-in, a sign-out
+// and the device seed each change fields of the same file.
+func (s *Server) ferryUpdateState(change func(*ferryState) bool) (ferryState, error) {
+	s.ferryStateMu.Lock()
+	defer s.ferryStateMu.Unlock()
+	state := loadFerryState(s.profile)
+	if !change(&state) {
+		return state, nil
+	}
+	return state, saveFerryState(s.profile, state)
+}
+
 // ferryStatus is GET /api/ferry: the address and user to prefill, the exits
 // of the last sign-in and the source they were imported as, whether this
 // computer is signed in (never the session itself), and its ID for Ferry.
@@ -437,12 +451,13 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 	if err != nil {
 		return ferryLoginReply{}, err
 	}
-	state = loadFerryState(s.profile)
-	state.Server, state.User, state.Exits = strings.TrimSpace(server), username, reply.Exits
-	// A Ferry without sessions answers none: this computer is then not
-	// signed in, as before.
-	state.Session, state.SessionEnded, state.AccountOff, state.ExitsRev = reply.Session, false, "", ""
-	if err := saveFerryState(s.profile, state); err != nil {
+	if _, err := s.ferryUpdateState(func(state *ferryState) bool {
+		state.Server, state.User, state.Exits = strings.TrimSpace(server), username, reply.Exits
+		// A Ferry without sessions answers none: this computer is then not
+		// signed in, as before.
+		state.Session, state.SessionEnded, state.AccountOff, state.ExitsRev = reply.Session, false, "", ""
+		return true
+	}); err != nil {
 		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
 	}
 	return reply, nil

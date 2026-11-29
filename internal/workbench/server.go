@@ -51,6 +51,7 @@ type controlFile struct {
 type Server struct {
 	ferryWatch                                       ferryWatchState
 	ferryBeat                                        ferryBeatState
+	ferryStateMu                                     sync.Mutex
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState

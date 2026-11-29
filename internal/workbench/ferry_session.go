@@ -39,14 +39,17 @@ var ferryDeviceRaw = machineID
 func (s *Server) ferryDevice() string {
 	raw := ferryDeviceRaw()
 	if raw == "" {
-		state := loadFerryState(s.profile)
-		if state.DeviceSeed == "" {
+		state, err := s.ferryUpdateState(func(state *ferryState) bool {
+			if state.DeviceSeed != "" {
+				return false
+			}
 			seed := make([]byte, 16)
 			_, _ = rand.Read(seed)
 			state.DeviceSeed = hex.EncodeToString(seed)
-			if err := saveFerryState(s.profile, state); err != nil {
-				diagnostics.Log("warn", "ferry", "Ferry device ID not saved: "+err.Error())
-			}
+			return true
+		})
+		if err != nil {
+			diagnostics.Log("warn", "ferry", "Ferry device ID not saved: "+err.Error())
 		}
 		raw = "seed:" + state.DeviceSeed
 	}
@@ -57,6 +60,9 @@ func (s *Server) ferryDevice() string {
 // ferryHeartbeatEvery is how often Cage reports to Ferry; Ferry counts a
 // computer online for 10 minutes after a report. Tests replace it.
 var ferryHeartbeatEvery = 5 * time.Minute
+
+// ferryHeartbeatSlack is how early a watcher round may come and still report.
+const ferryHeartbeatSlack = 30 * time.Second
 
 // ferryBeatState is what the next report says about the Ferry exit: the
 // exit watcher (ferryWatchOnce) notes each probe here.
@@ -76,17 +82,23 @@ func (s *Server) ferryNoteExit(exit string, ok bool) {
 }
 
 // ferryReportIfDue reports to Ferry when a report is due and there is a
-// session. It runs on the exit watcher's goroutine, after its probe.
+// session. It runs on the exit watcher's goroutine, after its probe. Only a
+// report sent counts: without a session or a route (not signed in yet) the
+// next round tries again. The watcher's rounds are as long as
+// ferryHeartbeatEvery, so a round that comes a few seconds early still
+// reports (ferryHeartbeatSlack): Ferry counts a computer online for 10
+// minutes after a report, and a skipped round would leave 10 minutes.
+// Reaching Ferry is never required to keep using Cage: a report that does
+// not get through changes nothing here.
 func (s *Server) ferryReportIfDue() {
 	b := &s.ferryBeat
+	due := func() bool { return time.Since(b.last) >= ferryHeartbeatEvery-ferryHeartbeatSlack }
 	b.mu.Lock()
-	if time.Since(b.last) < ferryHeartbeatEvery {
-		b.mu.Unlock()
+	ready := due()
+	b.mu.Unlock()
+	if !ready {
 		return
 	}
-	b.last = time.Now()
-	exit, ok, checked := b.exit, b.ok, b.checked
-	b.mu.Unlock()
 	state := loadFerryState(s.profile)
 	if state.Session == "" || state.Server == "" {
 		return
@@ -99,6 +111,15 @@ func (s *Server) ferryReportIfDue() {
 	if err != nil {
 		return // No route yet: nothing reaches Ferry.
 	}
+	b.mu.Lock()
+	if !due() {
+		b.mu.Unlock()
+		return // Another report went out meanwhile.
+	}
+	b.last = time.Now()
+	exit, ok, checked := b.exit, b.ok, b.checked
+	b.mu.Unlock()
+	sent := state.Session
 	checkedAt := int64(0)
 	if !checked.IsZero() {
 		checkedAt = checked.Unix()
@@ -115,38 +136,51 @@ func (s *Server) ferryReportIfDue() {
 		ExitsRev string `json:"exits_rev"`
 	}
 	_ = json.Unmarshal(raw, &answer)
-	state = loadFerryState(s.profile)
-	switch {
-	case status == http.StatusOK:
-		changed := state.ExitsRev != "" && answer.ExitsRev != "" && answer.ExitsRev != state.ExitsRev
-		state.ExitsRev, state.AccountOff, state.SessionEnded = answer.ExitsRev, "", false
-		if err := saveFerryState(s.profile, state); err != nil {
-			diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
-		}
-		// Ferry's exits changed (an administrator added, renamed or removed
-		// one): update the Ferry source now instead of at its 12-hour update.
-		if changed {
-			if p, err := managedproxy.Load(s.profile); err == nil {
-				if index := ferrySourceIndex(p, state); index >= 0 && !s.busy() {
-					ferryUpdateNow(s, p.Sources[index].ID)
-				}
-			}
-		}
-	case status == http.StatusUnauthorized:
-		state.Session, state.SessionEnded = "", true
-		if err := saveFerryState(s.profile, state); err != nil {
-			diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
-		}
-		diagnostics.Log("warn", "ferry", "Ferry session ended")
-	case status == http.StatusForbidden && (answer.Error == "disabled" || answer.Error == "expired"):
-		if state.AccountOff != answer.Error {
-			state.AccountOff = answer.Error
-			if err := saveFerryState(s.profile, state); err != nil {
-				diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
-			}
-		}
-	default:
+	accountOff := status == http.StatusForbidden && (answer.Error == "disabled" || answer.Error == "expired")
+	if status != http.StatusOK && status != http.StatusUnauthorized && !accountOff {
 		diagnostics.Log("warn", "ferry", fmt.Sprintf("Ferry heartbeat: HTTP %d", status))
+		return
+	}
+	// The answer is about the session this report used. A sign-in or a
+	// sign-out while it was on its way replaced that session, and Ferry ends
+	// the old session at a new sign-in of the same computer: its 401 must
+	// not end the new one.
+	changed, current := false, true
+	state, err = s.ferryUpdateState(func(state *ferryState) bool {
+		if state.Session != sent {
+			current = false
+			return false
+		}
+		switch {
+		case status == http.StatusOK:
+			changed = state.ExitsRev != "" && answer.ExitsRev != "" && answer.ExitsRev != state.ExitsRev
+			state.ExitsRev, state.AccountOff, state.SessionEnded = answer.ExitsRev, "", false
+		case status == http.StatusUnauthorized:
+			state.Session, state.SessionEnded = "", true
+		case state.AccountOff == answer.Error:
+			return false
+		default:
+			state.AccountOff = answer.Error
+		}
+		return true
+	})
+	if err != nil {
+		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
+	}
+	if !current {
+		return
+	}
+	if status == http.StatusUnauthorized {
+		diagnostics.Log("warn", "ferry", "Ferry session ended")
+	}
+	// Ferry's exits changed (an administrator added, renamed or removed
+	// one): update the Ferry source now instead of at its 12-hour update.
+	if changed {
+		if p, err := managedproxy.Load(s.profile); err == nil {
+			if index := ferrySourceIndex(p, state); index >= 0 && !s.busy() {
+				ferryUpdateNow(s, p.Sources[index].ID)
+			}
+		}
 	}
 }
 
@@ -164,8 +198,13 @@ func (s *Server) ferryLogout(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	state.Session, state.SessionEnded, state.AccountOff = "", false, ""
-	if err := saveFerryState(s.profile, state); err != nil {
+	if _, err := s.ferryUpdateState(func(st *ferryState) bool {
+		if st.Session != state.Session {
+			return false // Signed in again meanwhile: that session stays.
+		}
+		st.Session, st.SessionEnded, st.AccountOff = "", false, ""
+		return true
+	}); err != nil {
 		requestError(w, err)
 		return
 	}

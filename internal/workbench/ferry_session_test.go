@@ -181,6 +181,76 @@ func TestFerryReportsAndItsAnswers(t *testing.T) {
 	}
 }
 
+// Ferry out of reach changes nothing: the employee keeps using Cage and
+// stays signed in. An answer about a session that a sign-in replaced while
+// the report was on its way (Ferry ends the old session at a new sign-in)
+// leaves the new session alone.
+func TestFerryReportOnlyEndsTheSessionItUsed(t *testing.T) {
+	f := newSessionFerry(t)
+	oldEvery := ferryHeartbeatEvery
+	t.Cleanup(func() { ferryHeartbeatEvery = oldEvery })
+	ferryHeartbeatEvery = 0
+	s, _ := ferryChainProfile(t)
+	state := loadFerryState(s.profile)
+	state.Server, state.Session = f.URL, "session-2"
+	if err := saveFerryState(s.profile, state); err != nil {
+		t.Fatal(err)
+	}
+
+	f.beatReply = func(w http.ResponseWriter) {
+		// A hijacked connection: the relay drops Ferry.
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+	}
+	s.ferryReportIfDue()
+	if got := loadFerryState(s.profile); got.Session != "session-2" || got.SessionEnded || got.AccountOff != "" {
+		t.Fatalf("Ferry out of reach signed the computer out: %+v", got)
+	}
+
+	f.beatReply = func(w http.ResponseWriter) {
+		// The employee signs in again while the report is on its way.
+		if _, err := s.ferryUpdateState(func(st *ferryState) bool { st.Session = "session-3"; return true }); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"session_ended"}`))
+	}
+	s.ferryReportIfDue()
+	if got := loadFerryState(s.profile); got.Session != "session-3" || got.SessionEnded {
+		t.Fatalf("the old session's 401 ended the new one: %+v", got)
+	}
+}
+
+// Only a report sent counts: rounds before the sign-in do not delay the first
+// report. A round a few seconds early still reports, so a computer reporting
+// every round never shows offline in between.
+func TestFerryReportTimingCountsOnlyReportsSent(t *testing.T) {
+	f := newSessionFerry(t)
+	f.beatReply = func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"ok":true}`)) }
+	s, _ := ferryChainProfile(t)
+	s.ferryReportIfDue() // not signed in yet
+	state := loadFerryState(s.profile)
+	state.Server, state.Session = f.URL, "session-2"
+	if err := saveFerryState(s.profile, state); err != nil {
+		t.Fatal(err)
+	}
+	s.ferryReportIfDue()
+	if len(f.bearer) != 1 {
+		t.Fatal("the round after the sign-in did not report:", f.bearer)
+	}
+	s.ferryReportIfDue()
+	if len(f.bearer) != 1 {
+		t.Fatal("reported twice in one interval:", f.bearer)
+	}
+	s.ferryBeat.mu.Lock()
+	s.ferryBeat.last = time.Now().Add(-ferryHeartbeatEvery + 10*time.Second)
+	s.ferryBeat.mu.Unlock()
+	s.ferryReportIfDue()
+	if len(f.bearer) != 2 {
+		t.Fatal("a round 10 seconds early skipped its report:", f.bearer)
+	}
+}
+
 // Signing out tells Ferry and forgets the session; the exits stay.
 func TestFerryLogoutForgetsTheSession(t *testing.T) {
 	f := newSessionFerry(t)
