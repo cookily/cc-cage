@@ -502,18 +502,18 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       </li>
     );
   };
-  // A page's progress: its steps that started; after a failure, the failed
-  // step and why.
+  // A page's progress is its button alone (「正在登录 Ferry…」, 「正在导入出口…」):
+  // no list of steps above it (user, 2026-11-30: 「收到这个按钮里，不然页面
+  // 太杂了」). After a failure, the failed step and why.
   const progress = (keys) => {
+    if (!error || busy) return null;
     const failed = keys.find((key) => states[key] === "failed");
-    if (error && !busy) return (
+    return (
       <>
         {failed && <ul className="ferry-progress">{stepLine(failed)}</ul>}
         <p className="account-error ferry-error" role="alert">{localizeBackendMessage(error, tr)}</p>
       </>
     );
-    const shown = keys.filter((key) => states[key] === "running" || busy && states[key] === "done");
-    return shown.length ? <ul className="ferry-progress">{shown.map(stepLine)}</ul> : null;
   };
   const submit = (idle) => (
     <button className="primary account-submit" disabled={busy || !serverValid} aria-busy={busy || undefined}>
