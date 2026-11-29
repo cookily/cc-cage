@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
 	"github.com/sylvinus/agent-vm/internal/remotehost"
@@ -52,7 +53,7 @@ func AgentOperations() []AgentOperation {
 	post := func(name, description, path string, schema map[string]any) {
 		add(name, description, "POST", path, schema)
 	}
-	get("status", "Environment readiness, network checks and current job", "/api/status")
+	get("status", "Environment readiness, network checks and current job; while the account is locked returns only readiness and job progress with account_locked=true", "/api/status")
 	get("account.status", "Account presence and lock state; no credentials", "/api/account")
 	post("account.create", "Create an account only on an empty profile; user chooses the password. Returns a recovery_key once; deliver it privately to the user for secure storage", "/api/account/create", object(map[string]string{"username": "string", "password": "string", "confirm_password": "string", "avatar": "string"}))
 	post("account.unlock", "Unlock using a user-provided password via private input", "/api/account/unlock", object(map[string]string{"password": "string"}))
@@ -330,6 +331,62 @@ func (s *Server) agentRoutes(mux routeRegistrar) {
 		jsonReply(w, job)
 	})
 	mux.HandleFunc("POST /api/agent/settings", s.agentSettings)
+}
+
+type lockedAgentStatus struct {
+	AccountLocked bool `json:"account_locked"`
+	Ready         bool `json:"ready"`
+	Running       bool `json:"vm_running"`
+	NetworkOpen   bool `json:"network_open"`
+	NetworkPaused bool `json:"network_paused"`
+	Job           Job  `json:"job"`
+}
+
+type lockedAgentJob struct {
+	Job
+	AccountLocked bool `json:"account_locked"`
+}
+
+// lockedAgentRead lets an agent keep following its job and the environment's
+// readiness after the shared account was locked mid-job, for example when the
+// desktop window quit. Other requests, including the workbench's own polling,
+// keep receiving 423 so the window still shows its lock screen.
+func (s *Server) lockedAgentRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet || r.Header.Get(jobInitiatorHeader) != jobInitiatorAgent {
+		return false
+	}
+	if r.URL.Path == "/api/status" {
+		running := s.vmRunning()
+		job := lockedJob(s.jobs.snapshot())
+		s.mu.Lock()
+		view := lockedAgentStatus{AccountLocked: true, Ready: s.ready, Running: running, NetworkOpen: s.networkOpenLocked(time.Now()), NetworkPaused: s.networkPaused, Job: job}
+		s.mu.Unlock()
+		jsonReply(w, view)
+		return true
+	}
+	id, ok := strings.CutPrefix(r.URL.Path, "/api/agent/jobs/")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return false
+	}
+	job, found := s.jobs.find(id)
+	if !found {
+		http.Error(w, "Original job no longer available", http.StatusGone)
+		return true
+	}
+	jsonReply(w, lockedAgentJob{Job: lockedJob(job), AccountLocked: true})
+	return true
+}
+
+// Job errors, logs and targets can quote proxy nodes, project paths or other
+// data the account protects. A failed job keeps a generic error so callers
+// still see the failure.
+func lockedJob(job Job) Job {
+	if job.Error != "" {
+		job.Error = "操作失败；解锁 Cage lite 后可查看失败原因"
+	}
+	// Our jobs carry no Target; the three-line failure names nodes.
+	job.Recovery, job.Workspace, job.Log, job.Failure = "", "", "", nil
+	return job
 }
 
 func agentRedact(data string) string {

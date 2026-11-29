@@ -716,6 +716,11 @@ func (s *Server) handler() http.Handler {
 				http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
 				return
 			default:
+				// A locked account still answers the agent's job and service
+				// reads (#1168).
+				if access == accountAccessLocked && phoneRoom == nil && s.account.exists() && s.lockedAgentRead(w, r) {
+					return
+				}
 				s.account.markMissingAccount(w)
 				http.Error(w, "Cage lite 已锁定，请先登录", http.StatusLocked)
 				return
