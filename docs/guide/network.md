@@ -3,7 +3,7 @@ title: 网络与代理
 description: 导入节点与订阅、配置多次中转，理解联网检查、时区和出口变化规则。
 group: 开始使用
 order: 2
-keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS DoH 暂停 断网 代理链 订阅
+keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS DoH 暂停 断网 代理链 订阅 VPN 加速器
 ---
 <figure class="guide-shot">
   <a href="../../www/public/docs/screenshots/proxy-subscription.jpg" target="_blank" rel="noopener" aria-label="查看原图：添加订阅链接与首次主机下载选项"><img src="../../www/public/docs/screenshots/proxy-subscription.jpg" alt="添加订阅链接与首次主机下载选项" width="2560" height="1764" loading="lazy" decoding="async" /></a>
@@ -111,6 +111,24 @@ proxies:
     port: 1080
 ```
 
+## 只有 VPN 或加速器客户端时
+
+有些加速器或 VPN 客户端只在系统中建立隧道，例如 macOS 上通过 Network Extension 连接的客户端。它们不提供节点导出，全局模式下也可能不在本机开放 HTTP/SOCKS 端口。Cage 的内置核心经物理网卡连接节点，不会把系统 VPN 隧道当作出口，所以开着这类客户端不会改变 Cage 的出口。
+
+这类客户端里看到的信息不能直接填进 Cage：
+
+| 看到的信息 | 不能作为节点的原因 |
+| --- | --- |
+| 客户端中的线路名称，例如“AI 专区” | 只是客户端内部的名称，不含服务器地址、端口和认证参数 |
+| 网站上显示的出口 IP | 是流量离开服务商网络时的地址，通常不接受代理连接 |
+| 客户端文档中的本机端口，例如 `127.0.0.1:端口` | 只在对应模式开启时监听，流量仍交给原客户端，Cage 无法确认最终出口，这类本机节点会被停用 |
+
+先确认能否拿到下面任意一种材料：
+
+- 服务商用户中心或客户端导出的 Clash/Mihomo 订阅、YAML 或节点分享链接：用“添加来源”的订阅链接或节点配置导入。
+- 服务商提供的远程 HTTP 或 SOCKS5 服务器、端口和认证信息：用“手动节点”填写。
+
+只有系统 VPN 和出口 IP 时，Cage 目前无法复用这条线路。请向服务商索取上述材料，或改用提供标准节点的服务。
 ## 通过中转连接住宅出口
 
 如果住宅节点无法直接连接，在“节点”页切换到“链式代理”。编辑器按连接顺序列出各跳：前面是“前置”，最后一行是“出口”。点某一行，再在下方节点列表中选节点；需要多次中转时点“添加前置”。节点可以来自不同来源。
