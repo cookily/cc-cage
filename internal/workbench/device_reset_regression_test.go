@@ -52,6 +52,50 @@ func TestQuickDeviceResetChecksInstanceBeforeGuestChanges(t *testing.T) {
 	}
 }
 
+// A container's old identity serves the summary only: not reading it (a
+// broken container.json, an engine that does not answer) does not stop the
+// quick switch, which a virtual machine's does.
+func TestQuickDeviceResetContainerGoesOnWithoutOldIdentity(t *testing.T) {
+	s := testServer(t)
+	if _, err := guestprofile.Create(s.profile, guestprofile.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.profile, "container.json"), []byte("not json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var resets int
+	s.deviceReset = deviceResetHooks{
+		currentLima: func(context.Context, string) (vm.IdentityInfo, error) {
+			t.Error("a container was looked up as a virtual machine")
+			return vm.IdentityInfo{}, errors.New("not a VM")
+		},
+		runGuestReset: func(_ context.Context, req map[string]any) ([]byte, error) {
+			if req["action"] == "reset" {
+				resets++
+				if req["rotate_ssh"] != false || req["old_mac"] != nil {
+					t.Errorf("container reset asked for VM changes: %v", req)
+				}
+			}
+			return []byte(`{"version":1,"status":"ok"}`), nil
+		},
+		stopEnv:  func() error { return nil },
+		startEnv: func(bool) error { return nil },
+		rotateLima: func(context.Context, string, *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
+			t.Error("a container's Lima identity was rotated")
+			return nil, false, nil
+		},
+	}
+	if err := s.executeQuickDeviceReset([]string{"browser_profile"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if resets != 1 {
+		t.Fatal("the guest was not reset:", resets)
+	}
+	if last := s.loadLastDeviceResetResult(); last == nil || last.Incomplete {
+		t.Fatalf("result: %+v", last)
+	}
+}
+
 func TestQuickDeviceResetReportsCleanupFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, status string

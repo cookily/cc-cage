@@ -619,8 +619,16 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		return err
 	}
 	runtimeKind, oldIdentity, err := s.detectRuntimeAndIdentity(ctx)
-	if err != nil {
+	switch {
+	case err != nil && runtimeKind != "container":
+		// A virtual machine's identity is rewritten in its instance, and set
+		// back from it when a later step fails: without it nothing starts.
 		return usererror.Fail("快速换机", "原因是无法读取环境的虚拟机身份", "导出诊断包后重试", err, usererror.ToolDiagnostics, usererror.ToolLog)
+	case err != nil:
+		// A container's identity is set in the guest only; the old one serves
+		// the summary alone, which then lacks its old values.
+		diagnostics.Log("warn", "device-reset", "container identity not read: "+usererror.Causes(err))
+		oldIdentity = nil
 	}
 
 	var beforeHostname, beforeMidPrefix string
