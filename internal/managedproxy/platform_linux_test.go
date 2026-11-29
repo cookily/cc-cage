@@ -23,7 +23,7 @@ import (
 // upstream proxy proves routing and fail-closed behavior without external I/O.
 func TestLinuxBundledProxyLifecycle(t *testing.T) {
 	if os.Getenv("CAGE_LINUX_INTEGRATION") != "1" {
-		t.Skip("requires a bundled Linux mihomo and host network interfaces")
+		t.Skip("set CAGE_LINUX_INTEGRATION=1 on a host with a physical network interface")
 	}
 	profile := t.TempDir()
 	s, err := Load(profile)

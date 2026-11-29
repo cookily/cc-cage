@@ -29,14 +29,20 @@ export function suitesFor({ lifecycle = false } = {}) {
   return lifecycle ? suites.filter(suite => suite.lifecycle) : suites;
 }
 
-// The names of the tests that skipped because the core was not found.
+// The names of the tests that skipped because the core was not found. In
+// verbose output a test's reason comes after its "=== RUN" line and before
+// its "--- SKIP" line, which for a subtest is printed only when its parent ends.
 export function skippedForCore(output) {
+  const reasons = new Map();
   const skipped = [];
-  const lines = output.split(/\r?\n/);
-  lines.forEach((line, index) => {
-    const name = line.match(/^\s*--- SKIP: (\S+)/)?.[1];
-    if (name && /bundled/i.test(lines[index + 1] ?? "")) skipped.push(name);
-  });
+  let running;
+  for (const line of output.split(/\r?\n/)) {
+    const started = line.match(/^=== (?:RUN|CONT|NAME)\s+(\S+)/)?.[1];
+    const result = line.match(/^\s*--- (\w+): (\S+)/);
+    if (started) running = started;
+    else if (result?.[1] === "SKIP" && /bundled/i.test(reasons.get(result[2]) ?? "")) skipped.push(result[2]);
+    else if (!result && running && /^\s/.test(line)) reasons.set(running, `${reasons.get(running) ?? ""}${line}\n`);
+  }
   return skipped;
 }
 
