@@ -222,7 +222,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
         throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
       const { relay, exit, region } = chosen;
-      setSummary({ relay: relay.node.name, delay: relay.delay, sameRegion: relay.sameRegion, exit: exit.name, region });
+      setSummary({ relay: relay.node.name, delay: relay.delay, sameRegion: relay.sameRegion, relayRegion: relay.region, exit: exit.name, region });
     },
   };
 
@@ -285,7 +285,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       children: <>
         <dl className="ferry-summary">
           <dt>{tr("前置")}</dt>
-          <dd>{summary.relay}<span className="ferry-muted"> · {tr("{0} ms", summary.delay)}</span>{!summary.sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}</dd>
+          <dd>{summary.relay}<span className="ferry-muted"> · {tr("{0} ms", summary.delay)}</span>{!summary.sameRegion && <span className="ferry-tag">{summary.relayRegion ? tr("无同地区前置 · 就近：{0}", regionLabel(summary.relayRegion)) : tr("无同地区前置")}</span>}</dd>
           <dt>{tr("出口")}</dt>
           <dd>{summary.exit}{summary.region && <span className="ferry-muted"> · {regionLabel(summary.region)}</span>}</dd>
         </dl>

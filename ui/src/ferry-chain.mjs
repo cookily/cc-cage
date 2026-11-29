@@ -26,14 +26,17 @@ export function orderedExits(nodes, exits = [], first = null) {
 
 // chainCandidates: the relay → exit pairs to try, round by round: each exit
 // in order with its best relay (the fastest working one in its region, else
-// anywhere), then each with its second best, and so on. At most maxRelays
-// relays per exit and maxTries pairs in all, since each try applies a route.
+// the nearest region's, see pickRelay), then each with its second best, and
+// so on. Relays outside the exit's region spread over regions, nearest first.
+// At most maxRelays relays per exit and maxTries pairs in all, since each try
+// applies a route.
 export function chainCandidates({ exits, candidates, results, maxRelays = 3, maxTries = 8 }) {
   const lists = (exits || []).map(({ node, info }) => {
     const region = exitRegion(info || { name: node.name });
     const picks = [];
     while (picks.length < maxRelays) {
-      const pick = pickRelay({ region, candidates, results, exclude: picks.map((p) => p.node.id) });
+      const avoidRegions = picks.filter((p) => !p.sameRegion && p.region).map((p) => p.region);
+      const pick = pickRelay({ region, candidates, results, exclude: picks.map((p) => p.node.id), avoidRegions });
       if (!pick) break;
       picks.push(pick);
     }
@@ -55,27 +58,51 @@ export function routeIs(proxy, { relay, exit }) {
 }
 
 // applyWorkingChain applies each pair in turn and keeps the first whose exit
-// answers through its relay; null when none does. An apply job that ran and
+// answers through its relay; null when none does. A relay outside the exit's
+// region is not kept at once: up to compare relays of that exit are tried
+// and the one whose whole chain answers fastest (the probe's delay) is
+// applied again and kept, since the way on from the relay to the exit counts
+// as much as the way to it. An apply job that ran and
 // failed (jobEnded: with the environment running, the job checks the network
 // through the new chain) is that pair's failure; any other failure to apply
 // (another job running) stops the search. After a failed job the pair is
 // probed only when inEffect says the route is the pair's: a job refused
 // before applying, or rolled back, leaves the previous route, whose exit
 // may answer and would be taken for this pair.
-export async function applyWorkingChain({ pairs, apply, probe, inEffect = async () => true }) {
-  for (const pair of pairs) {
+export async function applyWorkingChain({ pairs, apply, probe, inEffect = async () => true, compare = 3 }) {
+  // tryPair: the chain's delay through to the exit, or null.
+  const tryPair = async (pair) => {
     try {
       await apply(pair);
     } catch (e) {
       if (!e?.jobEnded) throw e;
-      if (!(await inEffect(pair).catch(() => false))) continue;
+      if (!(await inEffect(pair).catch(() => false))) return null;
     }
     try {
-      await probe(pair);
-      return pair;
+      const answer = await probe(pair);
+      return Number.isFinite(answer?.delay) && answer.delay > 0 ? answer.delay : Infinity;
     } catch {
-      // The next pair.
+      return null;
     }
+  };
+  for (const [i, pair] of pairs.entries()) {
+    const delay = await tryPair(pair);
+    if (delay === null) continue;
+    if (pair.relay.sameRegion || compare <= 1) return pair;
+    // Other relays of the same exit from other regions, nearest first.
+    const answered = [{ pair, delay }];
+    let lastTried = pair;
+    for (const other of pairs.slice(i + 1)) {
+      if (answered.length >= compare) break;
+      if (other.exit.id !== pair.exit.id || other.relay.sameRegion) continue;
+      lastTried = other;
+      const otherDelay = await tryPair(other);
+      if (otherDelay !== null) answered.push({ pair: other, delay: otherDelay });
+    }
+    const best = answered.reduce((a, b) => (b.delay < a.delay ? b : a));
+    // The route now is the last one tried: the fastest goes back on.
+    if (best.pair !== lastTried) await apply(best.pair);
+    return { ...best.pair, chainDelay: Number.isFinite(best.delay) ? best.delay : undefined };
   }
   return null;
 }

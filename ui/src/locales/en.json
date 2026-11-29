@@ -6426,5 +6426,6 @@
   "Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。": "If both the Cage password and the recovery key are lost, the data encrypted on this computer (Claude sign-ins, site passwords) cannot be recovered.",
   "继续配置": "Continue setup",
   "Ferry 密码也将作为这台电脑上 Cage 的默认登录密码": "The Ferry password will also be the default Cage sign-in password on this computer",
-  "从 Ferry 配置时，Cage 初始密码将配置为与 Ferry 密码相同": "When set up from Ferry, the initial Cage password is the same as the Ferry password"
+  "从 Ferry 配置时，Cage 初始密码将配置为与 Ferry 密码相同": "When set up from Ferry, the initial Cage password is the same as the Ferry password",
+  "无同地区前置 · 就近：{0}": "No relay in the exit's region · nearest: {0}"
 }

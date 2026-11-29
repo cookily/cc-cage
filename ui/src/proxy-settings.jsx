@@ -23,7 +23,7 @@ import { api } from "./api";
 import { ActionButton, useAction, usePhase } from "./action-button";
 import { SafetyMessage } from "./safety-message";
 import { isLocalListener } from "./proxy-server.mjs";
-import { groupNodesByRegion } from "./proxy-region.mjs";
+import { groupNodesByRegion, regionLabel } from "./proxy-region.mjs";
 import { exitRegion, pickRelay } from "./relay-pick.mjs";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
 import { LocalConfigImport } from "./local-config-import";
@@ -364,7 +364,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       if (!pick) { setError(tr("前置订阅没有可用节点")); return; }
       if (alive.current) {
         setRouteDraft([pick.node.id, exitId]);
-        if (!pick.sameRegion) setNotice(tr("无同地区前置"));
+        if (!pick.sameRegion) setNotice(pick.region ? tr("无同地区前置 · 就近：{0}", regionLabel(pick.region)) : tr("无同地区前置"));
       }
     } catch (e) {
       if (alive.current) setError(e.message);

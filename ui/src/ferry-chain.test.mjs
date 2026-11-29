@@ -95,6 +95,38 @@ test("a failed apply that left another route in place is not probed", async () =
   assert.equal(routeIs({ route: ["ss"] }, pairs[1]), false);
 });
 
+// No relay in the exit's region: the nearest regions' relays are each tried
+// through to the exit and the fastest whole chain is kept, applied again.
+test("without a relay in the exit's region the fastest whole chain of the nearest relays is kept", () => {
+  const exits = orderedExits([{ id: "ss", name: "🇦🇺 AU · SS" }], [{ name: "🇦🇺 AU · SS", region: "AU" }]);
+  const relays = [
+    { id: "us", name: "🇺🇸 美国 01" }, { id: "hk", name: "🇭🇰 香港 01" },
+    { id: "sg", name: "🇸🇬 新加坡 01" }, { id: "jp", name: "🇯🇵 日本 01" },
+  ];
+  const measured = [{ node_id: "us", delay: 60 }, { node_id: "hk", delay: 72 }, { node_id: "sg", delay: 98 }, { node_id: "jp", delay: 121 }];
+  const pairs = chainCandidates({ exits, candidates: relays, results: measured });
+  assert.deepEqual(pairs.map((p) => p.relay.node.id), ["sg", "hk", "jp"]);
+  const chain = { sg: 300, hk: 260, jp: 410 };
+  return (async () => {
+    const applied = [];
+    const chosen = await applyWorkingChain({
+      pairs,
+      apply: async ({ relay }) => applied.push(relay.node.id),
+      probe: async ({ relay }) => ({ delay: chain[relay.node.id] }),
+    });
+    assert.equal(chosen.relay.node.id, "hk");
+    assert.equal(chosen.chainDelay, 260);
+    // Each tried once, then the fastest applied again (Japan was the last on).
+    assert.deepEqual(applied, ["sg", "hk", "jp", "hk"]);
+    // A relay in the exit's region is kept at once, as before.
+    const same = chainCandidates({ exits, candidates: [...relays, { id: "au", name: "🇦🇺 悉尼 01" }], results: [...measured, { node_id: "au", delay: 150 }] });
+    applied.length = 0;
+    const kept = await applyWorkingChain({ pairs: same, apply: async ({ relay }) => applied.push(relay.node.id), probe: async () => ({ delay: 500 }) });
+    assert.equal(kept.relay.node.id, "au");
+    assert.deepEqual(applied, ["au"]);
+  })();
+});
+
 // The restore without a password, on the customer's case: the VLESS exit in
 // use fails, the Shadowsocks one works.
 test("restoreFerryChain keeps the first pair that answers, the exit in use first", async () => {
