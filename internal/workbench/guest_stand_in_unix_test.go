@@ -100,3 +100,34 @@ func TestTokenUsageAndToolsEntryNeedOnlyAGuest(t *testing.T) {
 		t.Fatal(fmt.Sprint("scripts run: ", guest.runs))
 	}
 }
+
+// The statistics are a service of their own: built here without a Server,
+// they collect from the stand-in and keep their file.
+func TestTokenUsageServiceStandsWithoutAServer(t *testing.T) {
+	guest := newLocalGuest(t)
+	available := false
+	usage := &tokenUsageService{
+		file:         filepath.Join(t.TempDir(), "token-usage.json"),
+		guest:        guest,
+		available:    func() bool { return available },
+		accountNames: func() map[string]string { return map[string]string{"account-1": "工作账号"} },
+	}
+	state, err := usage.load()
+	if err != nil || !state.Enabled {
+		t.Fatalf("a missing file must read as enabled and empty: %+v %v", state, err)
+	}
+	if err := usage.collect(t.Context(), &state, true); err == nil || guest.runs != 0 {
+		t.Fatalf("an environment that cannot be asked was asked: %v", err)
+	}
+	available = true
+	if err := usage.collect(t.Context(), &state, true); err != nil {
+		t.Fatal(err)
+	}
+	if guest.runs != 1 || state.Snapshot.Version != 1 {
+		t.Fatalf("runs = %d, snapshot = %+v", guest.runs, state.Snapshot)
+	}
+	view := fmt.Sprintf("%+v", usage.view(state))
+	if !strings.Contains(view, "工作账号") || !strings.Contains(view, "Available:true") {
+		t.Fatalf("view = %s", view)
+	}
+}

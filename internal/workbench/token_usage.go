@@ -49,14 +49,40 @@ type tokenUsageState struct {
 	Snapshot tokenUsageSnapshot `json:"snapshot"`
 }
 
-type tokenUsageManager struct {
-	mu    sync.Mutex
+// tokenUsageService is the local usage statistics: the file they are kept
+// in, their collection from the environment and their two requests. It has a
+// lock of its own, takes the environment as a Guest, and asks the rest of the
+// workbench two questions.
+type tokenUsageService struct {
+	once sync.Once
+	mu   sync.Mutex
+	// The file the statistics are kept in.
+	file string
+	// Where usage is read from.
+	guest Guest
+	// Whether the environment is up and current enough to be asked.
+	available func() bool
+	// The names shown for the account configurations usage is counted under.
+	accountNames func() map[string]string
+	// Stands in for the environment in tests.
 	probe func(context.Context, float64, bool) (tokenUsageSnapshot, error)
 }
 
-func (s *Server) loadTokenUsage() (tokenUsageState, error) {
+// usage returns the Server's statistics. Servers are also made as plain
+// values, so it is set up on first use.
+func (s *Server) usage() *tokenUsageService {
+	s.tokenUsage.once.Do(func() {
+		s.tokenUsage.file = filepath.Join(s.profile, "token-usage.json")
+		s.tokenUsage.guest = s.link()
+		s.tokenUsage.available = s.tokenUsageAvailable
+		s.tokenUsage.accountNames = s.tokenUsageAccountNames
+	})
+	return &s.tokenUsage
+}
+
+func (u *tokenUsageService) load() (tokenUsageState, error) {
 	state := tokenUsageState{Enabled: true}
-	data, err := os.ReadFile(filepath.Join(s.profile, "token-usage.json"))
+	data, err := os.ReadFile(u.file)
 	if os.IsNotExist(err) {
 		return state, nil
 	}
@@ -75,8 +101,9 @@ func (s *Server) tokenUsageAvailable() bool {
 	return s.ready && !s.closing && !s.guestUpdateRequired
 }
 
-func (s *Server) tokenUsageView(state tokenUsageState) any {
-	sources := map[string]string{"default": "默认配置（归属未核验）", "unknown": "来源不明（重复历史）"}
+// tokenUsageAccountNames lists what each account configuration is called.
+func (s *Server) tokenUsageAccountNames() map[string]string {
+	names := map[string]string{}
 	s.claudeAccounts.mu.Lock()
 	list, _ := s.loadClaudeAccounts()
 	s.claudeAccounts.mu.Unlock()
@@ -86,8 +113,16 @@ func (s *Server) tokenUsageView(state tokenUsageState) any {
 			if label == "" {
 				label = "独立配置 " + account.ID[:min(6, len(account.ID))]
 			}
-			sources[account.guestID()] = label
+			names[account.guestID()] = label
 		}
+	}
+	return names
+}
+
+func (u *tokenUsageService) view(state tokenUsageState) any {
+	sources := map[string]string{"default": "默认配置（归属未核验）", "unknown": "来源不明（重复历史）"}
+	for id, name := range u.accountNames() {
+		sources[id] = name
 	}
 	for _, day := range state.Snapshot.Days {
 		if _, ok := sources[day.Source]; !ok {
@@ -98,22 +133,22 @@ func (s *Server) tokenUsageView(state tokenUsageState) any {
 		tokenUsageState
 		Available bool              `json:"available"`
 		Sources   map[string]string `json:"sources"`
-	}{state, s.tokenUsageAvailable(), sources}
+	}{state, u.available(), sources}
 }
 
-func (s *Server) getTokenUsage(w http.ResponseWriter, r *http.Request) {
-	s.tokenUsage.mu.Lock()
-	state, err := s.loadTokenUsage()
-	s.tokenUsage.mu.Unlock()
+func (u *tokenUsageService) get(w http.ResponseWriter, r *http.Request) {
+	u.mu.Lock()
+	state, err := u.load()
+	u.mu.Unlock()
 	if err != nil {
 		requestError(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	jsonReply(w, s.tokenUsageView(state))
+	jsonReply(w, u.view(state))
 }
 
-func (s *Server) mutateTokenUsage(w http.ResponseWriter, r *http.Request) {
+func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Action  string `json:"action"`
 		Enabled *bool  `json:"enabled"`
@@ -121,9 +156,9 @@ func (s *Server) mutateTokenUsage(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	s.tokenUsage.mu.Lock()
-	defer s.tokenUsage.mu.Unlock()
-	state, err := s.loadTokenUsage()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	state, err := u.load()
 	if err != nil {
 		requestError(w, err)
 		return
@@ -134,7 +169,7 @@ func (s *Server) mutateTokenUsage(w http.ResponseWriter, r *http.Request) {
 			requestError(w, errors.New("本地用量统计已暂停"))
 			return
 		}
-		if err = s.collectTokenUsage(r.Context(), &state, true); err != nil {
+		if err = u.collect(r.Context(), &state, true); err != nil {
 			requestError(w, err)
 			return
 		}
@@ -149,11 +184,11 @@ func (s *Server) mutateTokenUsage(w http.ResponseWriter, r *http.Request) {
 		// imported afterwards; retained transcripts are never removed or edited.
 		state.Cutoff = float64(time.Now().UnixMilli()) / 1000
 		state.Snapshot = tokenUsageSnapshot{Version: 1, Days: []tokenUsageDay{}}
-		if err = writePrivate(filepath.Join(s.profile, "token-usage.json"), state); err != nil {
+		if err = writePrivate(u.file, state); err != nil {
 			requestError(w, errors.New("清除起点未保存，请重试"))
 			return
 		}
-		if err = s.collectTokenUsage(r.Context(), &state, false); err != nil {
+		if err = u.collect(r.Context(), &state, false); err != nil {
 			requestError(w, err)
 			return
 		}
@@ -161,22 +196,22 @@ func (s *Server) mutateTokenUsage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "未知用量统计操作", http.StatusBadRequest)
 		return
 	}
-	if err = writePrivate(filepath.Join(s.profile, "token-usage.json"), state); err != nil {
+	if err = writePrivate(u.file, state); err != nil {
 		requestError(w, errors.New("用量统计尚未保存，请重试"))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	jsonReply(w, s.tokenUsageView(state))
+	jsonReply(w, u.view(state))
 }
 
-func (s *Server) collectTokenUsage(ctx context.Context, state *tokenUsageState, scan bool) error {
-	if !s.tokenUsageAvailable() {
+func (u *tokenUsageService) collect(ctx context.Context, state *tokenUsageState, scan bool) error {
+	if !u.available() {
 		return errors.New("请先启动环境并完成组件更新，再刷新统计")
 	}
-	probe := s.tokenUsage.probe
+	probe := u.probe
 	if probe == nil {
 		probe = func(ctx context.Context, cutoff float64, scan bool) (tokenUsageSnapshot, error) {
-			return readTokenUsage(ctx, s.link(), cutoff, scan)
+			return readTokenUsage(ctx, u.guest, cutoff, scan)
 		}
 	}
 	snapshot, err := probe(ctx, state.Cutoff, scan)
@@ -233,23 +268,26 @@ func readTokenUsage(ctx context.Context, guest Guest, cutoff float64, scan bool)
 	return result, nil
 }
 
-func (s *Server) monitorTokenUsage(ctx context.Context) {
+// watch collects once a minute while the environment can be asked, nothing
+// else has it busy and the account is unlocked; a collection ends when the
+// account locks.
+func (u *tokenUsageService) watch(ctx context.Context, busy func() bool, access func() (context.Context, bool)) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
-		if s.tokenUsageAvailable() && !s.busy() {
-			if epoch, ok := s.account.access(); ok && s.tokenUsage.mu.TryLock() {
-				state, err := s.loadTokenUsage()
+		if u.available() && !busy() {
+			if epoch, ok := access(); ok && u.mu.TryLock() {
+				state, err := u.load()
 				if err == nil && state.Enabled {
 					call, cancel := context.WithCancel(ctx)
 					stop := context.AfterFunc(epoch, cancel)
-					if s.collectTokenUsage(call, &state, true) == nil && call.Err() == nil {
-						_ = writePrivate(filepath.Join(s.profile, "token-usage.json"), state)
+					if u.collect(call, &state, true) == nil && call.Err() == nil {
+						_ = writePrivate(u.file, state)
 					}
 					stop()
 					cancel()
 				}
-				s.tokenUsage.mu.Unlock()
+				u.mu.Unlock()
 			}
 		}
 		select {

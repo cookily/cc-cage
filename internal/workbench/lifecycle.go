@@ -38,7 +38,7 @@ func (s *Server) startMonitors() {
 	s.mu.Unlock()
 	go func() {
 		defer s.monitors.Done()
-		s.monitorTokenUsage(ctx)
+		s.usage().watch(ctx, s.busy, func() (context.Context, bool) { return s.account.access() })
 	}()
 	go func() { defer s.monitors.Done(); s.monitorDesktopCodex(ctx) }()
 	go func() { defer s.monitors.Done(); s.monitorTerminalNotifications(ctx) }()
