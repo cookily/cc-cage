@@ -8,6 +8,7 @@ import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits, routeIs
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
+import { deviceState, sortDevices } from "./ferry-devices.mjs";
 import { StatusIcon } from "./status-icon";
 import { Modal } from "./modal";
 import "./ferry-setup.css";
@@ -77,7 +78,67 @@ export const FERRY_HELP = {
     "代理已经配置好：前置负责连出去，出口决定网站看到的 IP 和地区。",
     "之后可以在「设置 → 网络与代理」查看或更换。点「继续」进入环境安装。",
   ]],
+  devices: ["已登录的电脑", [
+    "这个 Ferry 账号同时登录的电脑数有上限，现在已经登满，这台电脑不在其中。",
+    "注销其中一台后，这台电脑会自动登录。被注销的电脑立即断开 Ferry 出口，改用它的前置节点；之后可以在那台电脑上重新登录。",
+    "列表里的名称是各台电脑的计算机名。",
+  ]],
 };
+
+// FerryDevices is the dialog of a sign-in refused because every computer the
+// account may use is signed in (409 device_limit): those computers, each
+// with 注销. Signing one out signs this computer in (onRevoke does both).
+export function FerryDevices({ limit, devices, thisName, onRevoke, onClose }) {
+  const tr = useTranslation();
+  const [working, setWorking] = useState("");
+  const [error, setError] = useState("");
+  const revoke = async (id) => {
+    if (working) return;
+    setWorking(id);
+    setError("");
+    try {
+      await onRevoke(id);
+    } catch (e) {
+      setError(e.message);
+      setWorking("");
+    }
+  };
+  return (
+    <Modal
+      title={tr("已登录的电脑")}
+      icon={<StatusIcon state="warn" size={20} />}
+      onClose={() => { if (!working) onClose(); }}
+      footer={<button type="button" className="ferry-confirm-cancel" autoFocus disabled={Boolean(working)} onClick={onClose}>{tr("取消")}</button>}
+    >
+      <div className="ferry-devices">
+        <p className="ferry-devices-state">
+          <span>{tr("已达上限 · {0} 台", limit)}</span>
+          {thisName && <span className="ferry-muted">{tr("本机")} · {thisName}</span>}
+          <FerryHelp topic="devices" className="ferry-devices-help" />
+        </p>
+        <ul className="ferry-device-list" aria-label={tr("已登录的电脑")}>
+          {sortDevices(devices).map((device) => {
+            const [state, ...values] = deviceState(device);
+            return (
+              <li key={device.id} data-online={device.online || undefined}>
+                <StatusIcon state={device.online ? "done" : "idle"} size={16} />
+                <span className="ferry-device-text">
+                  <span className="ferry-device-name">{device.name || tr("未命名电脑")}</span>
+                  <span className="ferry-muted">{tr(state, ...values)}</span>
+                </span>
+                <button type="button" className="ferry-device-revoke" disabled={Boolean(working)} aria-busy={working === device.id || undefined} onClick={() => revoke(device.id)}>
+                  {working === device.id && <StatusIcon state="busy" size={14} className="ferry-button-spin" />}
+                  {tr(working === device.id ? "正在注销…" : "注销")}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        {error && <p className="account-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
+      </div>
+    </Modal>
+  );
+}
 
 // FerryHelp is a page's 「?」 and the dialog it opens.
 export function FerryHelp({ topic, className = "" }) {
@@ -192,7 +253,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
     Promise.all([api("/ferry").catch(() => ({})), api("/proxy").catch(() => ({}))]).then(([ferry, proxy]) => {
       if (!live) return;
       const relay = (proxy?.sources || []).find((source) => source.name === RELAY_SOURCE && source.remote && source.nodes?.length) || null;
-      setLoaded({ relay });
+      setLoaded({ relay, deviceName: ferry?.device_name || "" });
       setForm((current) => ({
         ...current,
         server: current.server === FERRY_SERVER && ferry?.last_server ? ferry.last_server : current.server,
@@ -208,6 +269,10 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
   const [error, setError] = useState("");
   const [loginFailed, setLoginFailed] = useState(false);
   const [summary, setSummary] = useState(null);
+  // A sign-in refused because every computer the account may use is signed
+  // in: { limit, devices } for the dialog that signs one out.
+  const [devices, setDevices] = useState(null);
+  const thisName = inline ? known.device_name : loaded?.deviceName;
   const run = useRef({ done: new Set() });
   const accountMade = run.current.done.has("account");
   const field = (key) => ({ value: form[key], onChange: (event) => setForm({ ...form, [key]: event.target.value }) });
@@ -272,6 +337,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
         answer = await api("/ferry/login", { server: form.server.trim(), username: form.username.trim(), password: form.password });
       } catch (e) {
         setLoginFailed(e.status === 422);
+        if (e.deviceLimit) setDevices(e.deviceLimit);
         if (e.message?.trim() === RELAY_IS_FERRY) {
           // The relay link must change: its page, and its steps run again.
           ctx.relayRejected = true;
@@ -382,10 +448,18 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
     await toChain();
   };
 
+  // Signs a computer out from the dialog with this sign-in's user name and
+  // password, then signs in again: on through the steps.
+  const revokeDevice = async (id) => {
+    await api("/ferry/devices/revoke", { server: form.server.trim(), username: form.username.trim(), password: form.password, device_id: id });
+    setDevices(null);
+    await submitLogin();
+  };
+
   const busy = Boolean(running);
   // The first run's pages are cards of one size; inline, they fill the card
   // of the proxy settings.
-  const frame = ({ label, title, head, help, back, gear, body, status, actions, onSubmit }) => inline ? (
+  const frame = ({ label, title, head, help, back, gear, body, status, actions, onSubmit, children }) => inline ? (
     <section className="ferry-import ferry-setup" aria-label={tr(label)}>
       <div className="ferry-import-heading">
         <h4>{tr(title)}</h4>
@@ -398,6 +472,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       <form className="ferry-inline-form" onSubmit={(event) => { event.preventDefault(); onSubmit?.(); }}>
         {body}{status}{actions}
       </form>
+      {children}
     </section>
   ) : (
     <FerryCard
@@ -410,7 +485,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       status={status}
       actions={actions}
       onSubmit={onSubmit}
-    />
+    >{children}</FerryCard>
   );
   const stepLine = (key) => {
     const label = STEPS.find(([k]) => k === key)?.[1];
@@ -546,6 +621,9 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       </>,
       status: progress(LOGIN_STEPS.filter((key) => key !== "relay" && key !== "connect" || states[key] === "running" || states[key] === "failed")),
       actions: submit("登录"),
+      children: devices && !busy && (
+        <FerryDevices limit={devices.limit} devices={devices.devices} thisName={thisName} onRevoke={revokeDevice} onClose={() => setDevices(null)} />
+      ),
     });
   }
 

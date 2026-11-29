@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { Modal } from "./modal";
+import { StatusIcon } from "./status-icon";
 import { api } from "./api";
 import { useAccount } from "./account";
 import { FerryMark, FerrySetup, RELAY_SOURCE } from "./ferry-setup.jsx";
@@ -53,7 +55,9 @@ export function FerryImport({ proxy, busy, onChanged }) {
     let live = true;
     api("/ferry").then((value) => { if (live) setKnown(value); }, () => { if (live) setKnown({}); });
     return () => { live = false; };
-  }, [open, restored, proxy?.selected]);
+    // A cleanup after this computer was signed out moves the route and
+    // removes the Ferry source: read again then too.
+  }, [open, restored, proxy?.selected, proxy?.sources?.length]);
   const sources = proxy?.sources || [];
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
@@ -69,10 +73,19 @@ export function FerryImport({ proxy, busy, onChanged }) {
   // or expired (ferry_session.go); the subscription's expiry says so too.
   const sessionEnded = Boolean(known?.session_ended);
   const expired = Boolean(ferrySource && usageExpired(ferrySource.usage)) || Boolean(known?.account_off);
+  // Signed out of an account limited to some computers (ferry_revoke.go):
+  // the Ferry exits stopped, the route moved to the relay alone (fallback)
+  // and the Ferry source went; 登录 Ferry starts again from the relay.
+  const revoked = Boolean(known?.revoked);
+  // Signed out and still on the shared exits when the account got a limit:
+  // Ferry no longer serves them; signing in gives this computer its own.
+  const subscriptionOff = Boolean(known?.subscription_off);
+  const limited = Number(known?.max_devices) > 0;
   // The Ferry exit the exit watcher could not reach (known.exit_ok false):
   // restore tries the other pairs, Shadowsocks among them.
   const exitDown = Boolean(exitNode && known?.exit_ok === false);
-  const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion || exitDown));
+  const canRestore = Boolean(relaySource && ferrySource && !expired && !revoked && !subscriptionOff && (!exitNode || !sameRegion || exitDown));
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   const restore = async () => {
     if (working) return;
@@ -103,9 +116,11 @@ export function FerryImport({ proxy, busy, onChanged }) {
       />
     );
   }
-  const state = [known?.user, sessionEnded ? tr("Ferry 登录已失效") : expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const state = [known?.user, revoked ? tr("这台电脑已被注销") : subscriptionOff ? tr("需要重新登录 Ferry") : sessionEnded ? tr("Ferry 登录已失效") : expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const fallback = revoked && !known?.cleanup && known?.fallback ? known.fallback : "";
   const logout = async () => {
     if (working) return;
+    setConfirmLogout(false);
     setWorking(true);
     setError("");
     try {
@@ -128,20 +143,39 @@ export function FerryImport({ proxy, busy, onChanged }) {
           )}
           {/* One button that also says whether this computer is signed in. */}
           {known?.signed_in
-            ? <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>
+            ? <button type="button" disabled={busy || working} onClick={() => (limited ? setConfirmLogout(true) : logout())}>{tr("退出 Ferry")}</button>
             : <button type="button" disabled={busy || working || !known} onClick={() => setOpen(true)}>{tr("登录 Ferry")}</button>}
         </div>
       </div>
       {state && (
         <p className="ferry-import-state">
+          {(revoked || subscriptionOff) && <StatusIcon state="warn" size={14} className="ferry-import-icon" />}
           {state}
-          {exitNode && !expired && !sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}
+          {exitNode && !expired && !revoked && !sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}
+          {fallback && <span className="ferry-muted"> · {tr("已改用前置 · {0}", fallback)}</span>}
         </p>
       )}
       {known?.server && known?.device && (
         <p className="ferry-import-state ferry-muted">{tr("本机 ID")} · <code>{known.device}</code></p>
       )}
       {error && <p className="account-error ferry-import-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
+      {confirmLogout && (
+        // A limited account: signing out stops this computer's Ferry exits.
+        <Modal
+          title={tr("退出 Ferry")}
+          icon={<StatusIcon state="warn" size={20} />}
+          onClose={() => setConfirmLogout(false)}
+          footer={<>
+            <button type="button" className="ferry-confirm-cancel" autoFocus onClick={() => setConfirmLogout(false)}>{tr("取消")}</button>
+            <button type="button" className="ferry-confirm-ok" onClick={logout}>{tr("退出")}</button>
+          </>}
+        >
+          <div className="ferry-confirm">
+            <p className="ferry-confirm-line"><StatusIcon state="warn" size={16} />{tr("这台电脑的 Ferry 出口将停用")}</p>
+            <p className="ferry-confirm-line"><StatusIcon state="info" size={16} />{tr("代理改用前置节点")}</p>
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }

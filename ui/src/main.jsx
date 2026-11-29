@@ -431,6 +431,19 @@ function App() {
   }, [finishedLogins, claudeProfiles.load]);
   // A plugin page may mark its notice as an error, shown in the error color.
   const notify = (text, tone) => { setToast(text); setToastTone(tone === "error" ? "error" : ""); };
+  // Ferry signed this computer out of an account limited to some computers
+  // (internal/workbench/ferry_revoke.go): said once, wherever the user is.
+  const ferryRevoked = Number(status?.ferry_revoked) || 0;
+  useEffect(() => {
+    if (!ferryRevoked) return;
+    const key = "cage.ferry-revoked-seen";
+    let seen = 0;
+    try { seen = Number(sessionStorage.getItem(key)) || 0; } catch { /* Not kept: said again at most. */ }
+    if (ferryRevoked <= seen) return;
+    try { sessionStorage.setItem(key, String(ferryRevoked)); } catch { /* As above. */ }
+    setToast(tr("这台电脑已被 Ferry 注销"));
+    setToastTone("");
+  }, [ferryRevoked, tr]);
   const handleDefaultDesktopRemoved = useCallback(() => {
     setDefaultDesktopRunning(false);
     setDefaultDesktopStopped(true);

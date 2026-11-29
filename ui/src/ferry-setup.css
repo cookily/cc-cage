@@ -216,3 +216,22 @@
 .ferry-help-text { padding: 16px 22px 6px; font-size: 14px; line-height: 1.7; }
 .ferry-help-text p { margin: 0 0 10px; }
 .ferry-inline-form { display: flex; flex-direction: column; gap: 14px; max-width: 420px; margin-top: 16px; }
+
+/* 「已登录的电脑」: a sign-in refused because the account's computers are all
+   signed in. Each computer on a row: state circle, name and when last seen,
+   注销 on the right. 取消 stands out, as in the other Ferry dialogs. */
+.ferry-devices { padding: 14px 22px 4px; font-size: 14px; }
+.ferry-devices-state { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; font-weight: 600; }
+.ferry-devices-state .ferry-muted { font-weight: 400; font-size: 13px; }
+.ferry-devices-state .ferry-devices-help { margin-left: auto; }
+.ferry-device-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; }
+.ferry-device-list li { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+.ferry-device-list li + li { border-top: 1px solid var(--line); }
+.ferry-device-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.35; }
+.ferry-device-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ferry-device-text .ferry-muted { font-size: 12.5px; }
+.ferry-device-revoke { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.ferry-device-revoke .status-icon-ring { stroke: currentColor; }
+.ferry-devices .account-error { margin: 10px 0 0; font-size: 13px; }
+.ferry-confirm-line { display: flex; align-items: center; gap: 8px; }
+.ferry-import-state .ferry-import-icon { margin-right: 6px; vertical-align: -2px; }

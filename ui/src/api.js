@@ -16,6 +16,12 @@ async function responseError(response, path, method = "GET") {
   try {
     const value = JSON.parse(body);
     if (Number.isInteger(value?.code)) { error.code = value.code; error.detail = typeof value.message === "string" ? value.message : ""; }
+    // A Ferry sign-in when every computer the account may use is signed in
+    // (internal/workbench/ferry_revoke.go): the computers, to sign one out.
+    if (value?.error === "device_limit" && Array.isArray(value.devices)) {
+      error.deviceLimit = { limit: Number(value.limit) || 0, devices: value.devices };
+      error.message = translate("已登录的电脑数已达上限");
+    }
   } catch { /* Most errors are plain text. */ }
   error.recovery = response.headers.get("X-Cage-Recovery") || "";
   // A failure in three parts (internal/workbench job_failure.go).
