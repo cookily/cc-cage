@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -306,14 +307,73 @@ func (s *Server) guestObservation(ctx context.Context, input map[string]any) (gu
 		return observation, err
 	}
 	command := "python3 -c " + shellescape.Quote(guestSafetyProbe) + " " + shellescape.Quote(base64.StdEncoding.EncodeToString(data))
-	output, err := s.guestControl(ctx, "exec bash -lc "+shellescape.Quote(command), "safety-probe")
+	started := time.Now()
+	var output []byte
+	if s.safetyProbeControl != nil {
+		output, err = s.safetyProbeControl(ctx, command)
+	} else {
+		output, err = s.guestControl(ctx, "exec bash -lc "+shellescape.Quote(command), "safety-probe")
+	}
 	if err != nil {
-		return observation, fmt.Errorf("客机检测未返回完整结果: %w", err)
+		probe := classifyGuestProbeError(ctx, err)
+		_ = diagnostics.New(s.profile).Record("warn", "safety-probe", fmt.Sprintf("stage=%v failure=%s exit=%d elapsed_ms=%d", input["stage"], probe.kind, probe.exit, time.Since(started).Milliseconds()))
+		return observation, probe
 	}
 	if err = json.Unmarshal(output, &observation); err != nil {
 		return observation, errors.New("客机检测返回格式无效")
 	}
 	return observation, nil
+}
+
+// guestProbeError names the link that kept a guest observation from
+// reporting. The probe runs over a fresh SSH connection with -q, so ssh
+// prints nothing of its own; exit status 255 is how it reports that the
+// connection or session ended before the probe's result arrived.
+type guestProbeError struct {
+	kind string // transport, timeout, cancelled, exit or other
+	exit int
+	err  error
+}
+
+func (e *guestProbeError) reason() string {
+	switch e.kind {
+	case "transport":
+		return "检测通道的 SSH 连接中断，退出码 255"
+	case "timeout":
+		return "等待检测结果超时"
+	case "cancelled":
+		return "检测已取消"
+	case "exit":
+		return fmt.Sprintf("检测程序退出码 %d", e.exit)
+	}
+	return e.err.Error()
+}
+
+func (e *guestProbeError) Error() string { return "客机检测未返回完整结果：" + e.reason() }
+func (e *guestProbeError) Unwrap() error { return e.err }
+
+func classifyGuestProbeError(ctx context.Context, err error) *guestProbeError {
+	probe := &guestProbeError{kind: "other", exit: -1, err: err}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		probe.exit = exit.ExitCode()
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+		probe.kind = "timeout"
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		probe.kind = "cancelled"
+	case probe.exit == 255:
+		probe.kind = "transport"
+	case probe.exit >= 0:
+		probe.kind = "exit"
+	}
+	return probe
+}
+
+func guestProbeTransportLost(err error) bool {
+	var probe *guestProbeError
+	return errors.As(err, &probe) && probe.kind == "transport"
 }
 
 func (s *Server) browserObservation(ctx context.Context, cfg cage.Config, network bool) (browserObservation, error) {
@@ -1083,12 +1143,7 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 		}
 	}
 	if issue == "" {
-		guest, e := s.guestObservation(ctx, map[string]any{"stage": "environment", "timezone": cfg.Timezone})
-		timing.stage("guest_settings")
-		if e != nil || !guestSettingsMatch(guest, cfg) {
-			issue = "系统时区或语言的运行状态无法确认，请重新检测"
-			recoverable = e != nil
-		}
+		issue, recoverable = s.monitorGuestSettings(ctx, cfg, timing)
 	}
 	if issue == "" {
 		browser, e := s.browserObservation(ctx, cfg, false)
@@ -1105,6 +1160,36 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 	}
 	s.finishSafetyObservation(ctx, client, state, ip, issue, recoverable)
 	timing.stage("finish_observation")
+}
+
+const guestProbeRetryDelay = 500 * time.Millisecond
+
+// monitorGuestSettings reads the guest's time zone and language back. The
+// probe only reads, so an SSH connection that ended before it reported gets
+// one fresh connection before the gate closes. Any other failure, or a
+// second lost connection, closes the gate as before.
+func (s *Server) monitorGuestSettings(ctx context.Context, cfg cage.Config, timing *monitorTiming) (issue string, recoverable bool) {
+	input := map[string]any{"stage": "environment", "timezone": cfg.Timezone}
+	guest, err := s.guestObservation(ctx, input)
+	if guestProbeTransportLost(err) {
+		timing.stage("guest_settings_transport_lost")
+		select {
+		case <-ctx.Done():
+		case <-time.After(guestProbeRetryDelay):
+			guest, err = s.guestObservation(ctx, input)
+		}
+	}
+	timing.stage("guest_settings")
+	var probe *guestProbeError
+	switch {
+	case errors.As(err, &probe):
+		return "系统时区或语言的运行状态无法确认：" + probe.reason() + "。请重新检测", true
+	case err != nil:
+		return "系统时区或语言的运行状态无法确认，请重新检测", true
+	case !guestSettingsMatch(guest, cfg):
+		return "系统时区或语言的运行状态无法确认，请重新检测", false
+	}
+	return "", false
 }
 
 // Keep the already granted lease unchanged while retrying a timed-out exit

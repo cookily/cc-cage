@@ -142,6 +142,8 @@ type Server struct {
 	defaultPluginsMu sync.Mutex
 	// draftStoreOverride stands in for the guest extension-submissions folder in tests.
 	draftStoreOverride string
+	// safetyProbeControl stands in for the guest safety probe's SSH command in tests.
+	safetyProbeControl func(context.Context, string) ([]byte, error)
 	// tailnetTool stands in for the running Tailscale plugin in tests.
 	tailnetTool             func(context.Context, string, json.RawMessage) (*mcp.CallToolResult, error)
 	hostViewMu              sync.Mutex
