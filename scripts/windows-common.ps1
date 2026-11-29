@@ -325,6 +325,65 @@ function Get-BuildCommand {
     if (-not $Optional) { throw "Missing build tool: $($Names -join ' or ')" }
 }
 
+function Get-WindowsRepositoryLinks {
+    param([Parameter(Mandatory)][string]$Repository)
+    $Repository = [IO.Path]::GetFullPath($Repository).TrimEnd('\', '/')
+    $git = Get-BuildCommand @('git') -Optional
+    # Source archives have no index; their archiver already expanded the links.
+    if (-not $git -or -not (Test-Path -LiteralPath (Join-Path $Repository '.git'))) { return }
+    $targets = [ordered]@{}
+    foreach ($entry in (((& $git -C $Repository ls-files -s -z) -join '') -split "`0")) {
+        if ($entry -notmatch '^120000 ([0-9a-f]+) \d+\t(.+)$') { continue }
+        $path, $blob = $Matches[2], $Matches[1]
+        $targets[$path] = (& $git -C $Repository cat-file blob $blob) -join "`n"
+    }
+    $prefix = $Repository + [IO.Path]::DirectorySeparatorChar
+    foreach ($path in $targets.Keys) {
+        # Follow links to links, so a restored hard link gets the real content.
+        $current = $path
+        $seen = @{}
+        while ($targets.Contains($current)) {
+            if ($seen.ContainsKey($current)) { throw "Repository link cycle at $path." }
+            $seen[$current] = $true
+            $full = [IO.Path]::GetFullPath((Join-Path (Split-Path (Join-Path $Repository $current) -Parent) $targets[$current]))
+            if (-not $full.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw "Repository link points outside the checkout: $path." }
+            $current = $full.Substring($prefix.Length) -replace '\\', '/'
+        }
+        [pscustomobject]@{
+            Path = $path
+            Target = $targets[$path]
+            Source = Join-Path $Repository $path
+            Destination = Join-Path $Repository $current
+        }
+    }
+}
+
+function Test-WindowsRepositoryLink {
+    param([Parameter(Mandatory)]$Link)
+    $item = Get-Item -LiteralPath $Link.Source -Force -ErrorAction SilentlyContinue
+    $target = Get-Item -LiteralPath $Link.Destination -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $target) { return $false }
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $resolved = $item.ResolveLinkTarget($true)
+        return $null -ne $resolved -and $resolved.Exists
+    }
+    # A hard link, or a copy, is usable only while it matches the target.
+    # Git replaces an updated target with a new file, leaving old hard links stale.
+    if ($item -isnot [IO.FileInfo] -or $target -isnot [IO.FileInfo]) { return $false }
+    return (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $target.FullName -Algorithm SHA256).Hash
+}
+
+function Assert-WindowsRepositoryLinks {
+    param([Parameter(Mandatory)][string]$Repository)
+    $broken = @(Get-WindowsRepositoryLinks $Repository | Where-Object { -not (Test-WindowsRepositoryLink $_) })
+    if ($broken.Count -eq 0) { return }
+    $examples = @($broken | Select-Object -First 3 | ForEach-Object { $_.Path }) -join ', '
+    throw ("$($broken.Count) Git symbolic links in the checkout do not match their targets, for example $examples. " +
+        'Without symbolic link support Git writes them as text files that contain only the target path, and the Lima templates would be built incorrectly. ' +
+        'Run .\scripts\link-windows.ps1 to restore them with hard links, which needs no administrator rights, or enable Windows Developer Mode and clone again with git clone -c core.symlinks=true. ' +
+        'See docs/windows.md#windows-源码构建.')
+}
+
 function Publish-WindowsCacheFile {
     param([string]$Candidate, [string]$Path)
     # Another build may have published a verified copy while this one downloaded.
