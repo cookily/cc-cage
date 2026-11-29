@@ -114,6 +114,7 @@ type claudeAccountManager struct {
 	defaultError    error
 	probe           func(context.Context, string) (claudeGuestSnapshot, error)
 	recoverLogin    func(context.Context, string, string, string) (claudeGuestSnapshot, error)
+	discardProfile  func(context.Context, string) error
 	mu              sync.Mutex
 	lastPick        string
 	recent          map[string]claudeProjectPick

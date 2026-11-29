@@ -212,6 +212,50 @@ func TestClaudeUnsuccessfulLoginAndDuplicateStayOutsidePool(t *testing.T) {
 	}
 }
 
+func TestClaudeAbandonedLoginDiscardsItsUnusedProfile(t *testing.T) {
+	s := testServer(t)
+	ctx := context.Background()
+	var current claudeGuestSnapshot
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) { return current, nil }
+	var discarded []string
+	s.claudeAccounts.discardProfile = func(_ context.Context, id string) error {
+		discarded = append(discarded, id)
+		return nil
+	}
+	login, err := s.selectClaudeAccount("", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another attempt may already be signing in with the same directory.
+	s.terminals.sessions = map[string]*terminalSession{"login": {claudeAccountID: login.ID, kind: "claude-login"}}
+	if err = s.confirmClaudeLogin(ctx, login.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(discarded) != 0 {
+		t.Fatal("discarded a profile while its login was open", discarded)
+	}
+	delete(s.terminals.sessions, "login")
+	if err = s.confirmClaudeLogin(ctx, login.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(discarded) != 1 || discarded[0] != login.GuestID {
+		t.Fatal("abandoned login kept its profile", discarded)
+	}
+	discarded = nil
+	login, err = s.selectClaudeAccount("", true, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current = claudeGuestSnapshot{LoggedIn: true, Email: "real@example.org", Organization: "work"}
+	if err = s.confirmClaudeLogin(ctx, login.ID); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := s.loadClaudeAccounts()
+	if len(discarded) != 0 || list.find(login.ID) == nil {
+		t.Fatal("completed login lost its profile", discarded, list)
+	}
+}
+
 func TestClaudeDuplicateLoginRecoversOriginalManagedProfile(t *testing.T) {
 	for _, status := range []string{"signed_out", "changed", "ready"} {
 		t.Run(status, func(t *testing.T) {

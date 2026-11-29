@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -30,6 +31,11 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 	}
 	s.claudeAccounts.probe = func(_ context.Context, guest string) (claudeGuestSnapshot, error) {
 		return claudeGuestSnapshot{LoggedIn: true, Email: "existing@example.org"}, nil
+	}
+	var discarded atomic.Int32
+	s.claudeAccounts.discardProfile = func(context.Context, string) error {
+		discarded.Add(1)
+		return nil
 	}
 	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
 		if strings.Contains(command, "claude-account login") {
@@ -80,6 +86,51 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 		if record.SwitchPolicy != want || record.Account.ID != id || record.Account.GuestID != id || record.Workspace != project {
 			t.Fatalf("wrong startup binding or quota policy: %+v", record)
 		}
+	}
+	if discarded.Load() != 0 {
+		t.Fatal("completed logins discarded their directories")
+	}
+}
+
+func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
+	s := testServer(t)
+	home := t.TempDir()
+	project, _ := filepath.EvalSymlinks(t.TempDir())
+	s.ready = true
+	s.preferences.Workspace = project
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) { return claudeGuestSnapshot{}, nil }
+	discarded := make(chan string, 1)
+	s.claudeAccounts.discardProfile = func(_ context.Context, id string) error {
+		discarded <- id
+		return nil
+	}
+	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
+		if strings.Contains(command, "cage-claude-account login") {
+			return "read confirmation"
+		}
+		return "echo '{}'"
+	})
+	t.Cleanup(func() { s.beginClose(); s.terminals.close(); s.activities.Wait() })
+	payload, _ := json.Marshal(map[string]any{"kind": "claude", "workspace": project, "claude_account_id": "login"})
+	w := request(s, "POST", "/api/terminals", s.origin, string(payload), true)
+	var result struct{ ID, Kind string }
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Kind != "claude-login" {
+		t.Fatalf("login admission %d %s", w.Code, w.Body)
+	}
+	login := s.terminals.get(result.ID)
+	if err := login.enqueueInput(t.Context(), "closed\r"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-discarded:
+		if id != login.loginGuestID {
+			t.Fatal("discarded another directory", id, login.loginGuestID)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("abandoned Code login kept its directory")
 	}
 }
 

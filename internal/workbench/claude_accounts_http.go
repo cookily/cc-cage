@@ -210,6 +210,7 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if a.DesktopInstanceID != "" {
 		delete(list.DesktopLabels, a.DesktopInstanceID)
 	}
+	guestID := a.guestID()
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(a claudeAccount) bool { return a.ID == id })
 	if list.desktopCount() == 0 {
 		list.DefaultDesktopRemoved = false
@@ -217,8 +218,33 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	err = s.saveClaudeAccounts(list)
 	if err == nil {
 		delete(m.attempted, id)
+		s.discardUnusedClaudeProfile(context.Background(), guestID)
 	}
 	return list, err
+}
+
+// A login that never signed in leaves the private directory the official CLI
+// created for it. The guest helper removes it only while it holds no
+// credentials, OAuth account or other data; otherwise the directory is kept.
+func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string) {
+	if !validClaudeID(guestID) {
+		return
+	}
+	discard := s.claudeAccounts.discardProfile
+	if discard == nil {
+		if !s.vmRunning() {
+			return
+		}
+		discard = func(ctx context.Context, id string) error {
+			_, err := s.guest(ctx, "exec /usr/local/bin/cage-claude-account discard-login "+id)
+			return err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := discard(ctx, guestID); err != nil {
+		diagnostics.Log("warn", "accounts", fmt.Sprintf("discard unused claude login profile failed: %v", err))
+	}
 }
 
 // Removes a Claude account from Cage's registry and scheduling while preserving
@@ -532,6 +558,14 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 		err = &accountProbeError{cause: probeErr, exitCode: -1}
 		return
 	}
+	// Runs after the account lock is released; the cleared pending ID is
+	// never handed to another login.
+	discard := false
+	defer func() {
+		if discard && err == nil {
+			s.discardUnusedClaudeProfile(ctx, guestID)
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if epoch.Err() != nil {
@@ -588,6 +622,7 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 				if s.op.TryLock() {
 					if !s.claudeLoginActive(id) {
 						list.PendingLogin, list.PendingProxyNode = "", ""
+						discard = true
 					}
 					s.op.Unlock()
 				}

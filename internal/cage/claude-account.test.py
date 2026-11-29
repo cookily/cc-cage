@@ -249,6 +249,64 @@ printf '%s\\n' "$@"
         self.assertNotIn("opaque-private-fixture", result.stdout + result.stderr)
         self.assertNotIn("must-not-appear", result.stdout + result.stderr)
 
+    def unfinished_login(self, account=FIRST):
+        base = self.home / ".local/share/cage/claude-accounts" / account
+        (base / "config/backups").mkdir(parents=True)
+        (base / "config/.claude.json").write_text(json.dumps({"userID": "anonymous", "firstStartTime": "2026-11-28"}))
+        (base / "config/settings.json").write_text(json.dumps({"theme": "light"}))
+        (base / "config/backups/.claude.json.backup.1").write_text("{}")
+        return base
+
+    def test_discard_login_removes_only_a_profile_that_never_signed_in(self):
+        base = self.unfinished_login()
+        self.assertTrue(helper.discard_login(base))
+        self.assertFalse(base.exists())
+        self.assertTrue(base.parent.is_dir())
+        self.assertFalse(helper.discard_login(base))
+        used = {
+            "credentials": lambda b: (b / "config/.credentials.json").write_bytes(b"opaque-private-fixture"),
+            "oauth account": lambda b: (b / "config/.claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": self.email}})),
+            "oauth backup": lambda b: (b / "config/backups/.claude.json.backup.2").write_text(json.dumps({"oauthAccount": {}})),
+            "history": lambda b: (b / "config/history.jsonl").write_text("{}\n"),
+            "projects": lambda b: (b / "config/projects/-work").mkdir(parents=True),
+            "launch files": lambda b: (b / "mcp-launch").mkdir(),
+            "oversized record": lambda b: (b / "config/settings.json").write_bytes(b" " * (helper.UNUSED_LOGIN_RECORD_LIMIT + 1)),
+        }
+        for name, use in used.items():
+            with self.subTest(name):
+                base = self.unfinished_login(SECOND)
+                use(base)
+                self.assertFalse(helper.discard_login(base))
+                self.assertTrue((base / "config/.claude.json").is_file())
+                shutil.rmtree(base)
+        with self.assertRaises(ValueError):
+            helper.discard_login(base.parent / helper.DEFAULT)
+
+    def test_discard_login_does_not_follow_links(self):
+        outside = self.home / "outside"
+        (outside / "config").mkdir(parents=True)
+        base = self.unfinished_login()
+        try:
+            (base / "config/skills").symlink_to(outside, target_is_directory=True)
+            (base.parent / SECOND).symlink_to(outside, target_is_directory=True)
+        except OSError:
+            self.skipTest("symbolic links are unavailable")
+        self.assertFalse(helper.discard_login(base))
+        self.assertFalse(helper.discard_login(base.parent / SECOND))
+        self.assertTrue((outside / "config").is_dir())
+        self.assertTrue((base / "config/.claude.json").is_file())
+
+    def test_discard_login_command_never_creates_a_profile(self):
+        base = self.home / ".local/share/cage/claude-accounts" / FIRST
+        env = {**self.env, "CAGE_CLI_ACCOUNT_ROOT": str(base.parent)}
+        self.assertEqual(json.loads(self.run_helper("discard-login", FIRST, env=env).stdout), {"removed": False})
+        self.assertFalse(base.exists())
+        self.unfinished_login()
+        self.assertEqual(json.loads(self.run_helper("discard-login", FIRST, env=env).stdout), {"removed": True})
+        self.assertFalse(base.exists())
+        for args in (("default",), (FIRST, "extra"), ("../outside",)):
+            self.assertNotEqual(self.run_helper("discard-login", *args, env=env, check=False).returncode, 0, args)
+
     def test_missing_window_keeps_its_observation_time(self):
         now = int(time.time())
         with patch.dict(os.environ, self.env):
