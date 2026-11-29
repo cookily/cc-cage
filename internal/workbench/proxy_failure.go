@@ -140,16 +140,13 @@ func subscriptionFailure(lead string, err error, viaHost bool, previous int, sou
 	var both *managedproxy.HostRouteError
 	switch {
 	case viaHost && errors.As(err, &both):
-		// The system proxy (often a proxy app the user forgot) and the direct
-		// retry both failed; the direct failure says why.
+		// The direct download and the system proxy (often a proxy app the
+		// user forgot) both failed; the direct failure says why.
 		why := usererror.Reason(err)
 		if why == "" {
 			why = "原因未识别"
 		}
 		reason = fmt.Sprintf("原因是经本机系统代理 %s 和直连都下载不了订阅（直连：%s）", both.Proxy, why)
-		if both.Proxy == "" {
-			reason = fmt.Sprintf("原因是读取不了本机系统代理，直连也下载不了订阅（%s）", why)
-		}
 		next, tools = "检查本机代理软件后重试", []string{usererror.ToolRefresh}
 	case subscriptionHTTPStatus.MatchString(message):
 		code := subscriptionHTTPStatus.FindStringSubmatch(message)[1]

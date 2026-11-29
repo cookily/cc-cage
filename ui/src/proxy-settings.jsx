@@ -71,9 +71,10 @@ const emptyForm = {
   url: "",
   content: "",
   interval_hours: 24,
-  // A new subscription downloads over the host network: before a node is
-  // applied there is no other way, and Ferry's relay import does the same.
-  host_download: true,
+  // Subscriptions download over this computer's network unless 「经所选节点
+  // 下载订阅」 is on (网络与代理 → 高级). Only the 「通过主机网络更新」 failure
+  // tool sets this, to force this computer's network.
+  host_download: false,
 };
 const emptyManual = {
   name: "",
@@ -121,7 +122,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   const [activeHop, setActiveHop] = useState(-1);
   const editRoute = ({ route: next, active }) => { setRouteDraft(next); setActiveHop(active); };
   const tabChosen = useRef(false);
-  const [hostRefresh, setHostRefresh] = useState(false);
   const [relayPort, setRelayPort] = useState("");
   const [helpOpen, setHelpOpen] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
@@ -629,7 +629,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
               <p>{tr("打开「订阅」→「添加订阅」，填写订阅名称，再选择一种方式：")}</p>
               <ul>
                 <li>
-                  <strong>{tr("订阅链接：")}</strong>{tr("从代理服务商处复制 Clash/Mihomo 格式的 HTTPS 订阅地址，粘贴后点击「导入并验证」。首次还没有可用节点时，勾选「通过主机网络下载这份订阅」；主机需要能访问该地址。")}
+                  <strong>{tr("订阅链接：")}</strong>{tr("从代理服务商处复制 Clash/Mihomo 格式的 HTTPS 订阅地址，粘贴后点击「导入并验证」。订阅默认经电脑本机网络直接下载。")}
                 </li>
                 <li>
                   <strong>{tr("节点配置")}</strong> · {tr("粘贴 v2rayN 导出的节点分享链接（每行一个），或导入 Clash/Mihomo YAML。")}
@@ -1037,10 +1037,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
                     disabled={busy}
                     aria-label={tr("更新 {0}", (s.name))}
                     onClick={() =>
-                      mutate("refresh", {
-                        id: s.id,
-                        host_download: hostRefresh,
-                      })
+                      mutate("refresh", { id: s.id })
                     }
                   >
                     <RefreshCw size={14} />
@@ -1085,17 +1082,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
               </div>
             </div>
           ))}
-          {/* A secondary option for manual refreshes, after the sources it applies to. */}
-          {proxy.sources.some((s) => s.remote) && (
-            <label className="check-line proxy-host-refresh">
-              <input
-                type="checkbox"
-                checked={hostRefresh}
-                onChange={(e) => setHostRefresh(e.target.checked)}
-              />
-              {tr("手动更新订阅时通过主机网络下载")}
-            </label>
-          )}
           <section className="proxy-relays" aria-labelledby="proxy-relays-title">
             <h4 id="proxy-relays-title">{tr("本机中转")}</h4>
             {(proxy.local_relays || []).map((value) => (
@@ -1218,18 +1204,6 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
                       ))}
                     </InlineSelect>
                   </label>
-                  {!form.id && (
-                    <label className="check-line">
-                      <input
-                        type="checkbox"
-                        checked={form.host_download}
-                        onChange={(e) =>
-                          setForm({ ...form, host_download: e.target.checked })
-                        }
-                      />
-                      {tr("通过主机网络下载这份订阅")}
-                    </label>
-                  )}
                 </>
               )}
               {form.id && !form.remote && (() => {

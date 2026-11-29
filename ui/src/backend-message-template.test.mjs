@@ -62,8 +62,6 @@ test("English names the system proxy when a host subscription download failed bo
         "the subscription couldn't be downloaded through this computer's system proxy 127.0.0.1:7890 or directly (direct: The connection dropped before returning a complete result)"],
       ["原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：原因未识别），仍在用上次的 5 个节点",
         "the subscription couldn't be downloaded through this computer's system proxy 127.0.0.1:7890 or directly (direct: cause not recognized), still using the last 5 nodes"],
-      ["原因是读取不了本机系统代理，直连也下载不了订阅（等待响应超时）",
-        "this computer's system proxy couldn't be read, and the subscription couldn't be downloaded directly either (Timed out waiting for a response)"],
       ["检查本机代理软件后重试", "Check the proxy app on this computer, then retry"],
     ]) {
       assert.equal(localizeBackendMessage(zh, translate), en);

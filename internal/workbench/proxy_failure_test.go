@@ -62,8 +62,8 @@ func TestSubscriptionFailureNamesWhy(t *testing.T) {
 			"原因是订阅下载中断或超过 8 MiB", []string{"refresh"}},
 		{"system proxy and direct", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("Bad Gateway"), Direct: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)}}}, true, 0,
 			"原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：连接在返回完整结果前中断）", []string{"refresh"}},
-		{"unreadable system proxy and direct", subscriptionDownload{&managedproxy.HostRouteError{ViaProxy: errors.New("无法读取主机系统代理"), Direct: errors.New("odd")}}, true, 5,
-			"原因是读取不了本机系统代理，直连也下载不了订阅（原因未识别），仍在用上次的 5 个节点", []string{"refresh"}},
+		{"system proxy and direct, nodes kept", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("Bad Gateway"), Direct: errors.New("odd")}}, true, 5,
+			"原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：原因未识别），仍在用上次的 5 个节点", []string{"refresh"}},
 	} {
 		f := subscriptionFailure("更新订阅", tc.err, tc.viaHost, tc.previous, "src-1")
 		if f == nil || f.Lead != "更新订阅失败" || f.Level != usererror.LevelWarn || f.Reason != tc.reason || !reflect.DeepEqual(f.Tools, tc.tools) || f.Target != "src-1" {

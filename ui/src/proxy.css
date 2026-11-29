@@ -910,9 +910,6 @@ button.proxy-region-group-header:hover:not(:disabled) {
   justify-self: start;
 }
 /* The host-download option follows the sources list as a secondary setting. */
-.proxy-host-refresh {
-  margin-top: 10px;
-}
 /* Allowed local relay ports (#595), after the sources they serve. */
 .proxy-relays {
   margin-top: 18px;

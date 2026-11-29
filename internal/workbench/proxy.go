@@ -306,6 +306,15 @@ func subscriptionURL(raw string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
 }
 
+// subscriptionsViaNode: the user chose to download subscriptions through
+// the selected node, and one is applied.
+func (s *Server) subscriptionsViaNode(cfg cage.Config) bool {
+	s.mu.Lock()
+	viaNode := s.preferences.SubscriptionsViaNode
+	s.mu.Unlock()
+	return viaNode && cfg.RequireManagedProxy(s.profile) == nil
+}
+
 func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
@@ -498,10 +507,16 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 		if in.URL != "" && action != "import-local" {
 			s.setMessage("正在下载节点订阅…")
+			// The Ferry source goes through the relay hop; every other
+			// subscription over this computer's network unless the user chose
+			// the selected node (and one is applied). host_download forces
+			// this computer's network, as the 「通过主机网络更新」 tool does.
 			client, viaRelay := s.ferrySourceClient(action, p, index, in.HostDownload)
+			viaHost := false
 			var e error
 			if !viaRelay {
-				client, e = s.subscriptionClient(in.HostDownload)
+				viaHost = in.HostDownload || !s.subscriptionsViaNode(cfg)
+				client, e = s.subscriptionClient(viaHost)
 			}
 			if e != nil {
 				s.proxySourceFailure(in.ID, e)
@@ -518,7 +533,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				if lead == "" {
 					lead = "更新订阅"
 				}
-				if f := subscriptionFailure(lead, err, in.HostDownload && !viaRelay, previous, in.ID); f != nil {
+				if f := subscriptionFailure(lead, err, viaHost, previous, in.ID); f != nil {
 					err = f
 				}
 				if index >= 0 {
@@ -985,7 +1000,7 @@ func (s *Server) refreshProxySubscriptions() {
 			if _, err := p.Route(); errors.Is(err, managedproxy.ErrLocalProxyNode) {
 				return
 			}
-			// Automatic refresh never opts into a host-network fallback.
+			// Downloads the way a manual update does (subscriptionsViaNode).
 			_, _ = s.submitJob("proxy-update", func() error {
 				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: src.ID}, nil))
 			})
