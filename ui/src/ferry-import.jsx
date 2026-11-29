@@ -62,7 +62,10 @@ export function FerryImport({ proxy, busy, onChanged }) {
   const regionOf = (node) => exitRegion(exits.find((exit) => exit.name === node.name) || { name: node.name });
   const relayNode = route.length > 1 && !autoRelay ? relaySource?.nodes.find((node) => node.id === route[route.length - 2]) : null;
   const sameRegion = !exitNode || !regionOf(exitNode) || autoRelay || (relayNode && exitRegion({ name: relayNode.name }) === regionOf(exitNode));
-  const expired = Boolean(ferrySource && usageExpired(ferrySource.usage));
+  // Ferry ended this computer's session, or reported the account disabled
+  // or expired (ferry_session.go); the subscription's expiry says so too.
+  const sessionEnded = Boolean(known?.session_ended);
+  const expired = Boolean(ferrySource && usageExpired(ferrySource.usage)) || Boolean(known?.account_off);
   const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion));
 
   const restore = async () => {
@@ -110,7 +113,19 @@ export function FerryImport({ proxy, busy, onChanged }) {
       />
     );
   }
-  const state = [known?.user, expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const state = [known?.user, sessionEnded ? tr("Ferry 登录已失效") : expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const logout = async () => {
+    if (working) return;
+    setWorking(true);
+    setError("");
+    try {
+      setKnown(await api("/ferry/logout", {}));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setWorking(false);
+    }
+  };
   return (
     <section className="ferry-import" aria-label={tr("从 Ferry 导入")}>
       <div className="ferry-import-heading">
@@ -121,6 +136,7 @@ export function FerryImport({ proxy, busy, onChanged }) {
               {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode ? "重新选择前置" : "恢复")}
             </button>
           )}
+          {known?.signed_in && <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>}
           <button type="button" disabled={busy || working || !known} onClick={() => setOpen(true)}>{tr("登录 Ferry")}</button>
         </div>
       </div>
@@ -129,6 +145,9 @@ export function FerryImport({ proxy, busy, onChanged }) {
           {state}
           {exitNode && !expired && !sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}
         </p>
+      )}
+      {known?.server && known?.device && (
+        <p className="ferry-import-state ferry-muted">{tr("本机 ID")} · <code>{known.device}</code></p>
       )}
       {error && <p className="account-error ferry-import-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
     </section>

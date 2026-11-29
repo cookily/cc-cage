@@ -373,6 +373,30 @@ func (a *localAccount) updateProfile(name, avatar string) error {
 	return nil
 }
 
+// checkPassword checks the old password and that the new one is allowed,
+// changing nothing: what changePassword would refuse is refused before the
+// password changes in Ferry (ferryChangePassword).
+func (a *localAccount) checkPassword(oldPassword, newPassword string) error {
+	if err := validAccountPassword(newPassword); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.key) != 32 {
+		return errors.New("请先解锁 Cage lite")
+	}
+	if time.Now().Before(a.nextAttempt) {
+		return errors.New("请稍后再试")
+	}
+	key, err := openAccountKey(a.record, oldPassword)
+	if err != nil {
+		a.nextAttempt = time.Now().Add(time.Second)
+		return err
+	}
+	clear(key)
+	return nil
+}
+
 func (a *localAccount) changePassword(oldPassword, newPassword string) error {
 	if err := validAccountPassword(newPassword); err != nil {
 		return err

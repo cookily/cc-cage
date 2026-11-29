@@ -50,6 +50,7 @@ type controlFile struct {
 }
 type Server struct {
 	ferryWatch                                       ferryWatchState
+	ferryBeat                                        ferryBeatState
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
@@ -522,6 +523,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/proxy/{action}", s.proxyMutation)
 	mux.HandleFunc("GET /api/ferry", s.ferryStatus)
 	mux.HandleFunc("POST /api/ferry/login", s.ferryLogin)
+	mux.HandleFunc("POST /api/ferry/logout", s.ferryLogout)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)
 	mux.HandleFunc("POST /api/start", s.start)
