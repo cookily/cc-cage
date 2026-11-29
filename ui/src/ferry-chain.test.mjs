@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RELAY_SOURCE, applyWorkingChain, chainCandidates, ferryStoppedPartWay, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, ferryStoppedPartWay, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
 
 // The customer's case (2026-11-29): Ferry lists its VLESS exit first, which
 // no paid airport node carries; the Shadowsocks exit works.
@@ -167,4 +167,11 @@ test("a Ferry first run stopped part way: the relay imported, the route not at a
   assert.equal(ferryStoppedPartWay({ sources: [relay, ferry], selected: "f1" }), false);
   assert.equal(ferryStoppedPartWay({ sources: [{ name: "机场", remote: true, nodes: [{ id: "x" }] }], selected: "x" }), false);
   assert.equal(ferryStoppedPartWay(null), false);
+  // 手动配置 chosen: the wizard opens as usual; a chain made later forgets it.
+  const kept = new Map();
+  const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  chooseFerryManual(true, storage);
+  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, storage), false);
+  chooseFerryManual(false, storage);
+  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, storage), true);
 });

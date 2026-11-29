@@ -4,7 +4,7 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits, routeIs } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, orderedExits, routeIs } from "./ferry-chain.mjs";
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
@@ -393,6 +393,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
         throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
       const { relay, exit, region } = chosen;
+      chooseFerryManual(false);
       setSummary({ relay: relay.node.name, delay: relay.delay, sameRegion: relay.sameRegion, relayRegion: relay.region, exit: exit.name, region });
     },
   };
@@ -640,7 +641,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       {!busy && error && (
         <div className="ferry-links">
           <button type="button" className="text-button ferry-link" onClick={() => { setError(""); setPage("relay"); }}>{tr("修改")}</button>
-          {!inline && accountMade && <button type="button" className="text-button ferry-link" onClick={onManual}>{tr("手动配置")}</button>}
+          {!inline && accountMade && <button type="button" className="text-button ferry-link" onClick={() => { chooseFerryManual(true); onManual(); }}>{tr("手动配置")}</button>}
         </div>
       )}
     </>,

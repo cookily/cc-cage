@@ -146,9 +146,24 @@ export async function restoreFerryChain(api, runJob) {
 // subscription it imports is there, and the route does not end at a node of
 // the Ferry source. The first-run wizard's 网络代理 then opens on the Ferry
 // card (proxy-settings.jsx).
-export function ferryStoppedPartWay(proxy) {
+export function ferryStoppedPartWay(proxy, storage = globalThis.localStorage) {
+  if (ferryManualChosen(storage)) return false;
   const sources = proxy?.sources || [];
   if (!sources.some((source) => source.name === RELAY_SOURCE && source.remote && source.nodes?.length)) return false;
   const ferry = sources.find((source) => source.name === "Ferry" && source.remote);
   return !ferry?.nodes?.some((node) => node.id === proxy.selected);
+}
+
+// 手动配置 after the chain failed is the user's own choice: the wizard then
+// opens 网络代理 as usual, not on the Ferry card. A Ferry chain that comes
+// together later forgets it.
+const MANUAL_KEY = "cage.ferry-manual";
+export function chooseFerryManual(chosen, storage = globalThis.localStorage) {
+  try {
+    if (chosen) storage?.setItem(MANUAL_KEY, "1");
+    else storage?.removeItem(MANUAL_KEY);
+  } catch { /* Not kept: the wizard opens on the Ferry card. */ }
+}
+export function ferryManualChosen(storage = globalThis.localStorage) {
+  try { return storage?.getItem(MANUAL_KEY) === "1"; } catch { return false; }
 }
