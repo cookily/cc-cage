@@ -58,11 +58,11 @@ export async function recheckNetwork(api) {
   return ended(await waitForJob(api, job.id));
 }
 
-// refreshSource downloads a subscription again, through the computer's own
-// network with host.
-export async function refreshSource(api, id, host = false) {
+// refreshSource downloads a subscription again: through the computer's own
+// network with host, through the selected node with node.
+export async function refreshSource(api, id, host = false, node = false) {
   if (!id) throw new Error("订阅来源不存在");
-  const job = await api("/proxy/refresh", { id, host_download: Boolean(host) });
+  const job = await api("/proxy/refresh", { id, host_download: Boolean(host), via_node: Boolean(node) });
   return ended(await waitForJob(api, job.id));
 }
 

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -65,7 +67,7 @@ func TestSubscriptionFailureNamesWhy(t *testing.T) {
 		{"system proxy and direct, nodes kept", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("Bad Gateway"), Direct: errors.New("odd")}}, true, 5,
 			"原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：原因未识别），仍在用上次的 5 个节点", []string{"refresh"}},
 	} {
-		f := subscriptionFailure("更新订阅", tc.err, tc.viaHost, tc.previous, "src-1")
+		f := subscriptionFailure("更新订阅", tc.err, tc.viaHost, false, tc.previous, "src-1")
 		if f == nil || f.Lead != "更新订阅失败" || f.Level != usererror.LevelWarn || f.Reason != tc.reason || !reflect.DeepEqual(f.Tools, tc.tools) || f.Target != "src-1" {
 			t.Errorf("%s: %+v, want %q %v", tc.name, f, tc.reason, tc.tools)
 		}
@@ -73,15 +75,30 @@ func TestSubscriptionFailureNamesWhy(t *testing.T) {
 	// Windows reports a reset connection as WSAECONNRESET, not ECONNRESET.
 	if runtime.GOOS == "windows" {
 		reset := subscriptionDownload{&net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.Errno(10054))}}
-		if f := subscriptionFailure("导入订阅", reset, true, 0, ""); f == nil || f.Reason != "原因是订阅服务器中途断开了连接" {
+		if f := subscriptionFailure("导入订阅", reset, true, false, 0, ""); f == nil || f.Reason != "原因是订阅服务器中途断开了连接" {
 			t.Errorf("windows reset: %+v", f)
 		}
 	}
-	if f := subscriptionFailure("导入订阅", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("x"), Direct: errors.New("y")}}, true, 0, ""); f == nil || f.Next != "检查本机代理软件后重试" {
+	if f := subscriptionFailure("导入订阅", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("x"), Direct: errors.New("y")}}, true, false, 0, ""); f == nil || f.Next != "检查本机代理软件后重试" {
 		t.Errorf("system proxy next step: %+v", f)
 	}
+	// With a node applied, a download over this computer's network that
+	// failed on the way offers the node, once; the server's own answer does not.
+	timeout := subscriptionDownload{context.DeadlineExceeded}
+	if f := subscriptionFailure("更新订阅", timeout, true, true, 0, "src-1"); f == nil || f.Next != "经所选节点更新" || !reflect.DeepEqual(f.Tools, []string{"refresh-node", "refresh"}) {
+		t.Errorf("node offered: %+v", f)
+	}
+	if f := subscriptionFailure("更新订阅", subscriptionDownload{&managedproxy.HostRouteError{Proxy: "127.0.0.1:7890", ViaProxy: errors.New("x"), Direct: errors.New("y")}}, true, true, 0, ""); f == nil || f.Tools[0] != "refresh-node" {
+		t.Errorf("node offered after the system proxy: %+v", f)
+	}
+	if f := subscriptionFailure("更新订阅", errors.New("订阅服务器返回 HTTP 403"), true, true, 0, ""); f == nil || slices.Contains(f.Tools, "refresh-node") {
+		t.Errorf("HTTP 403 offered the node: %+v", f)
+	}
+	if f := subscriptionFailure("更新订阅", timeout, false, true, 0, ""); f == nil || slices.Contains(f.Tools, "refresh-node") {
+		t.Errorf("a download through the node offered the node: %+v", f)
+	}
 	// Product rules keep their own message.
-	if f := subscriptionFailure("更新订阅", errors.New("订阅地址重定向到了非 HTTPS 地址"), false, 0, ""); f != nil {
+	if f := subscriptionFailure("更新订阅", errors.New("订阅地址重定向到了非 HTTPS 地址"), false, false, 0, ""); f != nil {
 		t.Fatalf("a refused redirect became %+v", f)
 	}
 }

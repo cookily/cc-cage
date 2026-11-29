@@ -6423,5 +6423,6 @@
   "保存换机结果失败": "Couldn't save the machine switch result",
   "保存换机结果失败：{0}": "Couldn't save the machine switch result: {0}",
   "Ferry 用户名": "Ferry user name",
-  "Ferry 密码": "Ferry password"
+  "Ferry 密码": "Ferry password",
+  "经所选节点更新": "Update through the selected node"
 }

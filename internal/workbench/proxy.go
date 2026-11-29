@@ -44,6 +44,9 @@ type proxyInput struct {
 	Content      string                  `json:"content"`
 	Interval     int                     `json:"interval_hours"`
 	HostDownload bool                    `json:"host_download"`
+	// ViaNode downloads this once through the selected node (the
+	// 「经所选节点更新」 tool), whatever the preference says.
+	ViaNode bool `json:"via_node"`
 	NodeID       string                  `json:"node_id"`
 	NodeIDs      []string                `json:"node_ids"`
 	Hops         []managedproxy.RouteHop `json:"hops"`
@@ -519,7 +522,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			viaHost := false
 			var e error
 			if !viaRelay {
-				viaHost = in.HostDownload || !s.subscriptionsViaNode(cfg)
+				viaHost = !in.ViaNode && (in.HostDownload || !s.subscriptionsViaNode(cfg))
 				client, e = s.subscriptionClient(viaHost)
 			}
 			if e != nil {
@@ -537,7 +540,8 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				if lead == "" {
 					lead = "更新订阅"
 				}
-				if f := subscriptionFailure(lead, err, viaHost, previous, in.ID); f != nil {
+				nodeReady := cfg.RequireManagedProxy(s.profile) == nil
+				if f := subscriptionFailure(lead, err, viaHost, nodeReady, previous, in.ID); f != nil {
 					err = f
 				}
 				if index >= 0 {

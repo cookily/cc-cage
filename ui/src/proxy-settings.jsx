@@ -373,7 +373,10 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       if (alive.current) setPending("");
     }
   };
-  const submit = async () => {
+  // hostDownload: the 「通过主机网络更新」 tool's retry over this computer's
+  // network. It is passed in, not set on the form first: the form state would
+  // change only after this call, and would then carry it to the next import.
+  const submit = async ({ hostDownload = false, viaNode = false } = {}) => {
     let value = {
       id: form.id || "",
       // Pasted node data has no file name to borrow; an empty name used to
@@ -382,7 +385,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       url: form.url,
       content: form.content,
       interval_hours: form.interval_hours,
-      host_download: form.host_download,
+      host_download: hostDownload === true || form.host_download,
+      via_node: viaNode === true,
     };
     if (mode === "manual" && !form.id) {
       if (!manualValid) return;
@@ -594,8 +598,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   // and carries it through (the job checks the network after a node).
   const proxyTool = async (name) => {
     if (name === "reapply" && !(await mutate("route", { ...routeBody(savedRoute), port: proxy.port }))) throw new Error("reapply");
-    if ((name === "refresh" || name === "refresh-host") && failure?.target && !(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host" }))) throw new Error("refresh");
-    if (name === "refresh-host" && !failure?.target && form) { setForm({ ...form, host_download: true }); return submit(); }
+    if ((name === "refresh" || name === "refresh-host" || name === "refresh-node") && failure?.target && !(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host", via_node: name === "refresh-node" }))) throw new Error("refresh");
+    if (name === "refresh-host" && !failure?.target && form) return submit({ hostDownload: true });
+    if (name === "refresh-node" && !failure?.target && form) return submit({ viaNode: true });
     if (name === "split-retry") { await enableClientHelloSplit(api); return reload(); }
     if (name === "ferry-restore") { await restoreFerry(api); return reload(); }
     if (name === "settings:dns") return openSettingsSection("dns");
@@ -1431,7 +1436,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
                           ? !form.content.trim()
                           : !manualValid))
                   }
-                  onClick={submit}
+                  onClick={() => submit()}
                 >
                   {form.id ? tr("保存订阅") : tr("导入并验证")}
                 </ActionButton>

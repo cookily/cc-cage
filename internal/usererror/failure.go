@@ -40,6 +40,9 @@ const (
 	ToolChecklist   = "checklist"
 	ToolRefresh     = "refresh"
 	ToolRefreshHost = "refresh-host"
+	// ToolRefreshNode downloads a subscription again through the selected
+	// node, once: subscriptions go over this computer's network by default.
+	ToolRefreshNode = "refresh-node"
 	ToolSplitRetry  = "split-retry"
 	// ToolFerryRestore builds the Ferry chain again from the relay and
 	// exits already imported, keeping the first pair that answers.

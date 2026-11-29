@@ -1001,7 +1001,7 @@ function App() {
     if (name === "settings:project" || name === "settings:resources") return openSettings("project");
     if (name === "reapply") return reapplyNode(api);
     if (name === "recheck") return recheckNetwork(api);
-    if (name === "refresh" || name === "refresh-host") return refreshSource(api, status.job?.failure?.target, name === "refresh-host");
+    if (name === "refresh" || name === "refresh-host" || name === "refresh-node") return refreshSource(api, status.job?.failure?.target, name === "refresh-host", name === "refresh-node");
     if (name === "split-retry") return enableClientHelloSplit(api, () => startEnvironment(startOptions()));
     if (name === "ferry-restore") return restoreFerry(api, () => startEnvironment(startOptions()));
     if (name === "tls12-retry") return enableInstallTLS12(api, () => startEnvironment(startOptions()));

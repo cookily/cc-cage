@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -120,8 +121,11 @@ var subscriptionHTTPStatus = regexp.MustCompile(`订阅服务器返回 HTTP (\d+
 // subscriptionFailure names why downloading a subscription failed (P11): the
 // subscription went through the selected node, or the computer's own network
 // (viaHost). previous is how many nodes the source still has; source is its
-// ID, for the retry tools.
-func subscriptionFailure(lead string, err error, viaHost bool, previous int, source string) *usererror.Failure {
+// ID, for the retry tools. nodeReady: a node is applied, so a download over
+// this computer's network that failed on the way can be tried through it
+// (a subscription the computer's network cannot reach, with the default of
+// downloading over it).
+func subscriptionFailure(lead string, err error, viaHost, nodeReady bool, previous int, source string) *usererror.Failure {
 	message := err.Error()
 	if !strings.HasPrefix(message, "订阅下载") && !subscriptionHTTPStatus.MatchString(message) {
 		// Refused redirects, private or infrastructure addresses: product
@@ -177,6 +181,10 @@ func subscriptionFailure(lead string, err error, viaHost bool, previous int, sou
 			why = "原因未识别"
 		}
 		reason = fmt.Sprintf("原因是%s下载订阅失败（%s）", path, why)
+	}
+	if viaHost && nodeReady && slices.Equal(tools, []string{usererror.ToolRefresh}) {
+		// The way there failed, not the server's answer.
+		next, tools = "经所选节点更新", []string{usererror.ToolRefreshNode, usererror.ToolRefresh}
 	}
 	if previous > 0 {
 		reason += fmt.Sprintf("，仍在用上次的 %d 个节点", previous)

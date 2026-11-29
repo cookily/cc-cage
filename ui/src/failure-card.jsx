@@ -39,6 +39,7 @@ const TOOLS = {
   recheck: { label: "重新检测", icon: <ShieldCheck size={15} />, busy: "检测中", waits: true },
   refresh: { label: "更新订阅", icon: <RefreshCw size={15} />, busy: "更新中", waits: true },
   "refresh-host": { label: "通过主机网络更新", icon: <RefreshCw size={15} />, busy: "更新中", waits: true },
+  "refresh-node": { label: "经所选节点更新", icon: <RefreshCw size={15} />, busy: "更新中", waits: true },
   "split-retry": { label: "开启分段传输并重试", icon: <RefreshCw size={15} />, busy: "应用中", waits: true },
   "ferry-restore": { label: "恢复 Ferry 代理链", icon: <RefreshCw size={15} />, busy: "恢复中", waits: true },
   "tls12-retry": { label: "开启兼容模式并继续", icon: <RefreshCw size={15} />, busy: "应用中", waits: true },
