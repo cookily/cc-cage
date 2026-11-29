@@ -241,15 +241,36 @@ func (s *Server) ferryRouteInUse() bool {
 }
 
 // ferryExitState is the exit watcher's last probe for the card: true or
-// false within the last 15 minutes, else nil (not known).
+// false within the last 15 minutes, else nil (not known). A probe of another
+// exit says nothing about the one in use: after a restore moved the route to
+// another exit, the old exit's failure must not show until the watcher has
+// probed the new one.
 func (s *Server) ferryExitState() any {
 	b := &s.ferryBeat
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.checked.IsZero() || time.Since(b.checked) > 15*time.Minute || b.exit == "" {
+	exit, ok, checked := b.exit, b.ok, b.checked
+	b.mu.Unlock()
+	if checked.IsZero() || time.Since(checked) > 15*time.Minute || exit == "" || exit != s.ferryExitInUse() {
 		return nil
 	}
-	return b.ok
+	return ok
+}
+
+// ferryExitInUse is the name of the selected exit when it is the Ferry
+// source's, else "".
+func (s *Server) ferryExitInUse() string {
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		return ""
+	}
+	index := ferrySourceIndex(p, loadFerryState(s.profile))
+	if index < 0 || !sourceHasNode(p.Sources[index], p.Selected) {
+		return ""
+	}
+	if n, ok := p.Find(p.Selected); ok {
+		return n.Name
+	}
+	return ""
 }
 
 // ferryRequest posts body with the session as a Bearer token.

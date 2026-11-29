@@ -46,11 +46,14 @@ export function FerryImport({ proxy, busy, onChanged }) {
   const [known, setKnown] = useState(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
+  const [restored, setRestored] = useState(0);
+  // Read again when the exit in use changes (a restore, another node): its
+  // last probe (exit_ok) is about the exit in use only.
   useEffect(() => {
     let live = true;
     api("/ferry").then((value) => { if (live) setKnown(value); }, () => { if (live) setKnown({}); });
     return () => { live = false; };
-  }, [open]);
+  }, [open, restored, proxy?.selected]);
   const sources = proxy?.sources || [];
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
@@ -79,6 +82,7 @@ export function FerryImport({ proxy, busy, onChanged }) {
       // The relay and exit pairs already imported, the exit in use first,
       // each tried through to the exit (ferry-chain.mjs): no password.
       await restoreFerryChain(api, (action, input) => proxyJob(action, input, tr));
+      setRestored((n) => n + 1);
       await onChanged?.();
     } catch (e) {
       setError(e.message);

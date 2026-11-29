@@ -246,6 +246,23 @@ func TestFerryReportTimingCountsOnlyReportsSent(t *testing.T) {
 	}
 }
 
+// The card's exit state is the last probe of the exit in use only: after a
+// restore moved the route to another exit, the old exit's failure is gone.
+func TestFerryExitStateIsAboutTheExitInUse(t *testing.T) {
+	s, _ := ferryChainProfile(t)
+	if s.ferryExitState() != nil {
+		t.Fatal("known before any probe")
+	}
+	s.ferryNoteExit("🇦🇺 AU", false)
+	if got := s.ferryExitState(); got != false {
+		t.Fatal("the exit in use failed, got", got)
+	}
+	s.ferryNoteExit("🇦🇺 AU · SS", false)
+	if got := s.ferryExitState(); got != nil {
+		t.Fatal("another exit's probe was shown for the exit in use:", got)
+	}
+}
+
 // Signing out tells Ferry and forgets the session; the exits stay.
 func TestFerryLogoutForgetsTheSession(t *testing.T) {
 	f := newSessionFerry(t)
