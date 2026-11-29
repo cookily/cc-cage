@@ -6499,5 +6499,17 @@
   "等待检测结果超时": "timed out waiting for the check result",
   "检测程序退出码 {0}": "the check program exited with code {0}",
   "系统时区或语言的运行状态无法确认：{0}。请重新检测": "Couldn't confirm the system time zone or language: {0}. Check again",
-  "环境检测未返回完整结果：{0}": "The environment check didn't return a complete result: {0}"
+  "环境检测未返回完整结果：{0}": "The environment check didn't return a complete result: {0}",
+  "Windows 虚拟化尚未就绪：Windows 虚拟机监控程序没有运行，未能检查本次启动的 hypervisorlaunchtype": "Windows virtualization isn't ready: the Windows hypervisor isn't running, and this boot's hypervisorlaunchtype couldn't be checked",
+  "Windows 虚拟化尚未就绪：本次启动的 hypervisorlaunchtype 为 Off，Windows 虚拟机监控程序没有运行": "Windows virtualization isn't ready: this boot's hypervisorlaunchtype is Off, so the Windows hypervisor isn't running",
+  "Windows 虚拟机监控程序没有运行，未能确认本次启动的 hypervisorlaunchtype": "The Windows hypervisor isn't running, and this boot's hypervisorlaunchtype couldn't be confirmed",
+  "Windows 虚拟机监控程序没有随系统启动（hypervisorlaunchtype 为 Off）": "The Windows hypervisor didn't start with Windows (hypervisorlaunchtype is Off)",
+  "{0}\n{1}\n{2}；本次启动的 hypervisorlaunchtype 为 {3}": "{0}\n{1}\n{2}; this boot's hypervisorlaunchtype is {3}",
+  "{0}\n{1}\n{2}；本次启动选项未包含 hypervisorlaunchtype": "{0}\n{1}\n{2}; this boot's options don't include hypervisorlaunchtype",
+  "{0}\n{1}\n{2}；读取本次启动选项失败：{3}": "{0}\n{1}\n{2}; couldn't read this boot's options: {3}",
+  "{0}\n{1}；本次启动的 hypervisorlaunchtype 为 Auto": "{0}\n{1}; this boot's hypervisorlaunchtype is Auto",
+  "检测结果：WHvGetCapability HRESULT 0x{0}，written={1}，present={2}": "Check result: WHvGetCapability HRESULT 0x{0}, written={1}, present={2}",
+  "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时改为 Auto 并重启电脑。同时确认固件已开启 CPU 虚拟化、已启用 Windows Hypervisor Platform。": "In an administrator terminal, run the read-only command bcdedit /enum and look at the current boot entry's hypervisorlaunchtype. If it's Off, change it to Auto and restart the computer. Also make sure CPU virtualization is on in the firmware and Windows Hypervisor Platform is enabled.",
+  "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时由管理员运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后重新检测。Cage lite 不会修改启动设置。": "In an administrator terminal, run the read-only command bcdedit /enum and look at the current boot entry's hypervisorlaunchtype. If it's Off, have an administrator run bcdedit /set hypervisorlaunchtype auto, restart the computer, and check again. Cage lite doesn't change boot settings.",
+  "请由管理员在终端运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后再继续。修改后在重启前仍不会生效；Cage lite 不会修改启动设置。": "Have an administrator run bcdedit /set hypervisorlaunchtype auto in a terminal, then restart the computer and continue. The change doesn't take effect until the restart; Cage lite doesn't change boot settings."
 }

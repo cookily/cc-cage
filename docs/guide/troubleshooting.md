@@ -18,7 +18,7 @@ keywords: 错误 失败 白屏 断网 137 OOM 代理 账号 配对 SSH 损坏 �
 | GitHub 404 或没有安装包 | 从官网下载区选择平台，确认 Release 公开且链接完整。源码 ZIP 不能当安装包。 |
 | Mac 显示损坏、无法验证或不支持 | 核对 macOS 14+ 以及 DMG 与芯片一致（`macos-arm64` / `macos-amd64`），重新下载完整 DMG，检查该版签名、公证和校验说明。保留系统原文，不关闭系统验证来掩盖问题。 |
 | Windows 未知发布者 | 确认是否为明确标注的未签名预览，阅读对应发行说明；不能把它当作已签名发行。 |
-| Windows 启动虚拟机失败 | 检查 BIOS/UEFI 虚拟化和“Windows 虚拟机监控程序平台”，启用后重启。保留 WHPX 错误原文供定位。 |
+| Windows 启动虚拟机失败 | 检查 BIOS/UEFI 虚拟化和“Windows 虚拟机监控程序平台”，启用后重启。提示 `hypervisorlaunchtype` 为 Off 或未能检查时，按[Windows 常见启动问题](https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/windows.md#常见启动问题)在管理员终端查看，为 Off 时改为 Auto，重启后重新检测。保留 WHPX 错误原文供定位。 |
 | 用户目录含空格，启动提示内部传输目录无法共享 | Lima 无法共享含空格的路径。把整个配置目录移到不含空格的路径并设置 `CLAUDE_CAGE_CONFIG`，步骤见[用户目录含空格时环境无法启动](https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/troubleshooting.md#用户目录含空格时环境无法启动)。 |
 | 启停环境或应用内更新提示 `LIMA_HOME` 目录重合（旧版 `0.2.0-rc` 可能仅显示退出码 1） | 检查宿主机环境变量 `LIMA_HOME` 是否指向了 Cage 的 `state/lima` 目录，取消设置或改到其他目录后完全退出并重开 Cage。若在旧版应用内更新时被停止环境失败阻断，完全退出 Cage 后直接运行新版官方安装包原地升级，原有数据和虚拟机磁盘会保留。 |
 | Linux 无法启动 | 确认 x86_64、支持发行版与 KVM 权限，使用 APT 补齐安装依赖。 |

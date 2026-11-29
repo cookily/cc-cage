@@ -19,6 +19,19 @@ func TestExecutionFailureNamesWindowsHypervisorPreflight(t *testing.T) {
 	}
 }
 
+func TestExecutionFailureNamesHypervisorLaunchType(t *testing.T) {
+	for _, c := range []struct{ line, reason, next string }{
+		{host.HypervisorLaunchOff + "\n" + host.HypervisorLaunchHint, "hypervisorlaunchtype 为 Off", "bcdedit /set hypervisorlaunchtype auto"},
+		{host.HypervisorLaunchUnchecked + "\n" + host.HypervisorLaunchHint, "未能确认", "bcdedit /enum"},
+	} {
+		output := "Starting agent-vm setup...\n" + c.line + "\n检测结果：WHvGetCapability HRESULT 0x00000000，written=4，present=0\n"
+		message := executionFailure("准备 Debian 13 镜像", errors.New("exit status 1"), output).Error()
+		if !strings.Contains(message, c.reason) || !strings.Contains(message, c.next) || strings.Contains(message, "可识别") {
+			t.Fatalf("%q -> %q", c.line, message)
+		}
+	}
+}
+
 func TestExecutionFailureNamesAPTResolverVariants(t *testing.T) {
 	for _, line := range []string{
 		"E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  Something wicked happened resolving 'deb.debian.org:http' (-5 - No address associated with hostname)",

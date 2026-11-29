@@ -1,7 +1,6 @@
 package host
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -84,17 +83,26 @@ func ConfigureWindowsRuntime() error {
 	return nil
 }
 
-// This capability query does not require elevation and performs no changes.
+// These queries do not require elevation and perform no changes.
 // The desktop installer can offer the Windows Features screen separately.
 func windowsHypervisorReady() error {
 	proc := windows.NewLazySystemDLL("WinHvPlatform.dll").NewProc("WHvGetCapability")
 	if err := proc.Find(); err != nil {
-		return errors.New(HypervisorPlatformMissing)
+		return hypervisorPreflight(whpCapability{}, currentBootOptions)
 	}
 	var present, written uint32
 	result, _, _ := proc.Call(0, uintptr(unsafe.Pointer(&present)), unsafe.Sizeof(present), uintptr(unsafe.Pointer(&written)))
-	if result != 0 || written != 4 || present == 0 {
-		return errors.New(HypervisorNotReady)
+	return hypervisorPreflight(whpCapability{found: true, result: result, written: written, present: present}, currentBootOptions)
+}
+
+// currentBootOptions is what the loader recorded for the running boot,
+// readable by a standard user, unlike the boot configuration store.
+func currentBootOptions() (string, error) {
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control`, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	defer key.Close()
+	options, _, err := key.GetStringValue("SystemStartOptions")
+	return options, err
 }

@@ -48,3 +48,9 @@ func TestWindowsEditionReadsRegistry(t *testing.T) {
 		t.Fatal("EditionID not read")
 	}
 }
+
+func TestCurrentBootOptionsReadableWithoutElevation(t *testing.T) {
+	if _, err := currentBootOptions(); err != nil {
+		t.Fatalf("SystemStartOptions: %v", err)
+	}
+}

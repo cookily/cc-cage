@@ -1,6 +1,7 @@
 package host
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -122,11 +123,68 @@ func inGroup(name string) bool {
 }
 
 // Windows hypervisor preflight failures, printed by setup. The workbench
-// recognizes them in the operation log, so keep both texts in sync there.
+// recognizes them in the operation log, so keep these texts in sync there.
 const (
 	HypervisorPlatformMissing = "请启用 Windows Hypervisor Platform（Windows 虚拟机监控程序平台）并重启后再启动环境"
 	HypervisorNotReady        = "Windows 虚拟化尚未就绪：请在固件中启用 CPU 虚拟化，启用 Windows Hypervisor Platform 并重启"
+	HypervisorLaunchOff       = "Windows 虚拟化尚未就绪：本次启动的 hypervisorlaunchtype 为 Off，Windows 虚拟机监控程序没有运行"
+	HypervisorLaunchUnchecked = "Windows 虚拟化尚未就绪：Windows 虚拟机监控程序没有运行，未能检查本次启动的 hypervisorlaunchtype"
+	HypervisorLaunchHint      = "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时由管理员运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后重新检测。Cage lite 不会修改启动设置。"
 )
+
+// whpCapability is the raw result of
+// WHvGetCapability(WHvCapabilityCodeHypervisorPresent).
+type whpCapability struct {
+	found   bool
+	result  uintptr
+	written uint32
+	present uint32
+}
+
+// hypervisorPreflight explains why WHPX is unavailable. A Windows feature can
+// be enabled while the hypervisor still does not run, because the boot entry's
+// hypervisorlaunchtype is Off; reading that setting from the boot store needs
+// elevation, so this reads the options Windows recorded for the current boot.
+// It has no build constraint so the decision is testable on every platform.
+func hypervisorPreflight(c whpCapability, bootOptions func() (string, error)) error {
+	if !c.found {
+		return errors.New(HypervisorPlatformMissing)
+	}
+	raw := fmt.Sprintf("检测结果：WHvGetCapability HRESULT 0x%08X，written=%d，present=%d", uint32(c.result), c.written, c.present)
+	if c.result != 0 || c.written != 4 {
+		return fmt.Errorf("%s\n%s", HypervisorNotReady, raw)
+	}
+	if c.present != 0 {
+		return nil
+	}
+	options, err := bootOptions()
+	if err != nil {
+		return fmt.Errorf("%s\n%s\n%s；读取本次启动选项失败：%v", HypervisorLaunchUnchecked, HypervisorLaunchHint, raw, err)
+	}
+	switch launch := bootLaunchType(options); launch {
+	case "OFF":
+		return fmt.Errorf("%s\n%s\n%s", HypervisorLaunchOff, HypervisorLaunchHint, raw)
+	case "AUTO":
+		// The boot asked for the hypervisor and it did not start: firmware
+		// virtualization is the usual cause, not the boot setting.
+		return fmt.Errorf("%s\n%s；本次启动的 hypervisorlaunchtype 为 Auto", HypervisorNotReady, raw)
+	case "":
+		return fmt.Errorf("%s\n%s\n%s；本次启动选项未包含 hypervisorlaunchtype", HypervisorLaunchUnchecked, HypervisorLaunchHint, raw)
+	default:
+		return fmt.Errorf("%s\n%s\n%s；本次启动的 hypervisorlaunchtype 为 %s", HypervisorLaunchUnchecked, HypervisorLaunchHint, raw, launch)
+	}
+}
+
+// bootLaunchType reads HYPERVISORLAUNCHTYPE from SystemStartOptions, which
+// describes the running boot; a changed setting applies only after a reboot.
+func bootLaunchType(options string) string {
+	for _, field := range strings.Fields(options) {
+		if name, value, ok := strings.Cut(field, "="); ok && strings.EqualFold(name, "HYPERVISORLAUNCHTYPE") {
+			return strings.ToUpper(value)
+		}
+	}
+	return ""
+}
 
 // WindowsPrereqs checks for QEMU and queries the Windows Hypervisor Platform
 // capability without elevation.
