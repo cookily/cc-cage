@@ -68,8 +68,9 @@ const newSource = (before, after) => after.sources.find((s) => !before.sources.s
 const RELAY_IS_FERRY = "前置订阅不能用 Ferry 的订阅链接";
 
 // Ferry first run, in pages: the employee's own subscription (the relay),
-// then the Ferry user name and password, then the steps. The account is
-// created with the Ferry user name and password, the subscription is imported
+// then the Ferry user name and password, then the Cage lite account (its own
+// password: Cage's and Ferry's are separate, 2026-11-30), then the steps. The
+// account is created first (every later step needs it), the subscription is imported
 // and its fastest node applied so the network works, then Ferry is reached
 // through it: its exits are imported, and the relay becomes the fastest node
 // in the exit's region. Finished steps are kept, so a retry continues where it
@@ -82,7 +83,7 @@ const RELAY_IS_FERRY = "前置订阅不能用 Ferry 的订阅链接";
 export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDone, inline = false, known = {}, relaySource = null }) {
   const tr = useTranslation();
   const [page, setPage] = useState(inline && relaySource ? "login" : "relay");
-  const [form, setForm] = useState({ server: known.server || FERRY_SERVER, username: inline ? known.user || account?.username || "" : "", password: "", relay: "" });
+  const [form, setForm] = useState({ server: known.server || FERRY_SERVER, username: inline ? known.user || account?.username || "" : "", password: "", relay: "", cageUsername: "", cagePassword: "", cageConfirm: "" });
   const [showServer, setShowServer] = useState(!httpsAddress(known.server || FERRY_SERVER));
   const [remember, setRemember] = useState(true);
   const [states, setStates] = useState({});
@@ -90,8 +91,10 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   const [error, setError] = useState("");
   const [loginFailed, setLoginFailed] = useState(false);
   const [summary, setSummary] = useState(null);
-  const run = useRef({ done: new Set(), password: "", username: "" });
+  const run = useRef({ done: new Set() });
   const accountMade = run.current.done.has("account");
+  // The first run creates the account: its page comes after the sign-in.
+  const needsAccount = !inline && !accountMade && !account?.exists;
   const field = (key) => ({ value: form[key], onChange: (event) => setForm({ ...form, [key]: event.target.value }) });
   const serverValid = httpsAddress(form.server);
   // Inline, an empty field keeps the relay subscription imported before.
@@ -99,6 +102,8 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   const relayValid = httpsAddress(form.relay) && !relayIsFerry || inline && Boolean(relaySource) && !form.relay.trim();
   const stepList = inline ? STEPS.filter(([key]) => key !== "account") : STEPS;
   const loginValid = form.username.trim() && [...form.username.trim()].length <= 40 && [...form.password].length >= 8;
+  const cageMismatch = Boolean(form.cageConfirm) && form.cageConfirm !== form.cagePassword;
+  const cageValid = !needsAccount || form.cageUsername.trim() && [...form.cageUsername.trim()].length <= 40 && [...form.cagePassword].length >= 8 && form.cageConfirm === form.cagePassword;
 
   const mark = (key, state) => setStates((current) => ({ ...current, [key]: state }));
   const waitJob = async (job) => {
@@ -118,10 +123,8 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   const steps = {
     account: async (ctx) => {
       if (account?.exists) return;
-      await act("create", { username: form.username.trim(), password: form.password, confirm_password: form.password });
-      ctx.username = form.username.trim();
-      ctx.password = form.password;
-      await rememberLogin(remember, form.password);
+      await act("create", { username: form.cageUsername.trim(), password: form.cagePassword, confirm_password: form.cageConfirm });
+      await rememberLogin(remember, form.cagePassword);
     },
     relay: async (ctx) => {
       const url = form.relay.trim();
@@ -153,17 +156,8 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       if (measured.best !== ids[0]) await proxyJob("select", { node_id: measured.best });
     },
     ferry: async (ctx) => {
-      // A corrected user name or password becomes the account's too.
+      // The Ferry sign-in only: the Cage account keeps its own name and password.
       const username = form.username.trim();
-      if (ctx.username && username !== ctx.username) {
-        await act("profile", { username, avatar: account?.avatar || "" });
-        ctx.username = username;
-      }
-      if (ctx.password && form.password !== ctx.password) {
-        await act("password", { old_password: ctx.password, password: form.password, confirm_password: form.password });
-        ctx.password = form.password;
-        await rememberLogin(remember, form.password);
-      }
       const before = await api("/proxy");
       let answer;
       try {
@@ -221,7 +215,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   };
 
   const start = async () => {
-    if (running || !serverValid || !relayValid || !loginValid) return;
+    if (running || !serverValid || !relayValid || !loginValid || !cageValid) return;
     setPage("run");
     setRunning(true);
     setError("");
@@ -316,6 +310,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   let back = null;
   if (page === "relay") back = relayKept ? { onClick: () => setPage("login") } : onBack && { close: inline, onClick: onBack };
   else if (page === "login") back = inline && relaySource ? { close: true, onClick: onBack } : { onClick: () => setPage("relay") };
+  else if (page === "cage") back = { onClick: () => setPage("login") };
   else if (inline && !running) back = { close: true, onClick: onBack };
   if (!inline && accountMade && page !== "relay") back = null;
   // 修改 after a failure opens the page of what failed: the relay link for its
@@ -328,17 +323,17 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
     </button>
   );
   const credentials = <>
-    <label className="account-field">{tr("用户名")}
+    <label className="account-field">{tr("Ferry 用户名")}
       <input autoFocus={!inline || !form.username} autoComplete="username" maxLength={40} required {...field("username")} />
     </label>
-    <label className="account-field">{tr("密码")}
+    <label className="account-field">{tr("Ferry 密码")}
       <input type="password" autoFocus={inline && Boolean(form.username)} autoComplete="current-password" required {...field("password")} />
     </label>
   </>;
   const relayHost = () => { try { return new URL(form.relay.trim()).hostname; } catch { return ""; } };
   return frame({
     label: inline ? "从 Ferry 导入" : "从 Ferry 配置",
-    title: inline ? "从 Ferry 导入" : "从 Ferry 配置",
+    title: inline ? "从 Ferry 导入" : page === "cage" ? "创建账户" : "从 Ferry 配置",
     back,
     gear,
     children: <>
@@ -354,7 +349,14 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         </form>
       )}
       {page === "login" && (
-        <form onSubmit={(event) => { event.preventDefault(); start(); }}>
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          if (!needsAccount) { start(); return; }
+          if (!loginValid || !serverValid) return;
+          // The account's name starts as the Ferry user name.
+          if (!form.cageUsername.trim()) setForm({ ...form, cageUsername: form.username.trim() });
+          setPage("cage");
+        }}>
           <fieldset>
             {relayKept && (
               <p className="ferry-relay-line">
@@ -364,13 +366,28 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
               </p>
             )}
             {credentials}
-            {!inline && (
-              <label className="account-device-option check-line">
-                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-                <span><strong>{tr("记住我")}</strong></span>
-              </label>
-            )}
-            <button className="primary account-submit" disabled={!loginValid || !serverValid}>{tr("开始")}</button>
+            <button className="primary account-submit" disabled={!loginValid || !serverValid}>{tr(needsAccount ? "下一步" : "开始")}</button>
+          </fieldset>
+        </form>
+      )}
+      {page === "cage" && (
+        <form onSubmit={(event) => { event.preventDefault(); start(); }}>
+          <fieldset>
+            <label className="account-field">{tr("用户名")}
+              <input autoFocus autoComplete="username" maxLength={40} required placeholder={tr("你希望怎样被称呼")} {...field("cageUsername")} />
+            </label>
+            <label className="account-field">{tr("设置密码")}
+              <input type="password" autoComplete="new-password" required {...field("cagePassword")} />
+            </label>
+            <label className="account-field">{tr("确认密码")}
+              <input type="password" autoComplete="new-password" required aria-invalid={cageMismatch} {...field("cageConfirm")} />
+            </label>
+            {cageMismatch && <p className="account-error" role="alert">{tr("两次密码不一致")}</p>}
+            <label className="account-device-option check-line">
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              <span><strong>{tr("记住我")}</strong></span>
+            </label>
+            <button className="primary account-submit" disabled={!cageValid || !loginValid || !serverValid}>{tr("开始")}</button>
           </fieldset>
         </form>
       )}

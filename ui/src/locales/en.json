@@ -6421,5 +6421,7 @@
   "原因是部分所选资料未清理，且联网检查未通过": "some of the selected data wasn't cleaned, and the network check failed",
   "检查未清理项目和网络设置后重试快速换机": "Check the uncleaned items and network settings, then retry the quick switch",
   "保存换机结果失败": "Couldn't save the machine switch result",
-  "保存换机结果失败：{0}": "Couldn't save the machine switch result: {0}"
+  "保存换机结果失败：{0}": "Couldn't save the machine switch result: {0}",
+  "Ferry 用户名": "Ferry user name",
+  "Ferry 密码": "Ferry password"
 }
