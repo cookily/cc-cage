@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -197,6 +198,11 @@ func hostFixture(t *testing.T) (resolver, origin *httptest.Server, transport fun
 		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
 			t.Error("subscription authority or TLS name changed")
 		}
+		if hops, _ := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/moved-")); hops > 0 {
+			// An airport subscription moved to its CDN, hop by hop.
+			http.Redirect(w, r, "/moved-"+strconv.Itoa(hops-1), http.StatusFound)
+			return
+		}
 		io.WriteString(w, "proxies: []")
 	}))
 	t.Cleanup(origin.Close)
@@ -269,7 +275,7 @@ func TestHostSubscriptionGoesDirectAroundTheSystemProxy(t *testing.T) {
 	defer proxy.Close()
 	addr, _ := url.Parse(proxy.URL)
 	host, dials := transport(addr, func() error { return nil })
-	client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}}
+	client := &http.Client{Transport: newSubscriptionHostTransport(host, []string{resolver.URL})}
 	data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
 	if err != nil || string(data) != "proxies: []" || dials.Load() != 1 || proxyCalls.Load() != 0 {
 		t.Fatalf("data=%q err=%v direct=%d proxy=%d", data, err, dials.Load(), proxyCalls.Load())
@@ -308,13 +314,29 @@ func TestHostSubscriptionFallsBackToTheSystemProxy(t *testing.T) {
 			}
 			addr, _ := url.Parse(proxy.URL)
 			host, dials := transport(addr, tc.direct)
-			client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}, Timeout: 10 * time.Second}
+			client := &http.Client{Transport: newSubscriptionHostTransport(host, []string{resolver.URL}), Timeout: 10 * time.Second}
 			data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
 			if err != nil || string(data) != "proxies: []" || dials.Load() != 1 || proxyCalls.Load() == 0 {
 				t.Errorf("encrypted=%v %s: data=%q err=%v direct=%d proxy=%d", encrypted, tc.name, data, err, dials.Load(), proxyCalls.Load())
 			}
 			proxy.Close()
 		}
+	}
+
+	// Redirects after a direct attempt that got no answer go to the proxy
+	// first: one wait, not one per hop (two hops of 12 seconds would leave
+	// nothing of the client's 30).
+	{
+		var proxyCalls atomic.Int32
+		proxy := httptest.NewServer(connectProxy(t, resolver, origin, &proxyCalls))
+		addr, _ := url.Parse(proxy.URL)
+		host, dials := transport(addr, hang)
+		client := &http.Client{Transport: newSubscriptionHostTransport(host, []string{resolver.URL}), Timeout: 10 * time.Second, CheckRedirect: SubscriptionRedirect}
+		data, _, err := Fetch(t.Context(), client, "https://example.com/moved-2")
+		if err != nil || string(data) != "proxies: []" || dials.Load() != 1 {
+			t.Errorf("redirects: data=%q err=%v direct=%d proxy=%d", data, err, dials.Load(), proxyCalls.Load())
+		}
+		proxy.Close()
 	}
 
 	// Both fail: the direct reason, the proxy named, no further retries.
@@ -324,7 +346,7 @@ func TestHostSubscriptionFallsBackToTheSystemProxy(t *testing.T) {
 	defer refusing.Close()
 	addr, _ := url.Parse(refusing.URL)
 	host, dials := transport(addr, func() error { return reset })
-	client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}, Timeout: 10 * time.Second}
+	client := &http.Client{Transport: newSubscriptionHostTransport(host, []string{resolver.URL}), Timeout: 10 * time.Second}
 	_, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
 	var both *HostRouteError
 	if !errors.As(err, &both) || both.Proxy != addr.Host || !errors.Is(err, syscall.ECONNRESET) || dials.Load() != 1 {

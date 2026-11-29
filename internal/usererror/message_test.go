@@ -59,6 +59,19 @@ func TestKnownFailureIsReadableAndPreservesCause(t *testing.T) {
 	}
 }
 
+// An error that only says Timeout() — the host download's bounded attempt,
+// the DNS bootstrap's — is a timeout too, not 「原因未识别」.
+type onlyTimeout struct{}
+
+func (onlyTimeout) Error() string { return "no answer within 12s" }
+func (onlyTimeout) Timeout() bool { return true }
+
+func TestTimedOutTakesAnyTimeoutError(t *testing.T) {
+	if !TimedOut(fmt.Errorf("direct: %w", onlyTimeout{})) {
+		t.Fatal("an error with Timeout() only was not taken as a timeout")
+	}
+}
+
 // Windows sockets report WSA codes; the portable checks take them as well.
 func TestWindowsSocketCodesAreNamed(t *testing.T) {
 	wrap := func(op string, code syscall.Errno) error {

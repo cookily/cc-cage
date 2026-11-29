@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/miekg/dns"
@@ -27,7 +28,7 @@ func BootstrapClientWith(servers []string) *http.Client {
 	if len(servers) == 0 {
 		servers = BootstrapDNSURLs()
 	}
-	return &http.Client{Transport: subscriptionHostTransport{hostproxy.NewTransport(), servers}, Timeout: 30 * time.Second, CheckRedirect: SubscriptionRedirect}
+	return &http.Client{Transport: newSubscriptionHostTransport(hostproxy.NewTransport(), servers), Timeout: 30 * time.Second, CheckRedirect: SubscriptionRedirect}
 }
 
 // SubscriptionRedirect follows at most three HTTPS redirects without
@@ -59,6 +60,37 @@ func (infrastructureDNSTimeout) Timeout() bool        { return true }
 type subscriptionHostTransport struct {
 	host      *http.Transport
 	resolvers []string
+	// directDown keeps the direct attempt's failure for the client's later
+	// requests (each redirect, a retry), which then ask the system proxy
+	// first instead of waiting for the direct attempt again: two redirects
+	// would otherwise spend the client's 30 seconds on direct attempts.
+	directDown *routeMemo
+}
+
+func newSubscriptionHostTransport(host *http.Transport, resolvers []string) subscriptionHostTransport {
+	return subscriptionHostTransport{host, resolvers, &routeMemo{}}
+}
+
+type routeMemo struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (m *routeMemo) get() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.err
+}
+
+func (m *routeMemo) set(err error) {
+	if m != nil {
+		m.mu.Lock()
+		m.err = err
+		m.mu.Unlock()
+	}
 }
 
 // RoundTrip downloads over this computer's own network, directly: around a
@@ -68,9 +100,15 @@ type subscriptionHostTransport struct {
 //
 // Only when the direct attempt fails and a system proxy is set is the proxy
 // tried, asking it for the subscription's host by name the way a browser
-// does; when both fail, the error names the proxy (HostRouteError). The name
-// is resolved and checked first either way, so a subscription on a private
-// address is refused.
+// does; when both fail, the error names the proxy (HostRouteError). Once the
+// direct attempt failed, the client's later requests (redirects, retries) ask
+// the proxy first and go direct only when it fails too.
+//
+// The name is resolved and checked first either way, so a subscription
+// whose name resolves to a private address is refused. Through the proxy the
+// proxy resolves the name again and may get another address; reaching some
+// other service that way gets nothing, since the subscription is HTTPS only
+// and the certificate must be valid for the subscription's own name.
 func (t subscriptionHostTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Resolve routing for the original hostname (including on redirects).
 	routing := req.Clone(req.Context())
@@ -80,10 +118,22 @@ func (t subscriptionHostTransport) RoundTrip(req *http.Request) (*http.Response,
 		// No system proxy to fall back to (or none that can be read).
 		return t.direct(req)
 	}
+	if direct := t.directDown.get(); direct != nil {
+		res, viaProxy := t.viaProxy(req, route)
+		if viaProxy == nil || final(req.Context(), viaProxy) {
+			return res, viaProxy
+		}
+		res, direct = t.direct(req)
+		if direct == nil || final(req.Context(), direct) {
+			return res, direct
+		}
+		return nil, &HostRouteError{Proxy: route.Host, ViaProxy: viaProxy, Direct: direct}
+	}
 	res, direct := t.bounded(req, t.direct)
 	if direct == nil || final(req.Context(), direct) {
 		return res, direct
 	}
+	t.directDown.set(direct)
 	res, viaProxy := t.viaProxy(req, route)
 	if viaProxy == nil || final(req.Context(), viaProxy) {
 		return res, viaProxy

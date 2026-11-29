@@ -149,9 +149,11 @@ func Unreachable(err error) bool {
 }
 
 // TimedOut: a deadline passed, or the connect attempt got no answer
-// (WSAETIMEDOUT 10060, which net.Error does not count as a timeout).
+// (WSAETIMEDOUT 10060, which net.Error does not count as a timeout). Any
+// error that says Timeout() counts, not only a net.Error: the host
+// download's own bounded attempt has no Temporary().
 func TimedOut(err error) bool {
-	var timeout net.Error
+	var timeout interface{ Timeout() bool }
 	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() ||
 		errors.Is(err, syscall.ETIMEDOUT) || winsock(err, 10060)
 }
