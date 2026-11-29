@@ -475,7 +475,9 @@ func TestFerryLogoutOfALimitedAccount(t *testing.T) {
 		raced.MaxDevices = limit
 		_ = saveFerryState(s.profile, raced)
 		f.mu.Lock()
-		f.onLogout = func() { s.ferryTakeReport("session-1", http.StatusUnauthorized, ferryReport{Error: "session_ended"}, true) }
+		f.onLogout = func() {
+			s.ferryTakeReport("session-1", http.StatusUnauthorized, ferryReport{Error: "session_ended"}, true)
+		}
 		f.mu.Unlock()
 		before := runs.Load()
 		if w := request(s, "POST", "/api/ferry/logout", s.origin, "{}", true); w.Code != http.StatusOK {
