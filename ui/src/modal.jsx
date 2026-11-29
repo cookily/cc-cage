@@ -2,7 +2,8 @@ import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
 
-export function Modal({ title, children, onClose, wide = false, footer, anchor }) {
+// icon, when given, goes before the title (a status icon).
+export function Modal({ title, icon, children, onClose, wide = false, footer, anchor }) {
   const tr = useTranslation();
   const panel = useRef(),
     closeRef = useRef(onClose);
@@ -108,7 +109,7 @@ export function Modal({ title, children, onClose, wide = false, footer, anchor }
         aria-label={tr(title)}
       >
         <header className="modal-head">
-          <h2>{tr(title)}</h2>
+          <h2>{icon}{tr(title)}</h2>
           {onClose && (
             <button
               className="icon-button close-modal"

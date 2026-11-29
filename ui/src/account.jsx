@@ -16,7 +16,6 @@ import {
   LockKeyhole,
   LogOut,
   Settings,
-  TriangleAlert,
 } from "lucide-react";
 import { api, native, nativeAvailable, writeClipboard } from "./api";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
@@ -27,7 +26,8 @@ import { Modal } from "./modal";
 import { TokenUsagePanel } from "./token-usage.jsx";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { FerrySetup, SetupBack, SetupChooser } from "./ferry-setup.jsx";
+import { FerryCard, FerrySetup, SetupBack, SetupChooser } from "./ferry-setup.jsx";
+import { StatusIcon } from "./status-icon";
 
 const AccountContext = createContext(null);
 export const useAccount = () => useContext(AccountContext);
@@ -445,52 +445,99 @@ export function AccountGate({ children }) {
   );
 }
 
-// RecoveryKeyScreen shows a new recovery key once. In the Ferry first run
-// (ferry) it sits inside that run's page and says what the password is and
-// what losing it and the key costs, since the customer never chose a Cage
-// password of their own.
+// RecoveryKeyBlock is a new recovery key with its copy and save buttons.
+function RecoveryKeyBlock({ recovery, rows = 4 }) {
+  const tr = useTranslation();
+  const [notice, setNotice] = useState("");
+  return <>
+    <label className="account-field">{tr("恢复密钥")}<textarea aria-label={tr("恢复密钥")} readOnly value={recovery.key} rows={rows} spellCheck={false} autoComplete="off" onFocus={(event) => event.target.select()} /></label>
+    <div className="account-recovery-actions">
+      <button type="button" className="quiet-button" onClick={async () => {
+        try { await writeClipboard(recovery.key); setNotice("恢复密钥已复制，请粘贴到密码管理器。"); }
+        catch { setNotice("未能复制，请选中上方完整密钥，手动复制并保存。"); }
+      }}>{tr("复制恢复密钥")}</button>
+      <button type="button" className="quiet-button" onClick={async () => {
+        try {
+          if (nativeAvailable()) {
+            if (await native("saveRecoveryKey", { key: recovery.key })) setNotice("恢复密钥文件已保存，请妥善保管。");
+            return;
+          }
+          const url = URL.createObjectURL(new Blob([`${recovery.key}\n`], { type: "text/plain;charset=utf-8" }));
+          const link = document.createElement("a"); link.href = url; link.download = "账户恢复密钥.txt"; link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          setNotice("请确认恢复密钥文件已保存到安全位置。");
+        } catch { setNotice("未能保存文件，请重试或复制完整密钥到密码管理器。"); }
+      }}>{tr("下载密钥文件")}</button>
+    </div>
+    {notice && <p className="field-help" role="status">{tr(notice)}</p>}
+  </>;
+}
+
+// RecoveryKeyScreen shows a new recovery key once. The Ferry first run shows
+// it in its welcome instead (FerryWelcome).
 function RecoveryKeyScreen({ ferry = false }) {
   const tr = useTranslation();
   const { recovery, dismissRecovery } = useAccount();
   const [saved, setSaved] = useState(false);
-  const [notice, setNotice] = useState("");
-  const Frame = ferry ? "div" : "main";
-  return <Frame className={ferry ? undefined : "account-gate"} style={ferry ? { display: "contents" } : undefined}>
+  if (ferry) return <FerryWelcome />;
+  return <main className="account-gate">
     <section className="account-entry account-recovery" aria-label={tr("保存恢复密钥")}>
       <h1>{recovery.reset ? tr("密码已重置") : tr("保存你的恢复密钥")}</h1>
       <p className="account-entry-intro">{recovery.reset && tr("请保存新的恢复密钥。")}{tr("账户：")}{recovery.username}</p>
-      {ferry && <div className="account-recovery-ferry" role="note">
-        <TriangleAlert size={17} aria-hidden="true" />
-        <div>
-          <p>{tr("从 Ferry 配置时，Cage 初始密码将配置为与 Ferry 密码相同")}</p>
-          <p className="account-recovery-warning">{tr("Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。")}</p>
-        </div>
-      </div>}
-      <label className="account-field">{tr("恢复密钥")}<textarea aria-label={tr("恢复密钥")} readOnly value={recovery.key} rows={4} spellCheck={false} autoComplete="off" onFocus={(event) => event.target.select()} /></label>
-      <div className="account-recovery-actions">
-        <button className="quiet-button" onClick={async () => {
-          try { await writeClipboard(recovery.key); setNotice("恢复密钥已复制，请粘贴到密码管理器。"); }
-          catch { setNotice("未能复制，请选中上方完整密钥，手动复制并保存。"); }
-        }}>{tr("复制恢复密钥")}</button>
-        <button className="quiet-button" onClick={async () => {
-          try {
-            if (nativeAvailable()) {
-              if (await native("saveRecoveryKey", { key: recovery.key })) setNotice("恢复密钥文件已保存，请妥善保管。");
-              return;
-            }
-            const url = URL.createObjectURL(new Blob([recovery.key + "\n"], { type: "text/plain;charset=utf-8" }));
-            const link = document.createElement("a"); link.href = url; link.download = "账户恢复密钥.txt"; link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            setNotice("请确认恢复密钥文件已保存到安全位置。");
-          } catch { setNotice("未能保存文件，请重试或复制完整密钥到密码管理器。"); }
-        }}>{tr("下载密钥文件")}</button>
-      </div>
-      {notice && <p className="field-help" role="status">{tr(notice)}</p>}
+      <RecoveryKeyBlock recovery={recovery} />
       <p className="field-help">{tr("完整密钥仅在此处显示。关闭或刷新后，可验证账户密码重新生成；重新生成后旧密钥失效。")}{recovery.reset && tr("原来的资料和 Claude 登录状态已保留，Cage lite 的记住我和快捷解锁已关闭，请用新密码登录后重新设置。")}</p>
       <label className="account-device-option check-line"><input type="checkbox" checked={saved} onChange={(event) => setSaved(event.target.checked)} /><span>{tr("我已安全保存完整恢复密钥")}</span></label>
-      <button className="primary account-submit" disabled={!saved} onClick={dismissRecovery}>{recovery.reset ? tr("返回登录") : ferry ? tr("继续配置") : tr("继续使用 Cage lite")}</button>
+      <button className="primary account-submit" disabled={!saved} onClick={dismissRecovery}>{recovery.reset ? tr("返回登录") : tr("继续使用 Cage lite")}</button>
     </section>
-  </Frame>;
+  </main>;
+}
+
+// FerryWelcome: the Ferry first run signed in to Ferry and made the account
+// with the Ferry password. The welcome, with the recovery key under it;
+// ticking 「已保存」 asks once more, with what losing both costs
+// (取消 stands out, 确定 does not: the key is worth a second look).
+function FerryWelcome() {
+  const tr = useTranslation();
+  const { account, recovery, dismissRecovery } = useAccount();
+  const [saved, setSaved] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  return (
+    <FerryCard
+      label={tr("保存恢复密钥")}
+      help="welcome"
+      head={<>
+        <AccountAvatar account={account || { username: recovery.username }} large />
+        <h1>{tr("欢迎，{0}", recovery.username)}</h1>
+        <p className="ferry-card-sub"><StatusIcon state="done" size={14} />{tr("已登录 Ferry")}</p>
+      </>}
+      body={<div className="ferry-key">
+        <p className="ferry-key-lead">{tr("由于你是首次配置，请保存你的恢复密钥")}</p>
+        <RecoveryKeyBlock recovery={recovery} rows={3} />
+      </div>}
+      status={<label className="account-device-option check-line">
+        <input type="checkbox" checked={saved} onChange={(event) => { if (event.target.checked) setConfirming(true); else setSaved(false); }} />
+        <span>{tr("我已安全保存完整恢复密钥")}</span>
+      </label>}
+      actions={<button type="button" className="primary account-submit" disabled={!saved} onClick={dismissRecovery}>{tr("下一步")}</button>}
+    >
+      {confirming && (
+        <Modal
+          title="确认已保存恢复密钥"
+          icon={<StatusIcon state="warn" size={20} />}
+          onClose={() => setConfirming(false)}
+          footer={<>
+            <button type="button" className="ferry-confirm-cancel" autoFocus onClick={() => setConfirming(false)}>{tr("取消")}</button>
+            <button type="button" className="ferry-confirm-ok" onClick={() => { setSaved(true); setConfirming(false); }}>{tr("确定")}</button>
+          </>}
+        >
+          <div className="ferry-confirm">
+            <p>{tr("从 Ferry 配置时，Cage 初始密码将配置为与 Ferry 密码相同。")}</p>
+            <p className="ferry-confirm-warning">{tr("Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。")}</p>
+          </div>
+        </Modal>
+      )}
+    </FerryCard>
+  );
 }
 
 function AccountRecovery({ onBack, onReset }) {

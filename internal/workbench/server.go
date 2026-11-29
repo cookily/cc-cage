@@ -692,25 +692,28 @@ func (s *Server) handler() http.Handler {
 		phoneRoom := s.pairedPhoneRoom(r)
 		if strings.HasPrefix(r.URL.Path, "/api/") && !accountRoute && !bootstrapRoute && !strings.HasPrefix(r.URL.Path, "/api/diagnostics") && !(r.Method == "GET" && r.URL.Path == "/api/appearance") {
 			epoch, access := s.account.accessStateFor(trustedDesktop, phoneRoom != nil)
-			if access != accountAccessGranted {
-				if access == accountAccessDesktopOnly {
-					w.Header().Set("X-Cage-Recovery", "desktop-account-mobile-access")
-					http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
-					return
+			switch {
+			case access == accountAccessGranted:
+				ctx, cancel := context.WithCancel(r.Context())
+				ctx = context.WithValue(ctx, accountEpochKey{}, epoch)
+				stop := context.AfterFunc(epoch, cancel)
+				defer func() { stop(); cancel() }()
+				if phoneRoom != nil {
+					stopPhone := context.AfterFunc(phoneRoom, cancel)
+					defer stopPhone()
 				}
+				r = r.WithContext(ctx)
+			case trustedDesktop && firstRunRoute(r) && !s.account.exists():
+				// The Ferry first run, before the account (firstRunRoute).
+			case access == accountAccessDesktopOnly:
+				w.Header().Set("X-Cage-Recovery", "desktop-account-mobile-access")
+				http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
+				return
+			default:
 				s.account.markMissingAccount(w)
 				http.Error(w, "Cage lite 已锁定，请先登录", http.StatusLocked)
 				return
 			}
-			ctx, cancel := context.WithCancel(r.Context())
-			ctx = context.WithValue(ctx, accountEpochKey{}, epoch)
-			stop := context.AfterFunc(epoch, cancel)
-			defer func() { stop(); cancel() }()
-			if phoneRoom != nil {
-				stopPhone := context.AfterFunc(phoneRoom, cancel)
-				defer stopPhone()
-			}
-			r = r.WithContext(ctx)
 		}
 		defer interruptHTTPOnCancel(w, r)()
 		response := &diagnosticResponse{ResponseWriter: w}

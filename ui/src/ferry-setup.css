@@ -144,3 +144,75 @@
 @media (max-width: 500px) { .ferry-import { padding: 14px; } }
 .ferry-import-tools button { display: inline-flex; align-items: center; gap: 6px; }
 .ferry-import-error { margin-top: 10px; }
+
+/* Every page of the Ferry first run is the same card (FerryCard): the rows
+   keep their places, so nothing moves when a step starts, ends or fails. */
+.account-entry.ferry-card {
+  /* The size of the 「从 Cage 配置」 card beside it (420 × 582). */
+  display: grid;
+  grid-template-rows: 22px 112px minmax(0, 1fr) 84px auto;
+  height: 582px;
+  max-height: calc(100vh - 120px);
+  padding: 20px 32px 24px;
+  text-align: left;
+}
+.ferry-card-form { display: contents; }
+.ferry-card-top { position: relative; }
+.ferry-card-top .setup-back { top: -6px; left: -18px; }
+.ferry-card-tools { position: absolute; top: -8px; right: -18px; display: flex; align-items: center; gap: 2px; }
+.ferry-card-tools .setup-gear { position: static; }
+.ferry-help {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.ferry-help:hover { color: var(--ink); background: var(--hover, color-mix(in srgb, var(--ink) 6%, transparent)); }
+.ferry-help:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 1px; }
+.ferry-card-head { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; text-align: center; padding-bottom: 2px; }
+.ferry-card-head h1 { margin: 10px 0 0; font-size: 24px; }
+.ferry-card-head .ferry-card-mark { width: 50px; height: 50px; }
+.ferry-card-head .account-avatar.large { width: 52px; height: 52px; font-size: 22px; }
+.ferry-card-sub { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.ferry-card .account-field input { height: 40px; }
+.ferry-card .account-field { gap: 6px; }
+.ferry-card-body { min-height: 0; overflow: auto; padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.ferry-card-status { min-height: 0; overflow: auto; padding-top: 6px; }
+.ferry-card-actions { display: flex; flex-direction: column; gap: 6px; }
+.ferry-card-actions .account-submit { width: 100%; margin: 0; }
+.ferry-card .account-field { margin: 0; }
+.ferry-card .ferry-password-note { margin: -4px 0 0; }
+.ferry-card .account-device-option { margin: 0; }
+.ferry-links { display: flex; justify-content: center; gap: 22px; }
+
+/* A page's progress (ferry-setup.jsx progress): its steps, with the status
+   circle every state in Cage uses. */
+.ferry-progress { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.ferry-progress li { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.ferry-progress li[data-state="running"],
+.ferry-progress li[data-state="done"] { color: var(--ink); }
+.ferry-progress li[data-state="failed"] { color: var(--danger); }
+.ferry-progress.ferry-steps { border: 0; padding: 0; gap: 9px; }
+.ferry-error { margin: 6px 0 0 24px; font-size: 13px; }
+.account-submit .ferry-button-spin { margin-right: 8px; }
+.account-submit .ferry-button-spin .status-icon-ring { stroke: currentColor; }
+
+/* The welcome, with the recovery key under it. */
+.ferry-key-lead { margin: 0; font-weight: 600; font-size: 14px; text-align: center; }
+.ferry-card .account-recovery-actions { margin: 4px 0 0; }
+.ferry-key { display: flex; flex-direction: column; gap: 10px; }
+
+/* 「确认已保存恢复密钥」: 取消 stands out, 确定 does not. */
+.modal h2 .status-icon { margin-right: 8px; vertical-align: -3px; }
+.ferry-confirm { padding: 16px 22px 4px; font-size: 14px; line-height: 1.65; }
+.ferry-confirm p { margin: 0 0 10px; }
+.ferry-confirm-warning { color: var(--danger); }
+.modal-footer .ferry-confirm-cancel,
+.modal-footer .ferry-confirm-ok { flex: 1; height: 36px; border-radius: 9px; font-weight: 600; cursor: pointer; }
+.ferry-confirm-cancel { border: 1px solid var(--strong); background: var(--strong); color: var(--paper); }
+.ferry-confirm-ok { border: 1px solid var(--line); background: transparent; color: var(--muted); }
+.ferry-confirm-cancel:focus-visible,
+.ferry-confirm-ok:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
+
+/* What a page is for, behind its 「?」. */
+.ferry-help-text { padding: 16px 22px 6px; font-size: 14px; line-height: 1.7; }
+.ferry-help-text p { margin: 0 0 10px; }
+.ferry-inline-form { display: flex; flex-direction: column; gap: 14px; max-width: 420px; margin-top: 16px; }
