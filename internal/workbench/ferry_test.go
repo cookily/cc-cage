@@ -376,10 +376,16 @@ func TestFerryIsReachedThroughTheRelayHop(t *testing.T) {
 		t.Fatal("the sign-in's update of the exits does not go through the relay hop")
 	}
 	for name, ok := range map[string]bool{
-		"import":        func() bool { _, ok := s.ferrySourceClient("import", p, ferry, proxyInput{}); return ok }(),
-		"host download": func() bool { _, ok := s.ferrySourceClient("refresh", p, ferry, proxyInput{HostDownload: true}); return ok }(),
-		"sign-in, host": func() bool { _, ok := s.ferrySourceClient("import", p, -1, proxyInput{HostDownload: true, viaFerry: true}); return ok }(),
-		"other source":  func() bool { _, ok := s.ferrySourceClient("refresh", p, relay, proxyInput{}); return ok }(),
+		"import": func() bool { _, ok := s.ferrySourceClient("import", p, ferry, proxyInput{}); return ok }(),
+		"host download": func() bool {
+			_, ok := s.ferrySourceClient("refresh", p, ferry, proxyInput{HostDownload: true})
+			return ok
+		}(),
+		"sign-in, host": func() bool {
+			_, ok := s.ferrySourceClient("import", p, -1, proxyInput{HostDownload: true, viaFerry: true})
+			return ok
+		}(),
+		"other source": func() bool { _, ok := s.ferrySourceClient("refresh", p, relay, proxyInput{}); return ok }(),
 	} {
 		if ok {
 			t.Error(name, "uses the Ferry client")

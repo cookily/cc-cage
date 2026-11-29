@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -258,13 +259,26 @@ func TestFerryRelayCannotBeFerrysOwnSubscription(t *testing.T) {
 	}
 }
 
-// A network failure on a Ferry route first offers 「恢复 Ferry 代理链」:
-// reapplying the same chain would fail the same way. Other failures, and
-// other routes, keep their own tools.
+// A failure of the route itself on a Ferry route first offers 「恢复 Ferry
+// 代理链」: reapplying the same chain would fail the same way. Other
+// failures, even with network tools (an install download, a subscription,
+// the IP rule), and other routes keep their own advice.
 func TestFerryRestoreIsOfferedForNetworkFailuresOnAFerryRoute(t *testing.T) {
 	s, p := ferryChainProfile(t)
 	reality := func() *usererror.Failure {
-		return usererror.Fail("联网检查", "原因是终端检测通道未能确认（检测通道 HTTP 503，内部检测代理节点 REALITY 认证失败）", "重新应用节点", nil, usererror.ToolReapply, usererror.ToolDiagnostics)
+		return usererror.Fail("联网检查", "原因是终端检测通道未能确认（检测通道 HTTP 503，内部检测代理节点 REALITY 认证失败）", "重新应用节点", nil, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
+	}
+	for _, unrelated := range []*usererror.Failure{
+		usererror.Because("原因是下载工具时 TLS 握手中断", "开启「安装与工具下载兼容模式」后继续安装", nil, usererror.ToolTLS12Retry, usererror.ToolSettingsNetwork),
+		usererror.Fail("导入订阅", "原因是订阅服务器拒绝访问（HTTP 403）", "到服务商处重新复制订阅地址", nil, usererror.ToolSettingsNetwork, usererror.ToolRefresh),
+		{Level: usererror.LevelError, Lead: "联网检查未通过", Reason: "原因是出口已偏离", Next: "换一个符合 IP 变化规则的节点", Tools: []string{usererror.ToolSettingsNetwork}},
+		usererror.Fail("应用节点", "原因是代理核心启动后立即退出", "重新应用节点", nil, usererror.ToolReapply, usererror.ToolLog),
+	} {
+		next := unrelated.Next
+		s.ferryFailureTools(unrelated)
+		if unrelated.Next != next || slices.Contains(unrelated.Tools, usererror.ToolFerryRestore) {
+			t.Errorf("an unrelated failure got the restore: %+v", unrelated)
+		}
 	}
 	f := reality()
 	s.ferryFailureTools(f)

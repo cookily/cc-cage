@@ -50,11 +50,15 @@ func checkFailure(check SafetyCheck) *usererror.Failure {
 		next = "重新检测"
 	}
 	tools := []string{usererror.ToolRecheck, usererror.ToolChecklist, usererror.ToolDiagnostics}
+	// The checks that go through the route: the terminal channel, DNS over
+	// it, and an exit that could not be read. The others (time zone, shared
+	// folders, the IP rule, …) do not depend on which relay or exit is used.
+	route := check.ID == "proxy_transport" || check.ID == "dns_transport" || check.ID == "exit_consistency" && check.State == CheckUnknown
 	switch {
 	case check.ID == "proxy_transport":
 		next, tools = "重新应用节点", []string{usererror.ToolReapply, usererror.ToolChecklist, usererror.ToolDiagnostics}
 	case check.ID == "dns_transport" && strings.HasPrefix(evidence, "经所选节点"):
-		next, tools = "在加密 DNS 中添加备用端点", []string{usererror.ToolSettingsDNS, usererror.ToolRecheck}
+		next, tools, route = "在加密 DNS 中添加备用端点", []string{usererror.ToolSettingsDNS, usererror.ToolRecheck}, false
 	case check.ID == "exit_consistency" && check.State == CheckFailed:
 		next, tools = "换一个符合 IP 变化规则的节点", []string{usererror.ToolSettingsNetwork}
 		if strings.Contains(evidence, "中国大陆") {
@@ -63,7 +67,7 @@ func checkFailure(check SafetyCheck) *usererror.Failure {
 	case check.ID == "exit_consistency":
 		next = "重新检测"
 	}
-	return &usererror.Failure{Level: usererror.LevelError, Lead: checkLead, Reason: reason, Next: next, Tools: tools}
+	return &usererror.Failure{Level: usererror.LevelError, Lead: checkLead, Reason: reason, Next: next, Tools: tools, Route: route}
 }
 
 // missingEvidence: an item's record is missing, stale or incomplete.

@@ -36,7 +36,7 @@ func probeWait() int { return int(exitProbeRequestTimeout / time.Second) }
 func probeUnreachable(failures []probeFailure, cause error) *usererror.Failure {
 	n, how := probeTally(failures)
 	return usererror.Because(fmt.Sprintf("原因是经所选节点连不上任何检测地址（%d 个出口检测服务和连通性检查都失败：%s）", n, how),
-		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics)
+		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 }
 
 // P2: every service failed in the TLS handshake, the node being reachable.
@@ -54,7 +54,7 @@ func probeTLS(failures []probeFailure, timedOut bool, cause error) *usererror.Fa
 func probeBlocked(failures []probeFailure, cause error) *usererror.Failure {
 	n, _ := probeTally(failures)
 	return usererror.Because(fmt.Sprintf("原因是所选节点能上网，但 %d 个出口检测服务都没有响应（每个 %d 秒）", n, probeWait()),
-		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply)
+		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply).OnRoute()
 }
 
 // P4: the node answered the proxy request with a web page.
@@ -70,7 +70,7 @@ func probeCoreUnreachable(failures []probeFailure, cause error) *usererror.Failu
 	n, how := probeTally(failures)
 	if strings.HasPrefix(how, "代理拒绝 CONNECT 请求") {
 		return usererror.Because(fmt.Sprintf("原因是代理核心没能经所选节点建立连接（%d 个出口检测服务都失败：%s）", n, strings.TrimSuffix(how, "；请求不会改为直连")),
-			"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics)
+			"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 	}
 	return usererror.Because("原因是连不上本机代理核心", "重新应用节点", cause,
 		usererror.ToolReapply, usererror.ToolLog, usererror.ToolDiagnostics)
@@ -81,7 +81,7 @@ func probeCoreUnreachable(failures []probeFailure, cause error) *usererror.Failu
 func probeTimedOut(failures []probeFailure, cause error) *usererror.Failure {
 	n, _ := probeTally(failures)
 	return usererror.Because(fmt.Sprintf("原因是经所选节点访问 %d 个出口检测服务都超时（每个 %d 秒）", n, probeWait()),
-		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics)
+		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 }
 
 // probeMixed: no service returned an exit; one way of failing is named in
@@ -100,7 +100,7 @@ func probeMixed(failures []probeFailure, cause error) *usererror.Failure {
 		}
 	}
 	return usererror.Because(fmt.Sprintf("原因是 %d 个出口检测服务都没有返回出口（%s）", n, detail),
-		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics)
+		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 }
 
 // P6: the core logged a failed REALITY handshake with a node while the probe
@@ -118,7 +118,7 @@ func probeReality(hop string, cause error) *usererror.Failure {
 		reason = "原因是代理链出口节点的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）"
 	}
 	return usererror.Because(reason, "核对节点的 public-key、short-id 和 servername 后重新导入", cause,
-		usererror.ToolSettingsNetwork, usererror.ToolDiagnostics)
+		usererror.ToolSettingsNetwork, usererror.ToolDiagnostics).OnRoute()
 }
 
 // splitAlreadyOn: with ClientHello splitting on already, a TLS failure is
@@ -128,7 +128,7 @@ func splitAlreadyOn(err error) error {
 	if !ok || len(f.Tools) == 0 || f.Tools[0] != usererror.ToolSplitRetry {
 		return err
 	}
-	f.Next, f.Tools = "换一个节点", []string{usererror.ToolSettingsNetwork, usererror.ToolReapply}
+	f.Next, f.Tools, f.Route = "换一个节点", []string{usererror.ToolSettingsNetwork, usererror.ToolReapply}, true
 	return err
 }
 

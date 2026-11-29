@@ -83,7 +83,11 @@ type Failure struct {
 	Subject string `json:"subject,omitempty"`
 	// Target is what a tool acts on, such as the subscription to update.
 	Target string `json:"target,omitempty"`
-	cause  error
+	// Route marks a failure of the route itself: traffic did not get through
+	// the selected node or chain (the exit probe, the terminal channel). Only
+	// such a failure is offered 「恢复 Ferry 代理链」 on a Ferry route.
+	Route bool `json:"-"`
+	cause error
 }
 
 // Fail builds an error-level failure of action: 「{action}失败，{reason}」.
@@ -123,6 +127,12 @@ func LeadOf(action string) string {
 func Unrecognized(action, raw, next string, cause error, tools ...string) *Failure {
 	f := Fail(action, "原因未识别", next, cause, tools...)
 	f.Raw, f.Unknown = shorten(raw), true
+	return f
+}
+
+// OnRoute marks f as the route's own failure (Route) and returns it.
+func (f *Failure) OnRoute() *Failure {
+	f.Route = true
 	return f
 }
 

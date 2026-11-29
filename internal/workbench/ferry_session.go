@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -222,22 +223,15 @@ func (s *Server) ferryChangePassword(ctx context.Context, oldPassword, newPasswo
 
 var errFerryPasswordOffline = errors.New("连不上 Ferry，暂时不能修改密码")
 
-// ferryFailureTools: a network failure while the route ends at a Ferry exit
+// ferryFailureTools: a failure of the route itself (usererror.Failure.Route:
+// the exit probe, the terminal channel) while the route ends at a Ferry exit
 // is first offered 「恢复 Ferry 代理链」, which tries the relay and exit
 // pairs already imported (a VLESS exit behind an airport relay fails REALITY
 // authentication while its Shadowsocks exit works, 2026-11-29). Reapplying the
-// same chain would not help, so the suggestion says so.
+// same chain would not help, so the suggestion says so. Other failures (a
+// subscription, an install download, the IP rule) keep their own advice.
 func (s *Server) ferryFailureTools(f *usererror.Failure) {
-	network := false
-	for _, tool := range f.Tools {
-		switch tool {
-		case usererror.ToolFerryRestore:
-			return
-		case usererror.ToolReapply, usererror.ToolSettingsNetwork, usererror.ToolRecheck:
-			network = true
-		}
-	}
-	if !network || !s.ferryRouteInUse() {
+	if !f.Route || f.Level == usererror.LevelInfo || slices.Contains(f.Tools, usererror.ToolFerryRestore) || !s.ferryRouteInUse() {
 		return
 	}
 	f.Next = "恢复 Ferry 代理链"
