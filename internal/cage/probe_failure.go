@@ -53,6 +53,14 @@ func probeTLS(failures []probeFailure, timedOut bool, cause error) *usererror.Fa
 		usererror.ToolSplitRetry, usererror.ToolSettingsNetwork, usererror.ToolDiagnostics)
 }
 
+// Windows refused the core's own connection to the node through the bound
+// interface (WSAEADDRNOTAVAIL, 10049; #1106): no request left this computer,
+// so neither DNS endpoints nor TLS settings are at fault.
+func probeInterfaceRefused(cause error) *usererror.Failure {
+	return usererror.Because("原因是 Windows 拒绝了代理核心经本机网卡连接节点（错误 10049），请求没有发出本机",
+		"重新应用节点，或重新连接当前网络后重试", cause, usererror.ToolReapply, usererror.ToolDiagnostics)
+}
+
 // P3: the node reaches the internet, but no echo service answers through it.
 func probeBlocked(failures []probeFailure, cause error) *usererror.Failure {
 	n, _ := probeTally(failures)

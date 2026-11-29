@@ -77,6 +77,8 @@ func diagnosticFailureDetail(obs networkObservation) string {
 		return "内部检测 TLS 握手失败"
 	case "reality_auth":
 		return "内部检测代理节点 REALITY 认证失败"
+	case "interface_dial":
+		return "内部检测本机网卡无法连接代理节点"
 	case "proxy_connect":
 		return "内部检测代理连接失败"
 	case "probe_failed":

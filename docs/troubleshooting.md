@@ -133,6 +133,7 @@ Cage 在配置目录旁建立内部传输目录（默认为 `%USERPROFILE%\.clau
 | 代理不可用、核心未就绪 | 在代理页重新应用节点，或到“诊断”查看核心状态并重启 Cage 核心。 |
 | TLS / gRPC 节点持续握手超时（核心日志报 `connect error: context deadline exceeded`） | Go 1.26 构建的内置核心默认发送较大的后量子 TLS ClientHello；未设置 `client-fingerprint` 的 VMess/VLESS/Trojan 等节点可尝试在节点 YAML 中添加 `client-fingerprint: safari` 或 `firefox` 后重新导入并应用，详见[TLS 节点无 client-fingerprint 时握手超时](guide/network.md#tls-节点无-client-fingerprint-时握手超时)。 |
 | 出口检查报 TLS 握手中断（EOF），节点测速正常 | 出口检测只接受公网 IPv4，节点出口只能访问 IPv6 地址时也会这样中断。先向代理服务商确认节点提供 IPv4 出口，或更换节点；详见[节点出口只能访问 IPv6 地址](guide/network.md#节点出口只能访问-ipv6-地址)。 |
+| Windows 上出口检查报“本机网卡连接代理节点失败”，或加密 DNS 测试显示“本机网卡无法连接节点” | 内置代理核心经物理网卡连接节点时被 Windows 拒绝（核心日志为 `connectex: The requested address is not valid in its context`，Winsock 错误 10049），请求没有发出本机。更换加密 DNS 端点、开启 TLS ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。可在“诊断”中重启 代理核心，或重新连接当前网络、改用有线网络后重试；也请确认节点域名没有被本机 hosts 或 DNS 解析为 `0.0.0.0`。仍失败时导出诊断包反馈。 |
 | 端口已占用 | 在代理“诊断”中为 Cage 选择未占用的独立端口。无需终止本机其他代理。修改端口需要重启环境。 |
 | 已测得出口 IP，但位置查询失败 | Cage 会在某家定位服务失败时尝试下一家；请重试或更换节点。所有模式都须确认非大陆出口；手动时区、语言、静态 IP 和不限地区均不能跳过国家或地区检查。 |
 | 代理基础设施 DNS 不可用 | 确认主机能访问 Cloudflare 或阿里 DoH；Cage 会并行尝试二者。业务 DNS 设置不改变节点域名的启动解析。 |

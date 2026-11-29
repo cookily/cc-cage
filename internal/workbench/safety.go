@@ -349,7 +349,7 @@ func (e *guestProbeError) reason() string {
 	return e.err.Error()
 }
 
-func (e *guestProbeError) Error() string { return "客机检测未返回完整结果：" + e.reason() }
+func (e *guestProbeError) Error() string { return "环境检测未返回完整结果：" + e.reason() }
 func (e *guestProbeError) Unwrap() error { return e.err }
 
 func classifyGuestProbeError(ctx context.Context, err error) *guestProbeError {

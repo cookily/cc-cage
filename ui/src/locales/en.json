@@ -6490,5 +6490,14 @@
   "更新订阅并确认断网，或先换节点": "Update the subscription and confirm disconnecting, or switch nodes first",
   "原因是更新后的订阅跳过了所选节点（{0}）": "the updated subscription skipped the selected node ({0})",
   "换一个节点，或向服务商确认节点有 IPv4 出口": "Switch nodes, or ask your provider whether the node has an IPv4 exit",
-  "开启「TLS ClientHello 分段传输兼容模式」后重试，或确认节点有 IPv4 出口": "Turn on \"TLS ClientHello split-transfer compatibility mode\" and retry, or check that the node has an IPv4 exit"
+  "开启「TLS ClientHello 分段传输兼容模式」后重试，或确认节点有 IPv4 出口": "Turn on \"TLS ClientHello split-transfer compatibility mode\" and retry, or check that the node has an IPv4 exit",
+  "原因是 Windows 拒绝了代理核心经本机网卡连接节点（错误 10049），请求没有发出本机": "Windows refused the proxy core's connection to the node through this computer's network adapter (error 10049), so no request left this computer",
+  "重新应用节点，或重新连接当前网络后重试": "Reapply the node, or reconnect to the current network and try again",
+  "本机网卡无法连接节点": "This computer's network adapter can't reach the node",
+  "内部检测本机网卡无法连接代理节点": "Internal check: this computer's network adapter can't reach the proxy node",
+  "检测通道的 SSH 连接中断，退出码 255": "the check channel's SSH connection dropped, exit code 255",
+  "等待检测结果超时": "timed out waiting for the check result",
+  "检测程序退出码 {0}": "the check program exited with code {0}",
+  "系统时区或语言的运行状态无法确认：{0}。请重新检测": "Couldn't confirm the system time zone or language: {0}. Check again",
+  "环境检测未返回完整结果：{0}": "The environment check didn't return a complete result: {0}"
 }

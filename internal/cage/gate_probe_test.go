@@ -712,6 +712,7 @@ func TestDiagnosticProbeReasonAnd503Contract(t *testing.T) {
 		{"timeout", ErrExitProbeTimeout, "timeout"},
 		{"deadline", context.DeadlineExceeded, "timeout"},
 		{"proxy connect", ErrProxyConnectFailed, "proxy_connect"},
+		{"interface dial", ErrInterfaceDialRefused, "interface_dial"},
 		{"other", errors.New("https://user:pass@private.example/secret"), "probe_failed"},
 	} {
 		if got := diagnosticProbeReason(tc.err); got != tc.want {

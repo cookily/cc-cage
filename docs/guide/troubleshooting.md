@@ -65,6 +65,7 @@ keywords: 错误 失败 白屏 断网 137 OOM 代理 账号 配对 SSH 损坏 �
 | “检查或监测授权已到期”反复出现 | 查看下文的续期排查，记录发生和恢复时间，导出诊断包。 |
 | 主机切网后离线 | 等待恢复和完整复检；原手动暂停不会自行解除。 |
 | Windows 主机开启 Clash / sing-box 等 TUN 模式后，TCP 类节点（VLESS / Trojan / SS）测速或出口超时，UDP/QUIC 类节点（Hysteria2 / TUIC）正常 | Cage 为避免主机 TUN 改写出口，会将内置代理核心绑定到物理网卡；部分 Windows TUN 客户端的路由或防火墙规则会丢弃绑定物理网卡的 TCP 出站连接。可暂时关闭主机代理软件的 TUN 模式（改为仅开启“系统代理”，不影响 Cage），或改用 Hysteria2 / TUIC 节点，或将 TCP 节点放在可连通节点之后的链式代理中使用。 |
+| Windows 上出口检查报“本机网卡连接代理节点失败”，或加密 DNS 测试显示“本机网卡无法连接节点” | 内置代理核心经物理网卡连接节点时被 Windows 拒绝（核心日志为 `connectex: The requested address is not valid in its context`，Winsock 错误 10049），请求没有发出本机。更换加密 DNS 端点、开启 TLS ClientHello 分段或修改 `client-fingerprint` 都不会有帮助。可在“诊断”中重启 Cage 核心，或重新连接当前网络、改用有线网络后重试；也请确认节点域名没有被本机 hosts 或 DNS 解析为 `0.0.0.0`。仍失败时导出诊断包反馈。 |
 
 本机浏览器可联网不能证明 Cage 代理已经配置。订阅无节点时检查是不是含 `proxies` / `payload` 的 YAML；不要把私人订阅上传到在线转换网站或 Issue。
 

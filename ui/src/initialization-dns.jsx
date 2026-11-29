@@ -74,7 +74,7 @@ export function InitializationDNS({ status, disabled, open }) {
       ? tr("没有地址")
       : check.result === "response"
         ? tr("返回错误 · {0}", check.detail)
-        : tr("连接失败");
+        : check.interface ? tr("本机网卡无法连接节点") : tr("连接失败");
 
   return <details className="initialization-dns" open={open || undefined}>
     <summary>{tr("加密 DNS")}<small>{endpointHost(saved.dns_url)}</small></summary>

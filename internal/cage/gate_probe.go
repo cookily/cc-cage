@@ -126,6 +126,10 @@ var (
 	// ErrRealityAuthFailed reports that the managed proxy core logged a failed
 	// REALITY handshake with a proxy server while the exit probe ran.
 	ErrRealityAuthFailed = errors.New("proxy REALITY authentication failed")
+	// ErrInterfaceDialRefused reports that Windows refused the managed proxy
+	// core's own connection to a proxy server (WSAEADDRNOTAVAIL) while the
+	// exit probe ran, so no request left the host.
+	ErrInterfaceDialRefused = errors.New("proxy core dial refused by the host interface")
 )
 
 type exitProbeStageTiming struct {
@@ -229,6 +233,11 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		}
 		return "", probeReality(hop, ErrRealityAuthFailed)
 	}
+	if coreInterfaceDialRefused(probeStarted) {
+		// The services only see the EOF that follows the refused dial, which
+		// looks like a handshake or DNS problem but is neither.
+		return "", probeInterfaceRefused(ErrInterfaceDialRefused)
+	}
 	if allSchemeMismatch {
 		// A plain HTTP answer proves the node is reachable, so the
 		// connectivity check and the ClientHello hints would not help. Trojan
@@ -304,6 +313,25 @@ func coreRealityAuthFailure(since time.Time) (failed, onRoute bool, hop string) 
 		}
 	}
 	return failed, len(hops) > 0, hop
+}
+
+// coreInterfaceDialRefused reports whether the managed proxy core logged a
+// Windows WSAEADDRNOTAVAIL refusal for its own connection since the given time.
+func coreInterfaceDialRefused(since time.Time) bool {
+	store := diagnostics.Default()
+	if store == nil {
+		return false
+	}
+	events, err := store.EventsSince(since, "proxy")
+	if err != nil {
+		return false
+	}
+	for _, event := range events {
+		if managedproxy.InterfaceDialRefused(event.Message) {
+			return true
+		}
+	}
+	return false
 }
 
 // proxyReaches reports whether one GET to endpoint returned HTTP 204 through
@@ -605,6 +633,8 @@ func diagnosticProbeReason(err error) string {
 	switch {
 	case errors.Is(err, ErrRealityAuthFailed):
 		return "reality_auth"
+	case errors.Is(err, ErrInterfaceDialRefused):
+		return "interface_dial"
 	case errors.Is(err, ErrTLSHandshakeFailed) && errors.Is(err, ErrExitProbeTimeout):
 		return "tls_timeout"
 	case errors.Is(err, ErrTLSHandshakeFailed):

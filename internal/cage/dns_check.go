@@ -28,17 +28,30 @@ type DNSEndpointCheck struct {
 	Result  string `json:"result"`
 	Address string `json:"address,omitempty"`
 	Detail  string `json:"detail,omitempty"`
+	// Interface marks a "connection" result of a check in which Windows
+	// refused the core's own connection to the node (#1106): the endpoint
+	// was never reached, so it is not at fault.
+	Interface bool `json:"interface,omitempty"`
 }
 
 // CheckDNSEndpoints queries each configured encrypted DNS endpoint once for
 // host's IPv4 address, in order, through the same proxy-only transport as
 // guest DNS. It never uses the host resolver.
 func (e *Egress) CheckDNSEndpoints(ctx context.Context, host string) []DNSEndpointCheck {
+	started := time.Now()
 	checks := make([]DNSEndpointCheck, 0, len(e.dnsURLs))
+	anyOK := false
 	for _, endpoint := range e.dnsURLs {
 		attempt, cancel := context.WithTimeout(ctx, 10*time.Second)
-		checks = append(checks, e.checkDNSEndpoint(attempt, endpoint, host))
+		check := e.checkDNSEndpoint(attempt, endpoint, host)
+		anyOK = anyOK || check.Result == "ok"
+		checks = append(checks, check)
 		cancel()
+	}
+	if !anyOK && coreInterfaceDialRefused(started) {
+		for i := range checks {
+			checks[i].Interface = checks[i].Result == "connection"
+		}
 	}
 	return checks
 }
