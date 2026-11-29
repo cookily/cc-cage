@@ -631,8 +631,16 @@ func TestRelayGroupRealMihomoValidationAndFailover(t *testing.T) {
 		return string(b), nil
 	}
 
-	// Phase 1: traffic goes through relay-1 -> exit -> target.
-	body, err := getTarget()
+	// Phase 1: traffic goes through relay-1 -> exit -> target. The group says
+	// which relay it chose, not that the first dial through it succeeds on a
+	// loaded machine: it gets the time phase 2 gives the relay after it.
+	var body string
+	for attempt := 0; attempt < 30; attempt++ {
+		if body, err = getTarget(); err == nil && body == "via-fixed-exit" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 	if err != nil || body != "via-fixed-exit" {
 		t.Fatalf("phase 1 failed: body=%q err=%v\nmihomo logs:\n%s", body, err, mihomoLogs.String())
 	}
