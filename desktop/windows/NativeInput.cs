@@ -16,7 +16,7 @@ internal sealed class NativeInput : TextBox
     private int scanCode;
     private bool extendedKey;
     private char? highSurrogate;
-    private readonly Dictionary<Keys, Dictionary<string, object?>> held = new();
+    private readonly Dictionary<string, Dictionary<string, object?>> held = new();
 
     internal NativeInput(Action<Dictionary<string, object?>> publish)
     {
@@ -183,7 +183,8 @@ internal sealed class NativeInput : TextBox
             ["ctrlKey"] = (ModifierKeys & Keys.Control) != 0, ["altKey"] = (ModifierKeys & Keys.Alt) != 0,
             ["shiftKey"] = (ModifierKeys & Keys.Shift) != 0, ["metaKey"] = false,
             ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) };
-        if (down) held[key] = value; else held.Remove(key);
+        var physicalKey = code == "Unidentified" ? key.ToString() : code;
+        if (down) held[physicalKey] = value; else held.Remove(physicalKey);
         publish(value);
     }
 

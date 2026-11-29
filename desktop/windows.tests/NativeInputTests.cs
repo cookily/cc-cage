@@ -129,6 +129,18 @@ internal static class NativeInputTests
         events.Clear();
         lostFocus.Invoke(input, [EventArgs.Empty]);
         Check(events.Count == 0, "released keys must not be released again");
+
+        var readKeyMessage = typeof(NativeInput).GetMethod("ReadKeyMessage", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        foreach (var scanCode in new[] { 0x2a, 0x36 }) {
+            // WM_KEYDOWN reports VK_SHIFT for both sides; its scan code distinguishes them.
+            var message = Message.Create(input.Handle, 0x100, (IntPtr)Keys.ShiftKey, (IntPtr)(1 | (scanCode << 16)));
+            readKeyMessage.Invoke(input, [message]);
+            down.Invoke(input, [new KeyEventArgs(Keys.ShiftKey | Keys.Shift)]);
+        }
+        lostFocus.Invoke(input, [EventArgs.Empty]);
+        var released = events.Where(e => Equals(e["kind"], "keyup")).Select(e => (string)e["code"]!).Order().ToArray();
+        Check(released.SequenceEqual(new[] { "ShiftLeft", "ShiftRight" }),
+            "switching windows must release both physical Shift keys");
         Check(!input.ProcessRequest(JsonSerializer.SerializeToElement(new {
             owner = Guid.NewGuid().ToString(), operation = "deactivate",
         }), web, 1, out var returnedFocus), "another owner must not release native input");
