@@ -79,7 +79,7 @@ func TestWorkspaceControlBridgeSecurityAndEndToEndMCP(t *testing.T) {
 			ProjectFileCache: true,
 		},
 	}
-	s.ensureDefaultPlugins()
+	s.bundledPlugins().ensure()
 
 	bridge, err := s.startWorkspaceControlBridge()
 	if err != nil {

@@ -225,7 +225,7 @@ func (s *Server) hostToolsView() hostToolsView {
 			I18n:        hostbridge.LoadI18n(filepath.Join(view.Directory, entry.Name())),
 			Categories:  hostbridge.ShownCategories(manifest.Categories),
 			Permissions: manifest.Permissions, Kind: manifest.Kind, Contributes: hostContributes(manifest.Contributes),
-			Default: isDefault, DefaultUpdate: s.defaultPluginUpdateVersion(manifest.Name, manifest.Version),
+			Default: isDefault, DefaultUpdate: defaultPluginUpdateVersion(manifest.Name, manifest.Version),
 			Supported: manifest.Supported() && unavailable == "", Icon: manifest.Icon != "", Enabled: !slices.Contains(off, entry.Name())}
 		if manifest.Name == entry.Name() {
 			installedNames = append(installedNames, manifest.Name)
@@ -260,7 +260,7 @@ func (s *Server) hostToolsView() hostToolsView {
 	// The market is the one place plugins are offered: a copy shipped with
 	// the application would fall behind it and be installed in its place.
 	view.Catalog = []hostCatalogView{}
-	view.DismissedDefaults = s.dismissedDefaultPluginViews(installedNames)
+	view.DismissedDefaults = s.bundledPlugins().dismissedViews(installedNames)
 	return view
 }
 
@@ -480,7 +480,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.RestoreDefault != "" {
-		if err := s.restoreDefaultPlugin(body.RestoreDefault, body.Replace); err != nil {
+		if err := s.bundledPlugins().restore(body.RestoreDefault, body.Replace); err != nil {
 			if ready || !s.hostToolsView().Enabled {
 				s.ensureHostTools()
 			}
@@ -502,7 +502,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		_ = s.recordHostPluginOn(body.Remove, true)
 		_ = s.hostGrantStore().revokePlugin(body.Remove)
 		s.forgetPluginSettings(body.Remove)
-		s.markDefaultPluginDismissed(body.Remove, true)
+		s.bundledPlugins().markDismissed(body.Remove, true)
 	}
 	// New settings reach a program only when it starts again.
 	if body.Reload || body.Install != "" || body.RestoreDefault != "" || body.Plugin != "" && (body.On != nil || body.Settings != nil) {
