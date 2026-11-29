@@ -139,6 +139,8 @@ export async function restoreFerryChain(api, runJob) {
     await runJob("select", { node_id: pairs[0].relay.node.id }).catch(() => {});
     throw new Error(`前置节点都连不上 Ferry 出口（试了 ${pairs.length} 个组合）`);
   }
+  // A Ferry chain again: a 手动配置 chosen before is forgotten.
+  chooseFerryManual(false);
   return chosen;
 }
 

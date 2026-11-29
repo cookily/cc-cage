@@ -246,6 +246,9 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
   // The first run reads what it kept itself (the card passes it in): the
   // backend answers these before the account exists (firstRunRoute).
   const [loaded, setLoaded] = useState(null);
+  // A first run starts afresh: a 手动配置 chosen in an earlier one (kept in
+  // localStorage, across profiles) does not hold for this one.
+  useEffect(() => { if (!inline) chooseFerryManual(false); }, [inline]);
   const keptRelay = relaySource || loaded?.relay || null;
   useEffect(() => {
     if (inline) return undefined;

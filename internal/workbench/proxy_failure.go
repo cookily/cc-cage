@@ -173,6 +173,9 @@ func subscriptionFailureVia(lead string, err error, viaHost, viaRelay, nodeReady
 		reason, next, tools = "原因是订阅下载中断或超过 8 MiB", "稍后重试", []string{usererror.ToolRefresh}
 	case !viaHost && errors.As(err, &dial) && dial.Op == "dial":
 		reason, next, tools = "原因是连不上本机代理核心", "重新应用节点", []string{usererror.ToolReapply, usererror.ToolRefreshHost}
+		if viaRelay {
+			tools = []string{usererror.ToolReapply} // Ferry is out of reach over this computer's network.
+		}
 	case errors.As(err, &dns):
 		reason = "原因是" + path + "解析不了订阅服务器的域名"
 	case usererror.TimedOut(err):
