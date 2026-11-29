@@ -363,13 +363,23 @@ func TestFerryIsReachedThroughTheRelayHop(t *testing.T) {
 		t.Fatal(err)
 	}
 	ferry, relay := 1, 0
-	if _, ok := s.ferrySourceClient("refresh", p, ferry, false); !ok {
+	if _, ok := s.ferrySourceClient("refresh", p, ferry, proxyInput{}); !ok {
 		t.Fatal("the Ferry source is not updated through the relay hop")
 	}
+	// The sign-in's own import (and an update of a source found by its name
+	// and link) goes through the relay too: China does not reach Ferry
+	// directly, and subscriptions now default to this computer's network.
+	if _, ok := s.ferrySourceClient("import", p, -1, proxyInput{viaFerry: true}); !ok {
+		t.Fatal("the sign-in's import of the exits does not go through the relay hop")
+	}
+	if _, ok := s.ferrySourceClient("refresh", p, relay, proxyInput{viaFerry: true}); !ok {
+		t.Fatal("the sign-in's update of the exits does not go through the relay hop")
+	}
 	for name, ok := range map[string]bool{
-		"import":        func() bool { _, ok := s.ferrySourceClient("import", p, ferry, false); return ok }(),
-		"host download": func() bool { _, ok := s.ferrySourceClient("refresh", p, ferry, true); return ok }(),
-		"other source":  func() bool { _, ok := s.ferrySourceClient("refresh", p, relay, false); return ok }(),
+		"import":        func() bool { _, ok := s.ferrySourceClient("import", p, ferry, proxyInput{}); return ok }(),
+		"host download": func() bool { _, ok := s.ferrySourceClient("refresh", p, ferry, proxyInput{HostDownload: true}); return ok }(),
+		"sign-in, host": func() bool { _, ok := s.ferrySourceClient("import", p, -1, proxyInput{HostDownload: true, viaFerry: true}); return ok }(),
+		"other source":  func() bool { _, ok := s.ferrySourceClient("refresh", p, relay, proxyInput{}); return ok }(),
 	} {
 		if ok {
 			t.Error(name, "uses the Ferry client")

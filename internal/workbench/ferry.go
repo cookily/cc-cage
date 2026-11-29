@@ -71,10 +71,11 @@ func (s *Server) ferrySaveExits(input proxyInput, pauseVersion *uint64) error {
 				return err
 			}
 		}
-		err := s.changeProxy("refresh", proxyInput{ID: src.ID}, pauseVersion)
+		err := s.changeProxy("refresh", proxyInput{ID: src.ID, viaFerry: true}, pauseVersion)
 		s.ferryRememberSource(src.ID)
 		return err
 	}
+	input.viaFerry = true
 	if err := s.changeProxy("import", input, pauseVersion); err != nil {
 		return err
 	}
@@ -603,9 +604,15 @@ func ferryHopEndpoint(p managedproxy.Store, route string, active func(group stri
 	return p.NodeEndpoint(p.Chain[len(p.Chain)-2])
 }
 
-// ferrySourceClient is the client for an update of the Ferry source.
-func (s *Server) ferrySourceClient(action string, p managedproxy.Store, index int, host bool) (*http.Client, bool) {
-	if action != "refresh" || host || index < 0 || ferrySourceIndex(p, loadFerryState(s.profile)) != index {
+// ferrySourceClient is the client for the Ferry source: its import and
+// updates at a sign-in (viaFerry) and its later updates. host_download
+// (the 「通过主机网络更新」 tool) still uses this computer's network.
+func (s *Server) ferrySourceClient(action string, p managedproxy.Store, index int, in proxyInput) (*http.Client, bool) {
+	if in.HostDownload {
+		return nil, false
+	}
+	known := action == "refresh" && index >= 0 && ferrySourceIndex(p, loadFerryState(s.profile)) == index
+	if !in.viaFerry && !known {
 		return nil, false
 	}
 	client, err := s.ferryHopClient()

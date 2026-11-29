@@ -53,6 +53,10 @@ type proxyInput struct {
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`
+	// viaFerry marks an import or update Cage makes for its Ferry sign-in:
+	// the subscription is fetched through the relay hop, like the sign-in,
+	// since this computer's network may not reach Ferry.
+	viaFerry bool
 }
 
 func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
@@ -511,7 +515,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			// subscription over this computer's network unless the user chose
 			// the selected node (and one is applied). host_download forces
 			// this computer's network, as the 「通过主机网络更新」 tool does.
-			client, viaRelay := s.ferrySourceClient(action, p, index, in.HostDownload)
+			client, viaRelay := s.ferrySourceClient(action, p, index, in)
 			viaHost := false
 			var e error
 			if !viaRelay {
