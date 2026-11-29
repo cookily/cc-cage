@@ -76,25 +76,28 @@ func physicalLinkAt(sysRoot, name string, depth int) bool {
 }
 
 func selectLinuxPhysicalInterface(routes string, usable map[string]bool) (string, error) {
-	selected := ""
-	var best uint64
+	candidates := map[string]*uplink{}
+	for name := range usable {
+		candidates[name] = &uplink{Name: name, Physical: true, IPv4: true}
+	}
 	for _, line := range strings.Split(routes, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 8 || !usable[fields[0]] || fields[1] != "00000000" || fields[7] != "00000000" {
+		if len(fields) < 8 || fields[1] != "00000000" || fields[7] != "00000000" {
 			continue
 		}
+		c := candidates[fields[0]]
 		flags, flagErr := strconv.ParseUint(fields[3], 16, 32)
 		metric, metricErr := strconv.ParseUint(fields[6], 10, 64)
 		// Require an active default route; reject unreachable routes.
-		if flagErr != nil || metricErr != nil || flags&1 == 0 || flags&0x200 != 0 {
+		if c == nil || flagErr != nil || metricErr != nil || flags&1 == 0 || flags&0x200 != 0 {
 			continue
 		}
-		if selected == "" || metric < best || metric == best && fields[0] < selected {
-			selected, best = fields[0], metric
+		if !c.Routed || metric < c.Metric {
+			c.Routed, c.Metric = true, metric
 		}
 	}
-	if selected == "" {
-		return "", usererror.Because("原因是找不到带 IPv4 默认路由的网卡", "连接网络后重试", nil)
+	if name, ok := bestUplink(candidates); ok {
+		return name, nil
 	}
-	return selected, nil
+	return "", usererror.Because("原因是找不到带 IPv4 默认路由的网卡", "连接网络后重试", nil)
 }

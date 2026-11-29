@@ -92,17 +92,17 @@ func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool
 	if strings.TrimSpace(nwi) == "" {
 		return "", errors.New("无法读取系统网络状态，请检查主机网络或重启 Cage lite 后重试")
 	}
-	physical := map[string]bool{}
+	candidates := map[string]*uplink{}
 	for _, line := range strings.Split(hardware, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "Device:" && usable[fields[1]] && !isVirtualMACInterface(fields[1]) {
-			physical[fields[1]] = true
+		if len(fields) == 2 && fields[0] == "Device:" {
+			candidates[fields[1]] = &uplink{Name: fields[1], Physical: !isVirtualMACInterface(fields[1]), IPv4: usable[fields[1]]}
 		}
 	}
 	// scutil lists interfaces in network priority order. Only its reachable
 	// IPv4 section is relevant to the proxy's IPv4 infrastructure transport.
-	inIPv4, candidate := false, ""
-	reachable := []string{}
+	inIPv4, listed := false, ""
+	position := uint64(0)
 	for _, line := range strings.Split(nwi, "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "IPv4 network interface information") {
@@ -115,24 +115,24 @@ func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool
 		}
 		fields := strings.Fields(line)
 		if len(fields) >= 3 && fields[1] == ":" && fields[2] == "flags" {
-			candidate = fields[0]
+			listed = fields[0]
 		}
-		if strings.HasPrefix(line, "reach") && strings.Contains(line, "(Reachable)") && physical[candidate] {
-			reachable = append(reachable, candidate)
+		if c := candidates[listed]; c != nil && !c.Routed && strings.HasPrefix(line, "reach") && strings.Contains(line, "(Reachable)") {
+			position++
+			c.Routed, c.Metric = true, position
 		}
 	}
+	// The interface of the default route comes before the priority order.
 	for _, line := range strings.Split(route, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && fields[0] == "interface:" {
-			for _, name := range reachable {
-				if fields[1] == name {
-					return name, nil
-				}
+			if c := candidates[fields[1]]; c != nil {
+				c.Metric = 0
 			}
 		}
 	}
-	if len(reachable) > 0 {
-		return reachable[0], nil
+	if name, ok := bestUplink(candidates); ok {
+		return name, nil
 	}
 	return "", usererror.Because("原因是找不到可用的物理 IPv4 网卡", "连接网络后重试", nil)
 }
