@@ -88,13 +88,9 @@ func (s *Server) accountAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "两次密码不一致", 400)
 			return
 		}
-		// Signed in to Ferry: Ferry keeps the employee's password for the
-		// console, so it changes there first; offline, it does not change.
-		if err = s.account.checkPassword(input.OldPassword, input.Password); err == nil {
-			if err = s.ferryChangePassword(r.Context(), input.OldPassword, input.Password); err == nil {
-				err = s.account.changePassword(input.OldPassword, input.Password)
-			}
-		}
+		// The Cage password is this computer's own; Ferry's is separate
+		// (2026-11-30) and is not changed here.
+		err = s.account.changePassword(input.OldPassword, input.Password)
 	case "lock":
 		err = s.account.lockAccess(false)
 	case "suspend":

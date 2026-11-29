@@ -27,8 +27,12 @@ import (
 // Ferry console shows the computer online, its Cage version and its exit.
 // Ferry ends a session when an administrator signs the computer out, resets
 // the employee's password, or after 30 days without a report; the card then
-// says 「Ferry 登录已失效」. Everything goes through the relay hop
-// (ferryClientFor): Ferry cannot be reached directly from China.
+// says 「Ferry 登录已失效」. The exits do not depend on the session (Ferry
+// checks only the account: on, not expired, traffic left), so an ended
+// session, or Ferry out of reach, never stops the proxy. The Cage password
+// is Cage's own and Ferry's is separate (2026-11-30): nothing syncs them.
+// Everything goes through the relay hop (ferryClientFor): Ferry cannot be
+// reached directly from China.
 
 // ferryDeviceRaw gives the system's machine ID. Tests replace it.
 var ferryDeviceRaw = machineID
@@ -210,57 +214,6 @@ func (s *Server) ferryLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ferryStatus(w, r)
 }
-
-// ferryChangePassword changes the employee's password in Ferry first when
-// this computer is signed in to Ferry, so the Ferry console always shows the
-// password the employee uses in Cage. Keeping the session keeps this
-// computer signed in; Ferry ends the employee's other computers. Offline,
-// the password is not changed.
-func (s *Server) ferryChangePassword(ctx context.Context, oldPassword, newPassword string) error {
-	state := loadFerryState(s.profile)
-	if state.Session == "" || state.Server == "" || state.User == "" {
-		return nil
-	}
-	endpoint, err := ferryEndpoint(state.Server, "cage/v1/password")
-	if err != nil {
-		return err
-	}
-	client, err := ferryClientFor(s)
-	if err != nil {
-		return errFerryPasswordOffline
-	}
-	body, _ := json.Marshal(map[string]string{"username": state.User, "password": oldPassword, "new_password": newPassword})
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	status, raw, err := ferryRequest(ctx, client, endpoint, state.Session, body)
-	if err != nil {
-		return errFerryPasswordOffline
-	}
-	if status == http.StatusOK {
-		return nil
-	}
-	var answer struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(raw, &answer)
-	switch {
-	case answer.Error == "bad_user_password":
-		return errors.New("新密码不符合 Ferry 的要求，需要至少 8 个字符")
-	case status == http.StatusUnauthorized:
-		return errors.New("Ferry 不接受当前密码，Cage 密码和 Ferry 密码不一致")
-	case answer.Error == "disabled":
-		return errors.New("Ferry 账号已停用，暂时不能修改密码")
-	case answer.Error == "expired":
-		return errors.New("Ferry 账号已过期，暂时不能修改密码")
-	case status == http.StatusTooManyRequests:
-		return errors.New("Ferry 尝试次数过多，请稍后再试")
-	case status == http.StatusConflict:
-		return errors.New("Ferry 密码已被管理员修改，请先重新登录 Ferry")
-	}
-	return ferryStatusError(status, raw)
-}
-
-var errFerryPasswordOffline = errors.New("连不上 Ferry，暂时不能修改密码")
 
 // ferryFailureTools: a failure of the route itself (usererror.Failure.Route:
 // the exit probe, the terminal channel) while the route ends at a Ferry exit

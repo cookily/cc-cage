@@ -15,7 +15,7 @@ import (
 	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
-// sessionFerry answers login, heartbeat, logout and password like Ferry does
+// sessionFerry answers login, heartbeat and logout like Ferry does
 // since sessions (2026-11-29).
 type sessionFerry struct {
 	*httptest.Server
@@ -25,8 +25,6 @@ type sessionFerry struct {
 	beat      map[string]any
 	beatReply func(w http.ResponseWriter)
 	logouts   int
-	password  map[string]string
-	pwReply   func(w http.ResponseWriter)
 }
 
 func newSessionFerry(t *testing.T) *sessionFerry {
@@ -50,9 +48,6 @@ func newSessionFerry(t *testing.T) *sessionFerry {
 		case "/cage/v1/logout":
 			f.logouts++
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "/cage/v1/password":
-			_ = json.NewDecoder(r.Body).Decode(&f.password)
-			f.pwReply(w)
 		default:
 			http.NotFound(w, r)
 		}
@@ -263,49 +258,6 @@ func TestFerryLogoutForgetsTheSession(t *testing.T) {
 	got := loadFerryState(s.profile)
 	if rec.Code != http.StatusOK || f.logouts != 1 || f.bearer[0] != "Bearer session-2" || got.Session != "" || got.SessionEnded || len(got.Exits) != 1 {
 		t.Fatalf("%d %d %v %+v", rec.Code, f.logouts, f.bearer, got)
-	}
-}
-
-// Signed in, a new password goes to Ferry first and keeps this computer's
-// session; Ferry's refusals are said in words; not signed in, nothing is sent.
-func TestFerryPasswordChangeGoesToFerryFirst(t *testing.T) {
-	f := newSessionFerry(t)
-	s := &Server{profile: t.TempDir()}
-	if err := s.ferryChangePassword(context.Background(), "old password", "new password"); err != nil || len(f.bearer) != 0 {
-		t.Fatal("not signed in", err, f.bearer)
-	}
-	if err := saveFerryState(s.profile, ferryState{Server: f.URL, User: "张三", Session: "session-2"}); err != nil {
-		t.Fatal(err)
-	}
-	f.pwReply = func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"ok":true}`)) }
-	if err := s.ferryChangePassword(context.Background(), "old password", "new password"); err != nil {
-		t.Fatal(err)
-	}
-	if f.bearer[0] != "Bearer session-2" || f.password["username"] != "张三" || f.password["password"] != "old password" || f.password["new_password"] != "new password" {
-		t.Fatalf("%v %v", f.bearer, f.password)
-	}
-	for _, tc := range []struct {
-		status int
-		code   string
-		want   string
-	}{
-		{400, "bad_user_password", "新密码不符合 Ferry 的要求，需要至少 8 个字符"},
-		{401, "bad_login", "Ferry 不接受当前密码，Cage 密码和 Ferry 密码不一致"},
-		{403, "disabled", "Ferry 账号已停用，暂时不能修改密码"},
-		{429, "rate_limited", "Ferry 尝试次数过多，请稍后再试"},
-		{409, "changed", "Ferry 密码已被管理员修改，请先重新登录 Ferry"},
-	} {
-		f.pwReply = func(w http.ResponseWriter) {
-			w.WriteHeader(tc.status)
-			_, _ = w.Write([]byte(`{"error":"` + tc.code + `"}`))
-		}
-		if err := s.ferryChangePassword(context.Background(), "old password", "new password"); err == nil || err.Error() != tc.want {
-			t.Errorf("%s: %v", tc.code, err)
-		}
-	}
-	f.Close()
-	if err := s.ferryChangePassword(context.Background(), "old password", "new password"); err != errFerryPasswordOffline {
-		t.Fatal("offline", err)
 	}
 }
 
