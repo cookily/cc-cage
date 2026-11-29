@@ -233,17 +233,19 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		}
 		return "", probeReality(hop, ErrRealityAuthFailed)
 	}
-	if coreInterfaceDialRefused(probeStarted) {
-		// The services only see the EOF that follows the refused dial, which
-		// looks like a handshake or DNS problem but is neither.
-		return "", probeInterfaceRefused(ErrInterfaceDialRefused)
-	}
 	if allSchemeMismatch {
 		// A plain HTTP answer proves the node is reachable, so the
 		// connectivity check and the ClientHello hints would not help. Trojan
 		// and similar servers hand unauthenticated or unparsable streams to a
 		// fallback web server, which produces exactly this answer.
 		return "", probeSchemeMismatch(failures, errors.Join(ErrTLSHandshakeFailed, http.ErrSchemeMismatch))
+	}
+	if !allTimedOut && coreInterfaceDialRefused(probeStarted) {
+		// The services only see the EOF that follows the refused dial, which
+		// looks like a handshake or DNS problem but is neither. A refused
+		// dial ends at once, so requests that all timed out or got an HTTP
+		// answer were not refused, whatever else the core logged meanwhile.
+		return "", probeInterfaceRefused(ErrInterfaceDialRefused)
 	}
 	if allTLSHandshakeFailed && !allTimedOut {
 		// The bundled core grants a SOCKS5 CONNECT before it dials the node,
