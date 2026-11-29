@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ChevronLeft, CircleHelp, Settings, X } from "lucide-react";
 import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
@@ -170,14 +170,38 @@ const RELAY_IS_FERRY = "前置订阅不能用 Ferry 的订阅链接";
 // address is preset; the gear shows it.
 //
 // With an account already there (inline, the 「从 Ferry 导入」 card of the proxy
-// settings), the same pages run without the account: a relay subscription
-// imported before is used again unless replaced, and the Ferry source is
-// updated in place.
+// settings), the same pages run without the account. Either way what was
+// filled in before is kept (user, 2026-11-30): the relay subscription imported
+// before is used again unless replaced (only its host is shown: the link is a
+// credential), and the Ferry address and user name last typed come from
+// ferry.json (last_server, last_user). The password never is.
+// The Ferry source is updated in place.
 export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, onManual, onDone, inline = false, known = {}, relaySource = null }) {
   const tr = useTranslation();
-  const [page, setPage] = useState(inline && relaySource ? "login" : "relay");
-  const [form, setForm] = useState({ server: known.server || FERRY_SERVER, username: inline ? known.user || account?.username || "" : "", password: "", relay: "" });
-  const [showServer, setShowServer] = useState(!httpsAddress(known.server || FERRY_SERVER));
+  const [page, setPage] = useState(relaySource ? "login" : "relay");
+  const typedServer = known.last_server || known.server || FERRY_SERVER;
+  const [form, setForm] = useState({ server: typedServer, username: known.last_user || known.user || (inline ? account?.username || "" : ""), password: "", relay: "" });
+  const [showServer, setShowServer] = useState(!httpsAddress(typedServer));
+  // The first run reads what it kept itself (the card passes it in): the
+  // backend answers these before the account exists (firstRunRoute).
+  const [loaded, setLoaded] = useState(null);
+  const keptRelay = relaySource || loaded?.relay || null;
+  useEffect(() => {
+    if (inline) return undefined;
+    let live = true;
+    Promise.all([api("/ferry").catch(() => ({})), api("/proxy").catch(() => ({}))]).then(([ferry, proxy]) => {
+      if (!live) return;
+      const relay = (proxy?.sources || []).find((source) => source.name === RELAY_SOURCE && source.remote && source.nodes?.length) || null;
+      setLoaded({ relay });
+      setForm((current) => ({
+        ...current,
+        server: current.server === FERRY_SERVER && ferry?.last_server ? ferry.last_server : current.server,
+        username: current.username || ferry?.last_user || "",
+      }));
+      if (relay) setPage((current) => (current === "relay" ? "login" : current));
+    });
+    return () => { live = false; };
+  }, [inline]);
   const [remember, setRemember] = useState(true);
   const [states, setStates] = useState({});
   const [running, setRunning] = useState("");
@@ -190,7 +214,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
   const serverValid = httpsAddress(form.server);
   // Inline, an empty field keeps the relay subscription imported before.
   const relayIsFerry = Boolean(form.relay.trim()) && ferryOwnLink(form.relay, form.server);
-  const relayValid = httpsAddress(form.relay) && !relayIsFerry || inline && Boolean(relaySource) && !form.relay.trim();
+  const relayValid = httpsAddress(form.relay) && !relayIsFerry || Boolean(keptRelay) && !form.relay.trim();
   const stepList = inline ? STEPS.filter(([key]) => key !== "account") : STEPS;
   const loginValid = form.username.trim() && [...form.username.trim()].length <= 40 && [...form.password].length >= 8;
   const firstRunAccount = !inline && !account?.exists;
@@ -215,7 +239,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       const url = form.relay.trim();
       // The relay imported before — by this run, or before the inline card —
       // gets the new link in place instead of a second copy.
-      const kept = ctx.relaySource || (inline ? relaySource : null);
+      const kept = ctx.relaySource || keptRelay;
       if (kept) {
         if (url) {
           await proxyJob("edit", { id: kept.id, name: kept.name, url, interval_hours: kept.interval_hours || 24 });
@@ -459,7 +483,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
   // before. Once the first run made the account there is no first screen to
   // return to: the relay page (修改 after the chain failed) goes back to the
   // steps.
-  const relayKept = inline && relaySource;
+  const relayKept = Boolean(keptRelay);
   let back = null;
   if (page === "relay") back = accountMade ? { onClick: () => { setError(""); setPage("run"); } } : relayKept ? { onClick: () => setPage("login") } : onBack && { close: inline, onClick: onBack };
   else if (page === "login") back = relayKept ? { close: true, onClick: onBack } : { onClick: () => { setError(""); setPage("relay"); } };
@@ -478,7 +502,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
     onSubmit: submitRelay,
     body: <>
       <label className="account-field">{tr("前置订阅")}
-        <input autoFocus type="url" inputMode="url" spellCheck={false} readOnly={busy} aria-invalid={relayIsFerry || Boolean(error && !busy)} placeholder={inline && relaySource?.host ? relaySource.host : "https://"} {...field("relay")} />
+        <input autoFocus type="url" inputMode="url" spellCheck={false} readOnly={busy} aria-invalid={relayIsFerry || Boolean(error && !busy)} placeholder={keptRelay?.host || "https://"} {...field("relay")} />
       </label>
       {relayIsFerry && <p className="account-error" role="alert">{tr(RELAY_IS_FERRY)}</p>}
     </>,
@@ -500,8 +524,9 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
           </p>
         ) : relayKept && (
           <p className="ferry-relay-line">
-            <span className="ferry-muted">{tr("前置订阅")}</span>
-            <span>{relaySource?.host || relaySource?.name}</span>
+            <StatusIcon state="done" size={16} />
+            <span>{tr("已导入前置订阅")}</span>
+            <span className="ferry-muted">· {keptRelay.host || keptRelay.name} · {tr("{0} 个节点", keptRelay.nodes?.length || 0)}</span>
             <button type="button" className="text-button" disabled={busy} onClick={() => setPage("relay")}>{tr("更换")}</button>
           </p>
         )}

@@ -6452,5 +6452,6 @@
   "Cage 把前置和 Ferry 出口连成一条代理链：先到前置，再到出口。网站看到的是 Ferry 出口的 IP 和地区。": "Cage joins the relay and a Ferry exit into a proxy chain: first the relay, then the exit. Websites see the Ferry exit's IP address and region.",
   "会逐个尝试「前置 → 出口」的组合，实际测到出口才算通过。优先用和出口同一地区的前置；没有的话用最近地区的前置，并比较整条链路的延迟。": "Each relay → exit pair is tried and must actually reach the exit. A relay in the exit's region comes first; without one, the nearest region's relays, comparing the delay of the whole chain.",
   "代理已经配置好：前置负责连出去，出口决定网站看到的 IP 和地区。": "The proxy is set up: the relay gets out, the exit decides the IP address and region websites see.",
-  "之后可以在「设置 → 网络与代理」查看或更换。点「继续」进入环境安装。": "You can view or change it later in Settings → Network & proxy. Continue goes on to installing the environment."
+  "之后可以在「设置 → 网络与代理」查看或更换。点「继续」进入环境安装。": "You can view or change it later in Settings → Network & proxy. Continue goes on to installing the environment.",
+  "已导入前置订阅": "Relay subscription imported"
 }

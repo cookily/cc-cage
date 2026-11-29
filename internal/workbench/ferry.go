@@ -266,6 +266,11 @@ type ferryState struct {
 	ExitsRev string `json:"exits_rev,omitempty"`
 	// DeviceSeed stands in for a machine ID the system does not have.
 	DeviceSeed string `json:"device_seed,omitempty"`
+	// LastServer and LastUser are what was last typed to sign in, kept even
+	// when the sign-in failed or the page was left, so the Ferry pages open
+	// with them filled in (user, 2026-11-30). Never the password.
+	LastServer string `json:"last_server,omitempty"`
+	LastUser   string `json:"last_user,omitempty"`
 }
 
 func loadFerryState(profile string) ferryState {
@@ -308,7 +313,15 @@ func (s *Server) ferryStatus(w http.ResponseWriter, r *http.Request) {
 	if exits == nil {
 		exits = []ferryExit{}
 	}
+	lastServer, lastUser := state.LastServer, state.LastUser
+	if lastServer == "" {
+		lastServer = state.Server
+	}
+	if lastUser == "" {
+		lastUser = state.User
+	}
 	jsonReply(w, map[string]any{"server": state.Server, "user": state.User, "exits": exits, "source": state.Source,
+		"last_server": lastServer, "last_user": lastUser,
 		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice(),
 		"exit_ok": s.ferryExitState()})
 }
@@ -353,6 +366,7 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in, 64<<10) {
 		return
 	}
+	s.ferryRememberTyped(in.Server, in.Username)
 	reply, err := s.ferrySignIn(r.Context(), in.Server, in.Username, in.Password)
 	if err != nil {
 		var fe *ferryError
@@ -397,6 +411,24 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, map[string]any{"job": job, "user": reply.User, "source": ferrySourceName, "exits": reply.Exits})
+}
+
+// ferryRememberTyped keeps the address and user name of a sign-in before it
+// is tried (LastServer, LastUser): what a sane form would send, nothing else.
+func (s *Server) ferryRememberTyped(server, username string) {
+	server, username = strings.TrimSpace(server), strings.TrimSpace(username)
+	if _, err := ferryEndpoint(server, "cage/v1/login"); err != nil || username == "" || utf8.RuneCountInString(username) > 40 {
+		return
+	}
+	if _, err := s.ferryUpdateState(func(state *ferryState) bool {
+		if state.LastServer == server && state.LastUser == username {
+			return false
+		}
+		state.LastServer, state.LastUser = server, username
+		return true
+	}); err != nil {
+		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
+	}
 }
 
 // ferryRelaySourceName is the name the Ferry steps import the relay

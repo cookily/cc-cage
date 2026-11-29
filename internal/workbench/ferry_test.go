@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -159,9 +160,20 @@ func TestFerryLoginAPIImportsTheExitsWithoutShowingTheLink(t *testing.T) {
 	if imported.Name != "Ferry" || imported.URL != ferryTestSub || imported.Interval != 12 || imported.HostDownload || imported.Content != "" {
 		t.Fatalf("exits not imported as a refreshed subscription through the route: %+v", imported)
 	}
-	w = request(s, "POST", "/api/ferry/login", s.origin, `{"server":"`+f.URL+`/base","username":"张三","password":"wrong"}`, true)
+	w = request(s, "POST", "/api/ferry/login", s.origin, `{"server":"`+f.URL+`/base","username":"李四","password":"wrong"}`, true)
 	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "Ferry 用户名或密码错误") {
 		t.Fatal(w.Code, w.Body.String())
+	}
+	// What was typed is kept for the next visit, even when the sign-in
+	// failed; the user signed in stays the one Ferry accepted. No password.
+	rec := httptest.NewRecorder()
+	s.ferryStatus(rec, httptest.NewRequest(http.MethodGet, "/api/ferry", nil))
+	var status map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil || status["last_user"] != "李四" || status["last_server"] != f.URL+"/base" || status["user"] != "张三" {
+		t.Fatalf("%v %v", status, err)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(s.profile, "ferry.json")); strings.Contains(string(raw), "wrong") || strings.Contains(string(raw), "correct horse") {
+		t.Fatal("a password was kept:", string(raw))
 	}
 }
 
