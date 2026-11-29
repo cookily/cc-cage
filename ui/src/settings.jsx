@@ -30,7 +30,7 @@ import "./settings.css";
 import { SafetyMessage } from "./safety-message";
 import { FailureCard } from "./failure-card";
 import { failureOf } from "./failure-text.mjs";
-import { reapplyNode, recheckNetwork, settleJob } from "./failure-flows.mjs";
+import { reapplyNode, recheckNetwork, restoreFerry, settleJob } from "./failure-flows.mjs";
 import { SettingsSubmitBar } from "./settings-submit-bar";
 import { RouteText } from "./route-text";
 import { useSidebarEdge } from "./sidebar-edge.mjs";
@@ -254,6 +254,7 @@ export function SettingsPanel({
     }
     if (name === "settings:dns") return openDNS();
     if (name === "settings:network") return setSection("network");
+    if (name === "ferry-restore") return restoreFerry(api);
     if (name === "settings:project" || name === "settings:resources") return setSection("project");
     if (name === "reapply") return reapplyNode(api);
     if (name === "recheck") return recheckNetwork(api);

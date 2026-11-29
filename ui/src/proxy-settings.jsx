@@ -38,7 +38,7 @@ import { usePrivacyMask } from "./privacy-mask.mjs";
 import { isSourceFormDirty } from "./proxy-source-form.mjs";
 import { FailureCard } from "./failure-card";
 import { failureOf } from "./failure-text.mjs";
-import { enableClientHelloSplit, openSettingsSection, restartEnvironment } from "./failure-flows.mjs";
+import { enableClientHelloSplit, openSettingsSection, restartEnvironment, restoreFerry } from "./failure-flows.mjs";
 import { StatusIcon } from "./status-icon";
 import { ProxyRouteEditor } from "./proxy-route-editor";
 import { groupRange, groupValid, hopsFromProxy, isGroup, routeBody, routeKey, toggleNode } from "./relay-group.mjs";
@@ -597,6 +597,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     if ((name === "refresh" || name === "refresh-host") && failure?.target && !(await mutate("refresh", { id: failure.target, host_download: name === "refresh-host" }))) throw new Error("refresh");
     if (name === "refresh-host" && !failure?.target && form) { setForm({ ...form, host_download: true }); return submit(); }
     if (name === "split-retry") { await enableClientHelloSplit(api); return reload(); }
+    if (name === "ferry-restore") { await restoreFerry(api); return reload(); }
     if (name === "settings:dns") return openSettingsSection("dns");
     if (onTool) return onTool(name);
     throw new Error(name);

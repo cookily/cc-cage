@@ -4,7 +4,7 @@ import { api } from "./api";
 import { useAccount } from "./account";
 import { FerryMark, FerrySetup, RELAY_SOURCE } from "./ferry-setup.jsx";
 import { exitRegion } from "./relay-pick.mjs";
-import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { restoreFerryChain } from "./ferry-chain.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { hopsFromProxy, isGroup } from "./relay-group.mjs";
@@ -26,7 +26,7 @@ async function proxyJob(action, input, tr) {
     const current = (await api("/status")).job;
     if (current?.id !== job.id) throw new Error(tr("操作已被其他任务替代，请查看当前状态"));
     if (!current.running) {
-      if (current.error) throw new Error(current.error);
+      if (current.error) throw Object.assign(new Error(current.error), { jobEnded: true });
       return current;
     }
   }
@@ -66,33 +66,19 @@ export function FerryImport({ proxy, busy, onChanged }) {
   // or expired (ferry_session.go); the subscription's expiry says so too.
   const sessionEnded = Boolean(known?.session_ended);
   const expired = Boolean(ferrySource && usageExpired(ferrySource.usage)) || Boolean(known?.account_off);
-  const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion));
+  // The Ferry exit the exit watcher could not reach (known.exit_ok false):
+  // restore tries the other pairs, Shadowsocks among them.
+  const exitDown = Boolean(exitNode && known?.exit_ok === false);
+  const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion || exitDown));
 
   const restore = async () => {
     if (working) return;
     setWorking(true);
     setError("");
     try {
-      const ids = relaySource.nodes.filter((node) => !node.blocked_reason).map((node) => node.id).slice(0, 300);
-      if (!ids.length) throw new Error(tr("前置订阅没有可用节点"));
-      // Measuring needs the core: apply a relay node first when it is stopped.
-      if (!proxy.running) await proxyJob("select", { node_id: ids[0] }, tr);
-      const measured = await api("/proxy/delay", { node_ids: ids });
-      // The exit in use first, then Ferry's order; each pair is tried through
-      // to the exit before it is kept (ferry-chain.mjs).
-      const ordered = orderedExits(ferrySource.nodes, exits, exitNode);
-      if (!ordered.length) throw new Error(tr("Ferry 账号没有可用出口"));
-      const pairs = chainCandidates({ exits: ordered, candidates: relaySource.nodes, results: measured.results || [] });
-      if (!pairs.length) throw new Error(tr("前置订阅没有可用节点"));
-      const chosen = await applyWorkingChain({
-        pairs,
-        apply: ({ relay, exit }) => proxyJob("route", { node_ids: [relay.node.id, exit.id] }, tr),
-        probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
-      });
-      if (!chosen) {
-        await proxyJob("select", { node_id: pairs[0].relay.node.id }, tr);
-        throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
-      }
+      // The relay and exit pairs already imported, the exit in use first,
+      // each tried through to the exit (ferry-chain.mjs): no password.
+      await restoreFerryChain(api, (action, input) => proxyJob(action, input, tr));
       await onChanged?.();
     } catch (e) {
       setError(e.message);
@@ -133,7 +119,7 @@ export function FerryImport({ proxy, busy, onChanged }) {
         <div className="ferry-import-tools">
           {canRestore && (
             <button type="button" disabled={busy || working} onClick={restore}>
-              {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode ? "重新选择前置" : "恢复")}
+              {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode && !exitDown ? "重新选择前置" : "恢复")}
             </button>
           )}
           {known?.signed_in && <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>}

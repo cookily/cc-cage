@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
 // sessionFerry answers login, heartbeat, logout and password like Ferry does
@@ -254,5 +255,39 @@ func TestFerryRelayCannotBeFerrysOwnSubscription(t *testing.T) {
 	}
 	if ferryRelayIsFerry(p, "https://kova.example.com/sub/b?f=cage") {
 		t.Fatal("another port is another server")
+	}
+}
+
+// A network failure on a Ferry route first offers 「恢复 Ferry 代理链」:
+// reapplying the same chain would fail the same way. Other failures, and
+// other routes, keep their own tools.
+func TestFerryRestoreIsOfferedForNetworkFailuresOnAFerryRoute(t *testing.T) {
+	s, p := ferryChainProfile(t)
+	reality := func() *usererror.Failure {
+		return usererror.Fail("联网检查", "原因是终端检测通道未能确认（检测通道 HTTP 503，内部检测代理节点 REALITY 认证失败）", "重新应用节点", nil, usererror.ToolReapply, usererror.ToolDiagnostics)
+	}
+	f := reality()
+	s.ferryFailureTools(f)
+	if f.Next != "恢复 Ferry 代理链" || len(f.Tools) != 3 || f.Tools[0] != usererror.ToolFerryRestore || f.Tools[1] != usererror.ToolReapply {
+		t.Fatalf("%+v", f)
+	}
+	s.ferryFailureTools(f)
+	if len(f.Tools) != 3 {
+		t.Fatal("offered twice", f.Tools)
+	}
+	other := usererror.Fail("打开 Claude Desktop", "原因是没有响应", "重新打开", nil, usererror.ToolReopenDesktop)
+	s.ferryFailureTools(other)
+	if other.Tools[0] != usererror.ToolReopenDesktop || other.Next != "重新打开" {
+		t.Fatalf("%+v", other)
+	}
+	// The user's own exit: not Ferry's chain.
+	p.Chain, p.Selected = nil, p.Chain[0]
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	f = reality()
+	s.ferryFailureTools(f)
+	if f.Tools[0] != usererror.ToolReapply {
+		t.Fatalf("%+v", f)
 	}
 }

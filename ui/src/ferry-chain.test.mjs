@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { applyWorkingChain, chainCandidates, orderedExits, restoreFerryChain } from "./ferry-chain.mjs";
 
 // The customer's case (2026-11-29): Ferry lists its VLESS exit first, which
 // no paid airport node carries; the Shadowsocks exit works.
@@ -62,4 +62,46 @@ test("no working pair gives null after trying them all; a failed apply stops the
   assert.equal(await applyWorkingChain({ pairs, apply: async () => tries++, probe: async () => { throw new Error("x"); } }), null);
   assert.equal(tries, pairs.length);
   await assert.rejects(applyWorkingChain({ pairs, apply: async () => { throw new Error("任务被占用"); }, probe: async () => {} }), /任务被占用/);
+});
+
+test("an apply job that ran and failed (its network check) is that pair's failure", async () => {
+  const pairs = chainCandidates({ exits: orderedExits(ferryNodes, ferryExits), candidates: relays, results });
+  const chosen = await applyWorkingChain({
+    pairs,
+    apply: async ({ exit }) => { if (exit.id === "vless") throw Object.assign(new Error("联网检查未通过"), { jobEnded: true }); },
+    probe: async ({ exit }) => { if (exit.id === "vless") throw new Error("REALITY 认证失败"); },
+  });
+  assert.equal(chosen.exit.id, "ss");
+});
+
+// The restore without a password, on the customer's case: the VLESS exit in
+// use fails, the Shadowsocks one works.
+test("restoreFerryChain keeps the first pair that answers, the exit in use first", async () => {
+  const proxy = {
+    running: true, selected: "vless",
+    sources: [
+      { id: "r", name: "前置订阅", remote: true, nodes: relays },
+      { id: "f", name: "Ferry", remote: true, nodes: ferryNodes },
+    ],
+  };
+  const jobs = [];
+  const api = async (path, body) => {
+    if (path === "/proxy") return proxy;
+    if (path === "/ferry") return { source: "f", exits: ferryExits };
+    if (path === "/proxy/delay" && body.node_ids) return { results };
+    if (path === "/proxy/delay") {
+      if (body.node_id === "vless") throw new Error("测速失败：连接节点或前置失败");
+      return { delay: 300 };
+    }
+    throw new Error(path);
+  };
+  const chosen = await restoreFerryChain(api, async (action, input) => { jobs.push([action, ...(input.node_ids || [input.node_id])].join(" ")); });
+  assert.deepEqual(jobs, ["route au vless", "route au ss"]);
+  assert.equal(chosen.exit.id, "ss");
+
+  // Nothing answers: the best relay alone keeps the network, and it says so.
+  jobs.length = 0;
+  const dead = async (path, body) => (path === "/proxy/delay" && body.node_id ? Promise.reject(new Error("x")) : api(path, body));
+  await assert.rejects(restoreFerryChain(dead, async (action, input) => { jobs.push([action, ...(input.node_ids || [input.node_id])].join(" ")); }), /前置节点都连不上 Ferry 出口（试了 6 个组合）/);
+  assert.equal(jobs.at(-1), "select au");
 });

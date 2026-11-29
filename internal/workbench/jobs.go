@@ -62,9 +62,12 @@ type jobManager struct {
 	cancelBy     string
 	active       *jobExecution
 	afterSuccess func() error
-	closed       bool
-	workers      sync.WaitGroup
-	log          jobLog
+	// decorate adds to a failure what only the server knows (the Ferry
+	// restore tool). It must not call this manager or acquire Server.mu.
+	decorate func(*usererror.Failure)
+	closed   bool
+	workers  sync.WaitGroup
+	log      jobLog
 }
 
 // prepare runs synchronously only for a new admission. Neither prepare nor
@@ -240,6 +243,9 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 			copied := *failure
 			if m.state.Stage != jobName(m.state.Kind) {
 				copied.StuckAt(m.state.Stage)
+			}
+			if m.decorate != nil {
+				m.decorate(&copied)
 			}
 			m.state.Failure = &copied
 			err = &copied

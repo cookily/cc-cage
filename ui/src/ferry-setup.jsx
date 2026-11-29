@@ -4,7 +4,7 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
@@ -57,7 +57,7 @@ const STEPS = [
   ["exit", "导入出口"],
   ["chain", "组成代理链"],
 ];
-export const RELAY_SOURCE = "前置订阅";
+export { RELAY_SOURCE } from "./ferry-chain.mjs";
 const FERRY_SOURCE = "Ferry";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const httpsAddress = (value) => {
@@ -108,7 +108,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       const current = (await api("/status")).job;
       if (current?.id !== job.id) throw new Error(tr("操作已被其他任务替代，请查看当前状态"));
       if (!current.running) {
-        if (current.error) throw new Error(current.error);
+        if (current.error) throw Object.assign(new Error(current.error), { jobEnded: true });
         return current;
       }
     }

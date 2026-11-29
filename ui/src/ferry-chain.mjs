@@ -1,5 +1,9 @@
 import { exitRegion, pickRelay } from "./relay-pick.mjs";
 
+// RELAY_SOURCE is the name the Ferry steps import the relay subscription as
+// (the backend's ferryRelaySourceName).
+export const RELAY_SOURCE = "前置订阅";
+
 // A relay can reach the internet on its own and still not carry a Ferry exit:
 // an airport node may refuse the exit's port, or break its protocol (a VLESS
 // Reality exit behind some airport nodes, 2026-11-29). So a chain is applied
@@ -45,11 +49,17 @@ export function chainCandidates({ exits, candidates, results, maxRelays = 3, max
 }
 
 // applyWorkingChain applies each pair in turn and keeps the first whose exit
-// answers through its relay; null when none does. An apply that fails stops
-// the search: it is not a property of the pair.
+// answers through its relay; null when none does. An apply job that ran and
+// failed (jobEnded: with the environment running, the job checks the network
+// through the new chain) is that pair's failure; any other failure to apply
+// (another job running) stops the search.
 export async function applyWorkingChain({ pairs, apply, probe }) {
   for (const pair of pairs) {
-    await apply(pair);
+    try {
+      await apply(pair);
+    } catch (e) {
+      if (!e?.jobEnded) throw e;
+    }
     try {
       await probe(pair);
       return pair;
@@ -58,4 +68,38 @@ export async function applyWorkingChain({ pairs, apply, probe }) {
     }
   }
   return null;
+}
+
+// restoreFerryChain builds the Ferry chain again from the relay subscription
+// and the Ferry exits already imported, with no password: the relay nodes are
+// measured, and each relay → exit pair is applied and tried through to the
+// exit, the exit in use first. runJob(action, input) runs a proxy job and
+// waits for it, throwing with jobEnded set when the job itself failed.
+export async function restoreFerryChain(api, runJob) {
+  const [proxy, known] = await Promise.all([api("/proxy"), api("/ferry")]);
+  const sources = proxy?.sources || [];
+  const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
+  const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
+  if (!ferrySource) throw new Error("Ferry 账号没有可用出口");
+  const ids = (relaySource?.nodes || []).filter((node) => !node.blocked_reason).map((node) => node.id).slice(0, 300);
+  if (!ids.length) throw new Error("前置订阅没有可用节点");
+  // Measuring needs the core: apply a relay node first when it is stopped.
+  if (!proxy.running) await runJob("select", { node_id: ids[0] });
+  const measured = await api("/proxy/delay", { node_ids: ids });
+  const exitNode = ferrySource.nodes.find((node) => node.id === proxy.selected) || null;
+  const exits = orderedExits(ferrySource.nodes, known?.exits || [], exitNode);
+  if (!exits.length) throw new Error("Ferry 账号没有可用出口");
+  const pairs = chainCandidates({ exits, candidates: relaySource.nodes, results: measured.results || [] });
+  if (!pairs.length) throw new Error("前置订阅没有可用节点");
+  const chosen = await applyWorkingChain({
+    pairs,
+    apply: ({ relay, exit }) => runJob("route", { node_ids: [relay.node.id, exit.id] }),
+    probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+  });
+  if (!chosen) {
+    // Keep the network working through the best relay alone.
+    await runJob("select", { node_id: pairs[0].relay.node.id }).catch(() => {});
+    throw new Error(`前置节点都连不上 Ferry 出口（试了 ${pairs.length} 个组合）`);
+  }
+  return chosen;
 }

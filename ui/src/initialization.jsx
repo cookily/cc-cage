@@ -13,7 +13,7 @@ import { DiagnosticSettings } from "./diagnostics.jsx";
 import { InitializationDetails } from "./initialization-checks";
 import { StatusActivity } from "./status-activity";
 import { FailureCard } from "./failure-card";
-import { TOOL_CANCELED, enableClientHelloSplit, enableInstallTLS12, reapplyNode } from "./failure-flows.mjs";
+import { TOOL_CANCELED, enableClientHelloSplit, enableInstallTLS12, reapplyNode, restoreFerry } from "./failure-flows.mjs";
 import { Modal } from "./modal";
 import { SafetyMessage } from "./safety-message";
 import { needsEnvironmentRestart, needsProxySetup } from "./onboarding-state.mjs";
@@ -294,6 +294,7 @@ function Initialization({ initial, onComplete }) {
     if (name === "recheck") return checkNetwork();
     if (name === "reapply") await reapplyNode(setupApi);
     if (name === "split-retry") await enableClientHelloSplit(setupApi);
+    if (name === "ferry-restore") await restoreFerry(setupApi);
     if (name === "tls12-retry") return enableInstallTLS12(setupApi, install);
     return install();
   };

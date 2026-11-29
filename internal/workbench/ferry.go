@@ -294,7 +294,8 @@ func (s *Server) ferryStatus(w http.ResponseWriter, r *http.Request) {
 		exits = []ferryExit{}
 	}
 	jsonReply(w, map[string]any{"server": state.Server, "user": state.User, "exits": exits, "source": state.Source,
-		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice()})
+		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice(),
+		"exit_ok": s.ferryExitState()})
 }
 
 type ferryExit struct {
