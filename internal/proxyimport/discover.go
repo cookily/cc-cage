@@ -67,6 +67,9 @@ const (
 	// profiles/<id>.yaml. The root also holds Flutter state such as
 	// shared_preferences.json, which are not proxy configs (#943).
 	FlClash
+	// ClashMi is Clash Mi. profiles.json lists each profile by its file name
+	// under profiles/ and records the one in use as current_id.
+	ClashMi
 )
 
 const privateConfigError = "私有格式，无法导入；请改用服务商提供的 Clash/Mihomo 订阅"
@@ -142,6 +145,7 @@ func Locations(platform, home, dataHome, configHome string) []Location {
 			Location{"FlClash", filepath.Join(dataHome, "com.follow", "clash"), FlClash, ""},
 			Location{"FlClash for oixCloud", filepath.Join(dataHome, "com.oixcloud", "FlClash"), OixCloud, ""},
 			Location{"FlClash for oixCloud", filepath.Join(dataHome, "com.follow", "FlClash for oixCloud"), OixCloud, ""},
+			Location{"Clash Mi", filepath.Join(dataHome, "clashmi", "clashmi"), ClashMi, ""},
 			Location{"Clash / Mihomo", filepath.Join(home, ".config", "clash"), Plain, ""},
 			Location{"Clash Verge", filepath.Join(home, ".config", "clash-verge"), Verge, ""},
 			Location{"ShadowsocksR", filepath.Join(dataHome, "ShadowsocksR"), Plain, ""},
@@ -484,6 +488,44 @@ func Scan(locations []Location, key []byte) []Config {
 				count++
 				id := strings.TrimSuffix(file.Name(), filepath.Ext(file.Name()))
 				add(filepath.Join("profiles", file.Name()), "", file.Name(), "", selected != "" && id == selected)
+			}
+		case ClashMi:
+			data, err := readWithin(root, "profiles.json")
+			if err != nil {
+				continue
+			}
+			var index struct {
+				Current  string `json:"current_id"`
+				Profiles []struct {
+					ID     string `json:"id"`
+					Remark string `json:"remark"`
+					URL    string `json:"url"`
+				} `json:"profiles"`
+			}
+			if json.Unmarshal(data, &index) != nil || len(index.Profiles) == 0 {
+				continue
+			}
+			// Clash Mi uses its first profile when current_id names none.
+			current := index.Profiles[0].ID
+			for _, item := range index.Profiles {
+				if item.ID == index.Current {
+					current = item.ID
+					break
+				}
+			}
+			for i, item := range index.Profiles {
+				if i >= 64 {
+					break
+				}
+				ext := strings.ToLower(filepath.Ext(item.ID))
+				if filepath.Base(item.ID) != item.ID || strings.ContainsAny(item.ID, `/\\`) || (ext != ".yaml" && ext != ".yml") {
+					continue
+				}
+				name := item.Remark
+				if name == "" {
+					name = "已保存的配置"
+				}
+				add(filepath.Join("profiles", item.ID), "", name, item.URL, item.ID == current)
 			}
 		case Surge:
 			files, err := os.ReadDir(root)

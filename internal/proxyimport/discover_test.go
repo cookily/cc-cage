@@ -2,6 +2,7 @@ package proxyimport
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -238,6 +239,68 @@ func TestLocationsUsePlatformDataRoots(t *testing.T) {
 		}
 		if loc.Client == "Clash Verge" && loc.Directory != filepath.Join("/custom/config", "clash-verge") {
 			t.Fatal(loc)
+		}
+	}
+}
+
+func TestScanWindowsClashMiProfiles(t *testing.T) {
+	const index = `{"current_id":%q,"profiles":[
+  {"id":"1.yaml","remark":"机场 A","url":"https://sub.example/a?token=private-sub-token"},
+  {"id":"2.yaml","remark":"","url":""},
+  {"id":"..\\secret.yaml","remark":"escape"},
+  {"id":"../secret.yaml","remark":"escape"},
+  {"id":"setting.json","remark":"settings"},
+  {"id":"missing.yaml","remark":"missing"}]}`
+	scan := func(t *testing.T, current string) map[string]Config {
+		t.Helper()
+		data := t.TempDir()
+		root := filepath.Join(data, "clashmi", "clashmi")
+		writeConfig(t, root, "profiles.json", fmt.Sprintf(index, current))
+		writeConfig(t, root, "profiles/1.yaml", testNode)
+		writeConfig(t, root, "profiles/2.yaml", testNode)
+		writeConfig(t, root, "secret.yaml", testNode)
+		writeConfig(t, root, "setting.json", `{"proxies":[{"name":"not a profile","type":"socks5","server":"node.example.com","port":1080}]}`)
+		entries := Scan(Locations("windows", t.TempDir(), data, ""), []byte("session"))
+		got := map[string]Config{}
+		for _, e := range entries {
+			if e.Client != "Clash Mi" || e.Error != "" || e.Nodes != 1 {
+				t.Fatalf("unexpected Clash Mi entry: %s", mustJSON(t, entries))
+			}
+			got[e.Name] = e
+		}
+		if len(entries) != 2 || !got["机场 A"].Refreshable || got["机场 A"].URL != "https://sub.example/a?token=private-sub-token" || got["已保存的配置"].Refreshable {
+			t.Fatalf("expected the two profiles inside profiles/: %s", mustJSON(t, entries))
+		}
+		view := mustJSON(t, entries)
+		for _, secret := range []string{"private-sub-token", root} {
+			if strings.Contains(view, secret) {
+				t.Fatalf("display metadata leaked %q", secret)
+			}
+		}
+		return got
+	}
+	for _, test := range []struct{ name, current, want string }{
+		{"current id", "2.yaml", "已保存的配置"},
+		{"no current id", "", "机场 A"},
+		{"unknown id", "9.yaml", "机场 A"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for name, e := range scan(t, test.current) {
+				if e.Current != (name == test.want) {
+					t.Fatalf("%s current=%v, want current %q", name, e.Current, test.want)
+				}
+			}
+		})
+	}
+	for _, platform := range []string{"windows", "darwin", "linux"} {
+		found := false
+		for _, loc := range Locations(platform, "/home/person", "", "") {
+			if loc.Client == "Clash Mi" {
+				found = loc.Layout == ClashMi && loc.Directory == filepath.Join("/home/person", "AppData", "Roaming", "clashmi", "clashmi")
+			}
+		}
+		if found != (platform == "windows") {
+			t.Fatal("Clash Mi location on", platform, found)
 		}
 	}
 }
