@@ -288,10 +288,6 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
           <dd>{summary.relay}<span className="ferry-muted"> · {tr("{0} ms", summary.delay)}</span>{!summary.sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}</dd>
           <dt>{tr("出口")}</dt>
           <dd>{summary.exit}{summary.region && <span className="ferry-muted"> · {regionLabel(summary.region)}</span>}</dd>
-          {run.current.accountCreated && <>
-            <dt>{tr("Cage 密码")}</dt>
-            <dd>{tr("同 Ferry 密码")}</dd>
-          </>}
         </dl>
         <button className="primary account-submit" onClick={() => onDone()}>{tr(inline ? "完成" : "继续")}</button>
       </>,
