@@ -97,7 +97,7 @@ type Server struct {
 	tickets                                          map[string]time.Time
 	ticketScopes                                     map[string]ticketScope
 	browserControl                                   *browserClient
-	controlSession                                   guestSession
+	guestLink                                        guestLink
 	op                                               sync.Mutex
 	profile, configPath, exe, origin, token, session string
 	mu                                               sync.Mutex

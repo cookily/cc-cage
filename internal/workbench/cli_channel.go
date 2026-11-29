@@ -93,7 +93,7 @@ func (s *Server) installCLIChannel(ctx context.Context) error {
 	script := "exec /bin/bash -lc " + shellescape.Quote("exec "+cliChannelInstallCommand())
 	bundle := cliChannelBundle()
 	var err error
-	if reply, sent, runErr := s.controlSession.runInput(ctx, s.lifetimeContext(), s.guestSessionCommand, script, bundle, 64<<10); sent {
+	if reply, sent, runErr := s.link().shared(ctx, script, bundle, 64<<10); sent {
 		err = runErr
 		if err == nil && reply.code != 0 {
 			err = fmt.Errorf("exit status %d", reply.code)
@@ -218,7 +218,7 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 		// Session views and discovery run every few seconds for each terminal.
 		// The shared control connection avoids an SSH session and the user's
 		// shell startup per call; a request that was never sent uses its own.
-		reply, usedShared, runErr := s.controlSession.runInput(ctx, s.lifetimeContext(), s.guestSessionCommand, script, data, 4<<20)
+		reply, usedShared, runErr := s.link().shared(ctx, script, data, 4<<20)
 		sent = usedShared
 		if sent {
 			result.Write(reply.stdout)

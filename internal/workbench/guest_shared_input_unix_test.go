@@ -29,8 +29,8 @@ func sharedGuest(t *testing.T, s *Server) (home string, starts *atomic.Int32) {
 		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
 		return cmd
 	}
-	t.Cleanup(s.controlSession.close)
-	if _, sent, err := s.controlSession.run(t.Context(), t.Context(), command, "true"); err != nil || !sent {
+	t.Cleanup(s.link().session.close)
+	if _, sent, err := s.link().session.run(t.Context(), t.Context(), command, "true"); err != nil || !sent {
 		t.Fatalf("opening control connection: sent=%v err=%v", sent, err)
 	}
 	return home, starts
@@ -63,10 +63,10 @@ func TestMinuteTasksUseSharedControlSession(t *testing.T) {
 	_, starts := sharedGuest(t, s)
 	ctx := t.Context()
 	for round := 0; round < 3; round++ {
-		if _, err := s.readTokenUsage(ctx, 0, false); err != nil {
+		if _, err := readTokenUsage(ctx, s.link(), 0, false); err != nil {
 			t.Fatalf("usage round %d: %v", round, err)
 		}
-		if err := s.writeHostToolsConfig(ctx, "token", "add"); err != nil {
+		if err := writeHostToolsConfig(ctx, s.link(), "token", "add"); err != nil {
 			t.Fatalf("tools round %d: %v", round, err)
 		}
 	}
@@ -80,7 +80,7 @@ func TestMinuteTasksUseSharedControlSession(t *testing.T) {
 func TestMinuteTasksFitAWindowsCommandLineWithoutTheSharedSession(t *testing.T) {
 	s := testServer(t)
 	for name, script := range map[string]string{"usage": "exec " + tokenUsageCommand(), "tools": "exec python3 - computer add"} {
-		cmd := s.guestSharedInputCommand(t.Context(), script)
+		cmd := s.link().inputCommand(t.Context(), script)
 		if length := len(strings.Join(cmd.Args, " ")); length > 30000 {
 			t.Errorf("%s: %d characters", name, length)
 		}

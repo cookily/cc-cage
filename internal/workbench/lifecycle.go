@@ -148,7 +148,7 @@ func (s *Server) closeService() error {
 		if browser != nil {
 			browser.close()
 		}
-		s.controlSession.close()
+		s.link().session.close()
 		s.closeErr = s.closeProxyGate("控制服务正在退出，外网保持关闭")
 		s.closeErr = errors.Join(s.closeErr, managedproxy.Stop(s.profile))
 		if s.controlPublished {

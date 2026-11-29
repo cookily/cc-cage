@@ -74,10 +74,10 @@ func TestGuestSharedPreservesPathWithProfileTemplateText(t *testing.T) {
 	if _, err := guestprofile.Create(s.profile, guestprofile.Options{Username: "alex", AudioName: "speakers"}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(s.controlSession.close)
+	t.Cleanup(s.link().session.close)
 	ctx := t.Context()
 	// Use the same reusable control connection as a real workbench request.
-	_, sent, err := s.controlSession.run(ctx, ctx, func(ctx context.Context) *exec.Cmd {
+	_, sent, err := s.link().session.run(ctx, ctx, func(ctx context.Context) *exec.Cmd {
 		return exec.CommandContext(ctx, "python3", "-I", "-u", "-c", guestSessionServer)
 	}, "true")
 	if err != nil || !sent {

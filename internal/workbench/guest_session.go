@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	_ "embed"
 	"errors"
@@ -14,8 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"al.essio.dev/pkg/shellescape"
 )
 
 //go:embed guest-session.py
@@ -294,70 +291,22 @@ func (g *guestSession) close() {
 	g.retryAt = time.Time{}
 }
 
-func (s *Server) guestSessionCommand(ctx context.Context) *exec.Cmd {
-	return s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec /usr/bin/python3 -I -u -c "+shellescape.Quote(guestSessionServer))
-}
-
 // guestShared runs a script on the shared connection. ok is false when the
 // script was not sent and the caller should open a connection of its own.
 func (s *Server) guestShared(ctx context.Context, script string) (reply guestSessionReply, ok bool, err error) {
-	reply, sent, err := s.controlSession.run(ctx, s.lifetimeContext(), s.guestSessionCommand, script)
-	return reply, sent, err
+	return s.link().shared(ctx, script, nil, 0)
 }
 
 // guestQuick is guest for idempotent scripts that run often or while the
 // user waits: status polls and display changes share one SSH connection.
 // The scripts must not depend on environment changed after it was opened.
 func (s *Server) guestQuick(ctx context.Context, script string) ([]byte, error) {
-	reply, ok, err := s.guestShared(ctx, script)
-	if !ok {
-		return s.guest(ctx, script)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if len(reply.stdout) > 64<<10 {
-		return nil, errors.New("guest control response exceeded its limit")
-	}
-	if reply.code != 0 {
-		return nil, fmt.Errorf("guest control script: exit status %d", reply.code)
-	}
-	return reply.stdout, nil
+	return s.link().Quick(ctx, script)
 }
 
 // guestSharedInput is guestQuick for a script that reads standard input and
-// may answer with up to limit bytes. Like guestQuick it is for idempotent
-// scripts that do not depend on environment changed after the connection was
-// opened; what runs once a minute should not open an SSH session each time.
+// may answer with up to limit bytes: what runs once a minute should not open
+// an SSH session each time.
 func (s *Server) guestSharedInput(ctx context.Context, script string, input []byte, limit int) (stdout []byte, stderr string, err error) {
-	// The guest keeps a little more than the limit, so that an answer over
-	// it can be told from one that fits exactly.
-	reply, sent, err := s.controlSession.runInput(ctx, s.lifetimeContext(), s.guestSessionCommand, script, input, limit+256)
-	if !sent {
-		var output bytes.Buffer
-		var captured fileControlStderr
-		cmd := s.guestSharedInputCommand(ctx, script)
-		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stdout = &boundedStatusWriter{buffer: &output, remaining: limit}
-		cmd.Stderr = &captured
-		cmd.WaitDelay = 2 * time.Second
-		err = cmd.Run()
-		return output.Bytes(), string(captured.data), err
-	}
-	if err != nil {
-		return nil, "", err
-	}
-	if len(reply.stdout) > limit {
-		return nil, string(reply.stderr), errors.New("guest control response exceeded its limit")
-	}
-	if reply.code != 0 {
-		return reply.stdout, string(reply.stderr), fmt.Errorf("guest control script: exit status %d", reply.code)
-	}
-	return reply.stdout, string(reply.stderr), nil
-}
-
-// guestSharedInputCommand runs the script on a connection of its own, in the
-// shell the shared connection would have used.
-func (s *Server) guestSharedInputCommand(ctx context.Context, script string) *exec.Cmd {
-	return s.sshCommand(ctx, "-T", s.sshTarget(), "--", "exec /bin/bash --noprofile --norc -c "+shellescape.Quote(script))
+	return s.link().QuickInput(ctx, script, input, limit)
 }

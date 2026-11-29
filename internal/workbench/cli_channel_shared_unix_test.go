@@ -37,9 +37,9 @@ func TestCLIChannelUsesSharedControlSession(t *testing.T) {
 		return cmd
 	}
 	ctx := t.Context()
-	t.Cleanup(s.controlSession.close)
+	t.Cleanup(s.link().session.close)
 	// Open the connection the way guestSessionCommand would; later requests reuse it.
-	if _, sent, err := s.controlSession.run(ctx, ctx, command, "true"); err != nil || !sent {
+	if _, sent, err := s.link().session.run(ctx, ctx, command, "true"); err != nil || !sent {
 		t.Fatalf("opening control connection: sent=%v err=%v", sent, err)
 	}
 	for round := 0; round < 3; round++ {
@@ -75,8 +75,8 @@ func TestDesktopCodexRPCUsesSharedControlSession(t *testing.T) {
 		return cmd
 	}
 	ctx := t.Context()
-	t.Cleanup(s.controlSession.close)
-	if _, sent, err := s.controlSession.run(ctx, ctx, command, "true"); err != nil || !sent {
+	t.Cleanup(s.link().session.close)
+	if _, sent, err := s.link().session.run(ctx, ctx, command, "true"); err != nil || !sent {
 		t.Fatalf("opening control connection: sent=%v err=%v", sent, err)
 	}
 	if err := s.desktopCodexRPC(ctx, "sync", map[string]any{"bindings": map[string]any{}}, nil); err == nil {

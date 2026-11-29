@@ -65,7 +65,7 @@ func mobileTestSSHRewrite(t *testing.T, s *Server, home string, env []string, re
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		s.controlSession.close()
+		s.link().session.close()
 		listener.Close()
 	})
 	dir := s.instanceDir()

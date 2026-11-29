@@ -175,7 +175,9 @@ func (s *Server) collectTokenUsage(ctx context.Context, state *tokenUsageState, 
 	}
 	probe := s.tokenUsage.probe
 	if probe == nil {
-		probe = s.readTokenUsage
+		probe = func(ctx context.Context, cutoff float64, scan bool) (tokenUsageSnapshot, error) {
+			return readTokenUsage(ctx, s.link(), cutoff, scan)
+		}
 	}
 	snapshot, err := probe(ctx, state.Cutoff, scan)
 	if err != nil {
@@ -212,14 +214,16 @@ func tokenUsageCommand() string {
 	return shellescape.QuoteCommand([]string{"python3", "-I", "-c", code})
 }
 
-func (s *Server) readTokenUsage(ctx context.Context, cutoff float64, scan bool) (tokenUsageSnapshot, error) {
+// readTokenUsage asks the environment for the usage recorded since cutoff.
+// It needs the environment and nothing else of the workbench.
+func readTokenUsage(ctx context.Context, guest Guest, cutoff float64, scan bool) (tokenUsageSnapshot, error) {
 	var result tokenUsageSnapshot
 	input := map[string]any{"cutoff": cutoff, "scan": scan}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, _ := json.Marshal(input)
 	// Collected every minute while the environment runs.
-	output, _, err := s.guestSharedInput(ctx, "exec "+tokenUsageCommand(), data, 4<<20)
+	output, _, err := guest.QuickInput(ctx, "exec "+tokenUsageCommand(), data, 4<<20)
 	if err != nil {
 		return result, err
 	}

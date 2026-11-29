@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	"al.essio.dev/pkg/shellescape"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
 	"github.com/sylvinus/agent-vm/internal/containerenv"
@@ -103,74 +100,26 @@ func limaInstanceReady(dir string) bool {
 	}
 	return false
 }
+
+// The Server's own ways into the environment are those of its guestLink;
+// code that takes a Guest does not need them.
 func (s *Server) sshCommand(ctx context.Context, args ...string) *exec.Cmd {
-	return s.sshCommandOptions(ctx, false, args...)
+	return s.link().ssh(ctx, false, args...)
 }
 func (s *Server) sshCommandWithForwarding(ctx context.Context, args ...string) *exec.Cmd {
-	return s.sshCommandOptions(ctx, true, args...)
-}
-func (s *Server) sshCommandOptions(ctx context.Context, maintenance bool, args ...string) *exec.Cmd {
-	cfg := filepath.Join(s.instanceDir(), "ssh.config")
-	base := []string{"-q", "-e", "none", "-F", cfg, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "PermitLocalCommand=no", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ConnectTimeout=3", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", "ForwardAgent=no", "-o", "IdentityAgent=none", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes", "-o", "ControlPath=none"}
-	if maintenance {
-		for index, value := range base {
-			if value == "ClearAllForwardings=yes" {
-				base[index] = "ClearAllForwardings=no"
-			}
-		}
-	}
-	base = append(base, args...)
-	cmd := exec.CommandContext(ctx, sshExecutable(), base...)
-	cmd.Env = sshEnvironment()
-	host.HideCommandWindow(cmd)
-	return cmd
+	return s.link().ssh(ctx, true, args...)
 }
 func (s *Server) guest(ctx context.Context, script string) ([]byte, error) {
-	return s.guestControl(ctx, script, "")
+	return s.link().Run(ctx, script)
 }
 
 func (s *Server) guestControl(ctx context.Context, script, diagnosticSource string) ([]byte, error) {
-	data, _, err := s.guestControlOutput(ctx, script, diagnosticSource, diagnosticSource != "")
+	data, _, err := s.link().output(ctx, script, diagnosticSource, diagnosticSource != "")
 	return data, err
 }
 
 func (s *Server) guestControlWithStderr(ctx context.Context, script string) ([]byte, string, error) {
-	return s.guestControlOutput(ctx, script, "", true)
-}
-
-func (s *Server) guestControlOutput(ctx context.Context, script, diagnosticSource string, captureStderr bool) ([]byte, string, error) {
-	// SSH enters the user's default shell. Run control scripts in Bash so
-	// zsh initialization cannot change their redirection or error behavior.
-	command := "exec /bin/bash --noprofile --norc -c " + shellescape.Quote(script)
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
-	var stderr fileControlStderr
-	if captureStderr {
-		cmd.Stderr = &stderr
-		if diagnosticSource != "" {
-			defer func() {
-				if len(stderr.data) > 0 {
-					_ = diagnostics.New(s.profile).Record("warn", diagnosticSource, "guest control stderr: "+string(stderr.data))
-				}
-			}()
-		}
-	}
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, "", err
-	}
-	if err = cmd.Start(); err != nil {
-		return nil, "", err
-	}
-	data, readErr := io.ReadAll(io.LimitReader(pipe, (64<<10)+1))
-	if readErr != nil || len(data) > 64<<10 {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-		return nil, string(stderr.data), errors.New("guest control response exceeded its limit")
-	}
-	if err = cmd.Wait(); err != nil {
-		return nil, string(stderr.data), err
-	}
-	return data, string(stderr.data), nil
+	return s.link().output(ctx, script, "", true)
 }
 func (s *Server) attach() error {
 	if err := s.requireStorageReady(); err != nil {
@@ -419,7 +368,7 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	s.desktopViews.reset()
 	s.browserViews.reset()
-	s.controlSession.close()
+	s.link().session.close()
 	s.desktopStatus.invalidate()
 	defer s.desktopStatus.invalidate()
 	if err := s.requireStorageReady(); err != nil {

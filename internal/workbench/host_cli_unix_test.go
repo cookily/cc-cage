@@ -537,7 +537,7 @@ func TestHostCLIDebianPassiveProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.close()
-	defer s.controlSession.close()
+	defer s.link().session.close()
 	defer s.closeProjectShares()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

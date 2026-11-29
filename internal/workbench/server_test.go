@@ -68,7 +68,7 @@ func testServer(t *testing.T) *Server {
 	account.setKey(make([]byte, 32))
 	s := &Server{account: account, profile: profile, configPath: path, origin: "http://localhost:17777", token: strings.Repeat("a", 64), session: strings.Repeat("b", 64), preferences: Preferences{Keyboard: "mac"}}
 	t.Cleanup(func() {
-		s.controlSession.close()
+		s.link().session.close()
 		account.lock()
 	})
 	return s
