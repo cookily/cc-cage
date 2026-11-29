@@ -6423,11 +6423,11 @@
   "保存换机结果失败": "Couldn't save the machine switch result",
   "保存换机结果失败：{0}": "Couldn't save the machine switch result: {0}",
   "经所选节点更新": "Update through the selected node",
-  "也是这台电脑上 Cage 的登录密码": "Also the Cage sign-in password on this computer",
   "Cage 密码": "Cage password",
   "同 Ferry 密码": "Same as the Ferry password",
   "Cage 密码：同 Ferry 密码": "Cage password: the same as the Ferry password",
   "之后改其中一个，另一个不会跟着改。": "Changing one later does not change the other.",
   "Cage 密码和恢复密钥都丢失后，这台电脑上加密保存的资料（Claude 登录状态、网站密码）无法找回。": "If both the Cage password and the recovery key are lost, the data encrypted on this computer (Claude sign-ins, site passwords) cannot be recovered.",
-  "继续配置": "Continue setup"
+  "继续配置": "Continue setup",
+  "Ferry 密码也将作为这台电脑上 Cage 的默认登录密码": "The Ferry password will also be the default Cage sign-in password on this computer"
 }

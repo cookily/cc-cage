@@ -344,7 +344,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
     <label className="account-field">{tr("密码")}
       <input type="password" autoFocus={inline && Boolean(form.username)} autoComplete="current-password" required {...field("password")} />
     </label>
-    {!inline && (run.current.accountCreated || !account?.exists) && <p className="field-help ferry-password-note">{tr("也是这台电脑上 Cage 的登录密码")}</p>}
+    {!inline && (run.current.accountCreated || !account?.exists) && <p className="field-help ferry-password-note">{tr("Ferry 密码也将作为这台电脑上 Cage 的默认登录密码")}</p>}
   </>;
   const relayHost = () => { try { return new URL(form.relay.trim()).hostname; } catch { return ""; } };
   return frame({
