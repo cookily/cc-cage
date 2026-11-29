@@ -134,6 +134,10 @@ function Initialization({ initial, onComplete }) {
   const installJob = backgroundJob ? lastInstallJob.current : job;
   const backgroundFailure = backgroundJob && job.error && !job.running ? job : null;
   const busy = submitting || Boolean(job.running);
+  // The install itself running (the spinner and 停止安装): a background job
+  // running says what it does instead, and stopping it is no install's stop.
+  const installBusy = submitting || Boolean(installJob.running);
+  const backgroundRunning = backgroundJob && Boolean(job.running) && !installBusy;
   const network = networkState(status);
   const needsRestart = needsEnvironmentRestart(status);
   const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !installJob.error && !needsRestart && network.mode === "open");
@@ -372,7 +376,7 @@ function Initialization({ initial, onComplete }) {
             {progress ? <SetupProgress job={progress} onStop={stop} onRetry={needsRestart ? restart : install} onTool={initializationTool} disconnected={Boolean(connectionError) || submitting} /> : checkPending
               // Installed and connected: the network check is this card's state (no second block).
               ? <div className="initialization-operation" role="status"><p>{status.safety?.error || installJob.error || status.network_error || tr("网络与隔离未检查")}</p><button className="primary" disabled={Boolean(connectionError)} onClick={checkNetwork}>{tr("网络与隔离检查")}</button></div>
-              : mirrors ? null : <div className="initialization-operation" role="status"><p>{busy && <LoaderCircle size={18} className="spin" />}{measuring ? tr("正在测量软件源速度…") : stopped ? tr("安装已停止") : installMessage || (status.vm_running ? tr("环境已启动") : resumable ? tr("安装未完成") : tr("未开始"))}</p>{!busy && !installJob.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : resumable ? tr("继续安装") : tr("开始安装")}</button>}{busy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
+              : mirrors ? null : <div className="initialization-operation" role="status"><p>{(installBusy || backgroundRunning) && <LoaderCircle size={18} className="spin" />}{measuring ? tr("正在测量软件源速度…") : backgroundRunning ? localizeBackendMessage(job.message, tr) || tr("正在更新订阅…") : stopped ? tr("安装已停止") : installMessage || (status.vm_running ? tr("环境已启动") : resumable ? tr("安装未完成") : tr("未开始"))}</p>{!busy && !installJob.error && !mirrors && !needsRestart && <button className="primary" disabled={Boolean(connectionError)} onClick={install}>{status.ready ? tr("重新启动并检查") : resumable ? tr("继续安装") : tr("开始安装")}</button>}{installBusy && !measuring && <button onClick={stop} disabled={submitting}>{tr("停止安装")}</button>}</div>}
             {installJob.error && !progress && !checkPending && installJob.failure && <FailureCard failure={installJob.failure} hide={["settings:project", "settings:resources"]} labels={{ "settings:network": "网络代理", "settings:dns": "网络代理" }}
               onTool={(name) => initializationTool(name, installJob.failure)} />}
             {installJob.error && !progress && !checkPending && !installJob.failure && <div className="initialization-notice" role="alert"><SafetyMessage message={installJob.error} />{!networkPending && !needsRestart && <button className="primary" disabled={busy || Boolean(connectionError)} onClick={install}>{tr("继续安装")}</button>}</div>}
