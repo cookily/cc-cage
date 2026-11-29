@@ -232,8 +232,8 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 }
 
 // A login that never signed in leaves the private directory the official CLI
-// created for it. The guest helper removes it only while it holds no
-// credentials, OAuth account or other data; otherwise the directory is kept.
+// created for it. The guest helper archives the whole directory
+// outside the active accounts, and leaves recognizable account data in place.
 func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string) {
 	if !validClaudeID(guestID) {
 		return

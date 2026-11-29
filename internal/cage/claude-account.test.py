@@ -282,6 +282,21 @@ printf '%s\\n' "$@"
         with self.assertRaises(ValueError):
             helper.discard_login(base.parent / helper.DEFAULT)
 
+    def test_discard_login_preserves_custom_settings_and_backups(self):
+        base = self.unfinished_login()
+        settings = b'{"hooks":{"PostToolUse":[{"matcher":"Write"}]}}'
+        (base / "config/settings.json").write_bytes(settings)
+        (base / "config/backups/notes.txt").write_bytes(b"my notes")
+        self.assertTrue(helper.discard_login(base))
+        self.assertFalse(base.exists())
+        saved = base.parent.with_name("claude-accounts-removed") / base.name
+        self.assertEqual((saved / "config/settings.json").read_bytes(), settings)
+        self.assertEqual((saved / "config/backups/notes.txt").read_bytes(), b"my notes")
+        self.unfinished_login()
+        self.assertFalse(helper.discard_login(base))
+        self.assertTrue(base.is_dir())
+        self.assertEqual((saved / "config/backups/notes.txt").read_bytes(), b"my notes")
+
     def test_discard_login_does_not_follow_links(self):
         outside = self.home / "outside"
         (outside / "config").mkdir(parents=True)

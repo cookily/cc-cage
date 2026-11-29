@@ -215,7 +215,7 @@ UNUSED_LOGIN_RECORD_LIMIT = 1 << 20
 
 
 def unused_login_profile(base):
-    """Whether a private profile holds only what an unfinished login leaves.
+    """Whether a private profile can be archived after an unfinished login.
 
     `claude auth login` writes its global configuration and backups of it,
     and the theme sync may add settings. Credentials, an OAuth account, links
@@ -234,18 +234,20 @@ def unused_login_profile(base):
         if not top["config"].is_dir(follow_symlinks=False):
             return False
         records = []
-        for entry in os.scandir(config_directory(base)):
-            if entry.is_symlink():
-                return False
-            if entry.name in (".claude.json", "settings.json") and entry.is_file(follow_symlinks=False):
-                records.append(entry.path)
-            elif entry.name == "backups" and entry.is_dir(follow_symlinks=False):
-                for item in os.scandir(entry.path):
-                    if item.is_symlink() or not item.is_file(follow_symlinks=False):
-                        return False
-                    records.append(item.path)
-            else:
-                return False
+        with os.scandir(config_directory(base)) as entries:
+            for entry in entries:
+                if entry.is_symlink():
+                    return False
+                if entry.name in (".claude.json", "settings.json") and entry.is_file(follow_symlinks=False):
+                    records.append(entry.path)
+                elif entry.name == "backups" and entry.is_dir(follow_symlinks=False):
+                    with os.scandir(entry.path) as backups:
+                        for item in backups:
+                            if item.is_symlink() or not item.is_file(follow_symlinks=False):
+                                return False
+                            records.append(item.path)
+                else:
+                    return False
         for record in records:
             with open(record, "rb") as stream:
                 data = stream.read(UNUSED_LOGIN_RECORD_LIMIT + 1)
@@ -263,7 +265,17 @@ def discard_login(base):
         return False
     if not unused_login_profile(base):
         return False
-    shutil.rmtree(base)
+    # Login configuration and backups can also contain user settings. Move the
+    # complete directory on the same filesystem, out of active profile scans.
+    archive = base.parent.with_name(base.parent.name + "-removed")
+    archive.mkdir(mode=PRIVATE_MODE, exist_ok=True)
+    target = archive / base.name
+    if not stat.S_ISDIR(archive.lstat().st_mode) or os.path.lexists(target):
+        return False
+    try:
+        base.rename(target)
+    except FileNotFoundError:
+        return False  # another cleanup already moved this draft
     return True
 
 

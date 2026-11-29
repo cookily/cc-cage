@@ -48,6 +48,10 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 		case <-login.done:
 		}
 		if !login.replaceable() {
+			// Dismissing the tab ends its PTY without starting a replacement.
+			if !existingProfile {
+				s.discardUnusedClaudeProfile(ctx, draft.GuestID)
+			}
 			return
 		}
 		login.mu.Lock()

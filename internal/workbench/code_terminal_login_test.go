@@ -114,23 +114,47 @@ func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
 		return "echo '{}'"
 	})
 	t.Cleanup(func() { s.beginClose(); s.terminals.close(); s.activities.Wait() })
-	payload, _ := json.Marshal(map[string]any{"kind": "claude", "workspace": project, "claude_account_id": "login"})
-	w := request(s, "POST", "/api/terminals", s.origin, string(payload), true)
-	var result struct{ ID, Kind string }
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Kind != "claude-login" {
-		t.Fatalf("login admission %d %s", w.Code, w.Body)
-	}
-	login := s.terminals.get(result.ID)
-	if err := login.enqueueInput(t.Context(), "closed\r"); err != nil {
+	existingID := strings.Repeat("a", 24)
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{
+		{ID: existingID, Source: "managed", Email: "existing@example.org", Status: "logged-out"},
+	}}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case id := <-discarded:
-		if id != login.loginGuestID {
-			t.Fatal("discarded another directory", id, login.loginGuestID)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("abandoned Code login kept its directory")
+	for _, tc := range []struct {
+		name, account string
+		dismiss       bool
+	}{
+		{"login exits", "login", false},
+		{"close new tab", "login", true},
+		{"close existing account login", existingID, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, _ := json.Marshal(map[string]any{"kind": "claude", "workspace": project, "claude_account_id": tc.account})
+			w := request(s, "POST", "/api/terminals", s.origin, string(payload), true)
+			var result struct{ ID, Kind string }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Kind != "claude-login" {
+				t.Fatalf("login admission %d %s", w.Code, w.Body)
+			}
+			login := s.terminals.get(result.ID)
+			if tc.dismiss {
+				if w := request(s, "DELETE", "/api/terminals/"+result.ID, s.origin, "", true); w.Code != http.StatusOK {
+					t.Fatalf("close login tab: %d %s", w.Code, w.Body)
+				}
+			} else if err := login.enqueueInput(t.Context(), "closed\r"); err != nil {
+				t.Fatal(err)
+			}
+			s.activities.Wait()
+			select {
+			case id := <-discarded:
+				if tc.account == existingID || id != login.loginGuestID {
+					t.Fatalf("discarded %s for login in %s", id, login.loginGuestID)
+				}
+			default:
+				if tc.account != existingID {
+					t.Fatal("abandoned Code login kept its active directory")
+				}
+			}
+		})
 	}
 }
 
