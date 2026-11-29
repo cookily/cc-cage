@@ -130,7 +130,7 @@ func TestClipboardSlotHandoffAcrossDesktopTargets(t *testing.T) {
 func TestClipboardFileReleaseWaitsForArchiveReader(t *testing.T) {
 	s := testServer(t)
 	var released [][]string
-	s.clipboardRelease = func(paths []string) { released = append(released, append([]string(nil), paths...)) }
+	s.clipboardSelections.setRelease(func(paths []string) { released = append(released, append([]string(nil), paths...)) })
 	id := s.registerClipboardFiles([]string{"/created/fixture"}, "guest")
 	selection, finish := s.acquireClipboardFiles(id)
 	if len(selection.Paths) != 1 {
@@ -405,5 +405,38 @@ func TestSharedClipboardArchiveRejectsSelectedSymlinks(t *testing.T) {
 	var wire bytes.Buffer
 	if err := writeClipboardArchive(&wire, []string{filepath.Join(root, "link")}); err == nil {
 		t.Fatal("selected symlink accepted")
+	}
+}
+
+// The selections need no Server.
+func TestClipboardSelectionsKeepOneReferencePerCopyAndReleaseOnce(t *testing.T) {
+	var selections clipboardSelections
+	var released [][]string
+	selections.setRelease(func(paths []string) { released = append(released, paths) })
+
+	first := selections.register([]string{"/a", "/b"}, "guest", "")
+	if again := selections.register([]string{"/a", "/b"}, "guest", ""); again != first {
+		t.Fatal("the same copy got a second reference")
+	}
+	if other := selections.register([]string{"/a", "/b"}, "guest", "desktop-1"); other == first {
+		t.Fatal("another desktop shares the reference")
+	}
+	// A reader keeps a retired selection alive; the guest hears once.
+	_, done := selections.acquire(first)
+	selections.retire(first)
+	if len(selections.selection(first).Paths) != 0 || len(released) != 0 {
+		t.Fatal("retiring interrupted a reader or released early")
+	}
+	done()
+	selections.retire(first)
+	if len(released) != 1 || len(released[0]) != 2 {
+		t.Fatalf("released = %v", released)
+	}
+	// Later selections are told the way that is current when they are made.
+	selections.setRelease(nil)
+	silent := selections.register([]string{"/c"}, "guest", "")
+	selections.clear()
+	if len(released) != 2 || len(selections.selection(silent).Paths) != 0 {
+		t.Fatalf("clear: released = %v", released)
 	}
 }
