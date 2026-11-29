@@ -328,6 +328,42 @@ func TestFerryRestoreIsOfferedForNetworkFailuresOnAFerryRoute(t *testing.T) {
 	if len(f.Tools) != 3 {
 		t.Fatal("offered twice", f.Tools)
 	}
+	// Ferry turned the account off, or it expired: no pair would work, and
+	// the card says why; signed out of a limited account, or its shared
+	// exits stopped: the exits are gone. None is offered the restore.
+	state := loadFerryState(s.profile)
+	for name, change := range map[string]func(*ferryState){
+		"disabled":         func(st *ferryState) { st.AccountOff = "disabled" },
+		"signed out":       func(st *ferryState) { st.Cleanup = true },
+		"subscription off": func(st *ferryState) { st.SubscriptionOff = true },
+	} {
+		off := state
+		change(&off)
+		_ = saveFerryState(s.profile, off)
+		f := reality()
+		s.ferryFailureTools(f)
+		if slices.Contains(f.Tools, usererror.ToolFerryRestore) {
+			t.Errorf("%s: offered the restore", name)
+		}
+	}
+	_ = saveFerryState(s.profile, state)
+	expired := p
+	for i := range expired.Sources {
+		if expired.Sources[i].ID == state.Source {
+			expired.Sources[i].Usage = "upload=0; download=0; total=0; expire=1"
+		}
+	}
+	if err := expired.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	f = reality()
+	s.ferryFailureTools(f)
+	if slices.Contains(f.Tools, usererror.ToolFerryRestore) {
+		t.Error("expired: offered the restore")
+	}
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
 	other := usererror.Fail("打开 Claude Desktop", "原因是没有响应", "重新打开", nil, usererror.ToolReopenDesktop)
 	s.ferryFailureTools(other)
 	if other.Tools[0] != usererror.ToolReopenDesktop || other.Next != "重新打开" {

@@ -543,7 +543,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				nodeReady := cfg.RequireManagedProxy(s.profile) == nil
 				if f := s.ferryCageOnlyFailure(lead, err, p, index); f != nil {
 					err = f
-				} else if f := subscriptionFailure(lead, err, viaHost, nodeReady, previous, in.ID); f != nil {
+				} else if f := subscriptionFailureVia(lead, err, viaHost, viaRelay, nodeReady, previous, in.ID); f != nil {
 					err = f
 				}
 				if index >= 0 {

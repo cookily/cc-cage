@@ -6478,5 +6478,6 @@
   "这个 Ferry 账号同时登录的电脑数有上限，现在已经登满，这台电脑不在其中。": "This Ferry account may be signed in on a limited number of computers at once. They are all signed in, and this computer is not one of them.",
   "注销其中一台后，这台电脑会自动登录。被注销的电脑立即断开 Ferry 出口，改用它的前置节点；之后可以在那台电脑上重新登录。": "Sign one of them out and this computer signs in. The computer signed out loses its Ferry exits at once and moves to its relay node; it can sign in again later.",
   "列表里的名称是各台电脑的计算机名。": "The names listed are the computers' names.",
-  "需要更换代理": "Choose another proxy"
+  "需要更换代理": "Choose another proxy",
+  "经前置": "through the relay"
 }

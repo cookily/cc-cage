@@ -490,15 +490,17 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   // subscription imported, the route not at a Ferry exit), 外部导入: the Ferry
   // card carries it on (user's call, 2026-11-30).
   const [ferryResume, setFerryResume] = useState(false);
+  const tabClicked = useRef(false);
   useEffect(() => {
     if (!proxy || tabChosen.current) return;
     tabChosen.current = true;
-    if (initializing && ferryStoppedPartWay(proxy)) {
+    if (!proxy.sources.some((s) => s.nodes.length)) setTab(getClientContext().mode === "local" ? "import" : "sources");
+    if (!initializing) return;
+    api("/ferry").then((known) => {
+      if (!alive.current || tabClicked.current || !ferryStoppedPartWay(proxy, known?.source)) return;
       setTab("import");
       setFerryResume(true);
-      return;
-    }
-    if (!proxy.sources.some((s) => s.nodes.length)) setTab(getClientContext().mode === "local" ? "import" : "sources");
+    }, () => {});
   }, [proxy]);
   if (!proxy)
     return <div className="proxy-loading" role={error ? "alert" : "status"}>{error || tr("正在读取代理配置…")}</div>;
@@ -732,7 +734,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
               key={id}
               role="tab"
               aria-selected={tab === id}
-              onClick={() => { tabChosen.current = true; setTab(id); }}
+              onClick={() => { tabChosen.current = true; tabClicked.current = true; setTab(id); }}
             >
               {tr(label)}
             </button>

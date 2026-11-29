@@ -219,18 +219,21 @@ func (s *Server) ferryFailureTools(f *usererror.Failure) {
 
 // ferryRouteInUse: the selected exit is one of the Ferry source's nodes, and
 // Ferry still lets this computer use them: not after it was signed out of a
-// limited account (ferryRevoked), nor on shared exits Ferry no longer serves.
+// limited account (ferryRevoked), nor on shared exits Ferry no longer serves,
+// nor while the account is disabled or expired (Ferry's report, or the
+// subscription's expiry): no relay and exit pair works then, and the card
+// says why (ferry-import.jsx canRestore leaves these out the same way).
 func (s *Server) ferryRouteInUse() bool {
 	p, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return false
 	}
 	state := loadFerryState(s.profile)
-	if state.Cleanup || state.SubscriptionOff {
+	if state.Cleanup || state.SubscriptionOff || state.AccountOff != "" {
 		return false
 	}
 	index := ferrySourceIndex(p, state)
-	return index >= 0 && sourceHasNode(p.Sources[index], p.Selected)
+	return index >= 0 && sourceHasNode(p.Sources[index], p.Selected) && !usageExpired(p.Sources[index].Usage, time.Now())
 }
 
 // ferryExitState is the exit watcher's last probe for the card: true or

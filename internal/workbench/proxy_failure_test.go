@@ -85,6 +85,11 @@ func TestSubscriptionFailureNamesWhy(t *testing.T) {
 	// With a node applied, a download over this computer's network that
 	// failed on the way offers the node, once; the server's own answer does not.
 	timeout := subscriptionDownload{context.DeadlineExceeded}
+	// The Ferry source through the relay: this computer's network is no way
+	// around it (Ferry is out of reach from China).
+	if f := subscriptionFailureVia("更新订阅", subscriptionDownload{timeoutError{}}, false, true, true, 0, "ferry"); f == nil || f.Reason != "原因是经前置连接订阅服务器超时（30 秒）" || f.Next != "稍后重试" || !reflect.DeepEqual(f.Tools, []string{"refresh"}) {
+		t.Fatalf("%+v", f)
+	}
 	if f := subscriptionFailure("更新订阅", timeout, true, true, 0, "src-1"); f == nil || f.Next != "经所选节点更新" || !reflect.DeepEqual(f.Tools, []string{"refresh-node", "refresh"}) {
 		t.Errorf("node offered: %+v", f)
 	}

@@ -126,6 +126,14 @@ var subscriptionHTTPStatus = regexp.MustCompile(`订阅服务器返回 HTTP (\d+
 // (a subscription the computer's network cannot reach, with the default of
 // downloading over it).
 func subscriptionFailure(lead string, err error, viaHost, nodeReady bool, previous int, source string) *usererror.Failure {
+	return subscriptionFailureVia(lead, err, viaHost, false, nodeReady, previous, source)
+}
+
+// subscriptionFailureVia: viaRelay, the Ferry source's download through the
+// relay hop (ferrySourceClient). The way there is the 前置, and this
+// computer's own network is no way around it: Ferry is out of reach from
+// China.
+func subscriptionFailureVia(lead string, err error, viaHost, viaRelay, nodeReady bool, previous int, source string) *usererror.Failure {
 	message := err.Error()
 	if !strings.HasPrefix(message, "订阅下载") && !subscriptionHTTPStatus.MatchString(message) {
 		// Refused redirects, private or infrastructure addresses: product
@@ -135,6 +143,8 @@ func subscriptionFailure(lead string, err error, viaHost, nodeReady bool, previo
 	path, next, tools := "经所选节点", "通过主机网络更新", []string{usererror.ToolRefreshHost, usererror.ToolRefresh}
 	if viaHost {
 		path, next, tools = "经电脑本机网络", "稍后重试", []string{usererror.ToolRefresh}
+	} else if viaRelay {
+		path, next, tools = "经前置", "稍后重试", []string{usererror.ToolRefresh}
 	}
 	var reason string
 	var dial *net.OpError

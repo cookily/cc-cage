@@ -146,11 +146,13 @@ export async function restoreFerryChain(api, runJob) {
 // subscription it imports is there, and the route does not end at a node of
 // the Ferry source. The first-run wizard's 网络代理 then opens on the Ferry
 // card (proxy-settings.jsx).
-export function ferryStoppedPartWay(proxy, storage = globalThis.localStorage) {
+// The Ferry source is the one ferry.json names (sourceId, from /api/ferry),
+// else one named Ferry, as everywhere else.
+export function ferryStoppedPartWay(proxy, sourceId = "", storage = globalThis.localStorage) {
   if (ferryManualChosen(storage)) return false;
   const sources = proxy?.sources || [];
   if (!sources.some((source) => source.name === RELAY_SOURCE && source.remote && source.nodes?.length)) return false;
-  const ferry = sources.find((source) => source.name === "Ferry" && source.remote);
+  const ferry = sources.find((source) => sourceId && source.id === sourceId) || sources.find((source) => source.name === "Ferry" && source.remote);
   return !ferry?.nodes?.some((node) => node.id === proxy.selected);
 }
 

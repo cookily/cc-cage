@@ -171,7 +171,12 @@ test("a Ferry first run stopped part way: the relay imported, the route not at a
   const kept = new Map();
   const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
   chooseFerryManual(true, storage);
-  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, storage), false);
+  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, "", storage), false);
   chooseFerryManual(false, storage);
-  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, storage), true);
+  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }, "", storage), true);
+  // The Ferry source is the one ferry.json names, before one only named Ferry.
+  const own = { id: "mine", name: "Ferry", remote: true, nodes: [{ id: "m1" }] };
+  const real = { id: "ferry-src", name: "Ferry", remote: true, nodes: [{ id: "f2" }] };
+  assert.equal(ferryStoppedPartWay({ sources: [relay, own, real], selected: "f2" }, "ferry-src", storage), false);
+  assert.equal(ferryStoppedPartWay({ sources: [relay, own, real], selected: "m1" }, "ferry-src", storage), true);
 });
