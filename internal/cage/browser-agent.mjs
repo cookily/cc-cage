@@ -1140,6 +1140,10 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({ error: error.message }));
   }
 });
+// The workbench keeps its connections for 30 seconds between requests and
+// each new one costs it an SSH session. Node's default of 5 seconds closed
+// them first, also in the middle of a request that had just been sent.
+server.keepAliveTimeout = 45000;
 server.listen(18500, "127.0.0.1");
 (async () => {
   // A cold guest can spend several seconds initializing the sandbox and fonts.
