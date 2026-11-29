@@ -176,6 +176,9 @@ func TestDeviceResetQuickModeEndToEnd(t *testing.T) {
 	if guestPayload["old_mac"] != oldID.MACAddress || guestPayload["new_mac"] != rotatedTo.MACAddress {
 		t.Fatalf("MAC handoff mismatch: %+v", guestPayload)
 	}
+	if guestPayload["rotate_ssh"] != true {
+		t.Fatal("VM reset must rotate SSH host keys")
+	}
 	updatedProfile, err := guestprofile.Load(profileDir)
 	if err != nil {
 		t.Fatal(err)

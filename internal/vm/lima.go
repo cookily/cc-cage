@@ -214,7 +214,7 @@ func (l *Lima) Get(ctx context.Context, name string) (*Instance, error) {
 func (l *Lima) inspect(ctx context.Context, name string) (*limatype.Instance, error) {
 	inst, err := store.Inspect(ctx, name)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+		return nil, fmt.Errorf("%w: %s: %w", ErrNotFound, name, err)
 	}
 	return inst, err
 }
@@ -231,23 +231,8 @@ func InstanceIn(ctx context.Context, home, name string) (*Instance, error) {
 // then takes home as it is. Resolving it fails on Windows, where the moved
 // storage is reached through a junction, and the VM would look missing.
 func InstanceAt(ctx context.Context, home string, logical bool, name string) (*Instance, error) {
-	limaHomeMu.Lock()
-	defer limaHomeMu.Unlock()
-	if logical {
-		saved, had := os.LookupEnv(logicalLimaHomeEnv)
-		if err := os.Setenv(logicalLimaHomeEnv, home); err != nil {
-			return nil, err
-		}
-		defer func() {
-			if had {
-				os.Setenv(logicalLimaHomeEnv, saved)
-			} else {
-				os.Unsetenv(logicalLimaHomeEnv)
-			}
-		}()
-	}
 	var out *Instance
-	err := withLimaHome(home, func() error {
+	err := withLimaHomeAt(home, logical, func() error {
 		inst, err := (&Lima{}).inspect(ctx, name)
 		if err == nil {
 			out = fromLima(inst)
@@ -255,6 +240,29 @@ func InstanceAt(ctx context.Context, home string, logical bool, name string) (*I
 		return err
 	})
 	return out, err
+}
+
+// withLimaHomeAt scopes both Lima path variables to one in-process operation.
+// The lock covers the operation too: Lima reads these variables while working.
+func withLimaHomeAt(home string, logical bool, fn func() error) error {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	saved, had := os.LookupEnv(logicalLimaHomeEnv)
+	if logical {
+		if err := os.Setenv(logicalLimaHomeEnv, home); err != nil {
+			return err
+		}
+	} else if err := os.Unsetenv(logicalLimaHomeEnv); err != nil {
+		return err
+	}
+	defer func() {
+		if had {
+			os.Setenv(logicalLimaHomeEnv, saved)
+		} else {
+			os.Unsetenv(logicalLimaHomeEnv)
+		}
+	}()
+	return withLimaHome(home, fn)
 }
 
 func fromLima(inst *limatype.Instance) *Instance {
@@ -515,6 +523,27 @@ type IdentityInfo struct {
 	VMType          string
 	Identity        *guestidentity.Identity
 	HasVZIdentifier bool
+}
+
+// CurrentIdentityAt reads identity using the same home as InstanceAt, without
+// changing the environment inherited by other Cage commands.
+func CurrentIdentityAt(ctx context.Context, home string, logical bool, name string) (info IdentityInfo, err error) {
+	err = withLimaHomeAt(home, logical, func() error {
+		var readErr error
+		info, readErr = (&Lima{}).CurrentIdentity(ctx, name)
+		return readErr
+	})
+	return
+}
+
+// RotateIdentityAt applies a stopped VM's identity in a scoped Lima context.
+func RotateIdentityAt(ctx context.Context, home string, logical bool, name string, next *guestidentity.Identity) (previous *guestidentity.Identity, vzReset bool, err error) {
+	err = withLimaHomeAt(home, logical, func() error {
+		var rotateErr error
+		previous, vzReset, rotateErr = (&Lima{}).RotateIdentity(ctx, name, next)
+		return rotateErr
+	})
+	return
 }
 
 // CurrentIdentity reads the saved guest identity and hypervisor type for name.

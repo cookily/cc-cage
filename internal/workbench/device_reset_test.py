@@ -151,6 +151,21 @@ class DeviceResetTest(unittest.TestCase):
         # Project file still intact
         self.assertTrue((self.work_home / "my-project" / "main.go").exists())
 
+    def test_container_reset_preserves_pinned_ssh_host_keys(self):
+        result = self.resetter.reset({
+            "items": [],
+            "rotate_os": True,
+            "rotate_ssh": False,
+            "hostname": "NEW-PC123",
+            "machine_id": "fedcba9876543210fedcba9876543210",
+        })
+        self.assertTrue(result["os_rotated"])
+        self.assertEqual(result["hostname"], "NEW-PC123")
+        self.assertEqual(result["machine_id_prefix"], "fedcba98")
+        key = self.etc_dir / "ssh" / "ssh_host_ed25519_key"
+        self.assertTrue(key.exists(), "container reset invalidated the pinned SSH identity")
+        self.assertEqual(key.read_text(encoding="utf-8"), "old-key")
+
     def test_rejects_invalid_inputs(self):
         with self.assertRaises(MOD.Refused):
             self.resetter.reset({"items": ["../evil"]})

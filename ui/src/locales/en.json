@@ -6392,5 +6392,21 @@
   "VLESS encryption 暂不支持": "VLESS encryption isn't supported yet",
   "VLESS 缺少 username（UUID）": "VLESS is missing username (UUID)",
   "无法为桌面窗口建立本机会话": "Couldn't start a local session for the desktop window",
-  "桌面连接服务返回了无效入口": "The desktop connection service returned an invalid entry"
+  "桌面连接服务返回了无效入口": "The desktop connection service returned an invalid entry",
+  "快速换机": "Quick switch",
+  "快速换机失败": "Quick switch failed",
+  "快速换机未完成": "Quick switch incomplete",
+  "原因是无法读取环境的虚拟机身份": "the environment's virtual machine identity couldn't be read",
+  "导出诊断包后重试": "Export a diagnostics bundle, then try again",
+  "写入硬件身份": "Write hardware identity",
+  "保存设备配置": "Save device configuration",
+  "重新启动环境": "Restart environment",
+  "清理所选资料": "Clean selected data",
+  "未清理项目": "Uncleaned items",
+  "原因是部分所选资料未清理": "some of the selected data wasn't cleaned",
+  "检查未清理项目后重试快速换机": "Check the uncleaned items, then retry the quick switch",
+  "原因是部分所选资料未清理，且联网检查未通过": "some of the selected data wasn't cleaned, and the network check failed",
+  "检查未清理项目和网络设置后重试快速换机": "Check the uncleaned items and network settings, then retry the quick switch",
+  "保存换机结果失败": "Couldn't save the machine switch result",
+  "保存换机结果失败：{0}": "Couldn't save the machine switch result: {0}"
 }

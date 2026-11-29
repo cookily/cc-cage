@@ -77,6 +77,9 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   const busy = loading || working || generating || Boolean(status.job?.running);
   const quickDisabled = busy || !info?.ready;
   const targets = info?.targets || [];
+  const lastResult = info?.last_result;
+  const skippedItems = lastResult?.skipped_items || [];
+  const resetIncomplete = lastResult?.incomplete || skippedItems.length > 0;
   const uncheckedIdentity = mode === "quick" && targets.some((t) => t.affects_identity && !selectedItems.includes(t.id));
 
   function updateCustomField(key, next) {
@@ -486,7 +489,23 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
             </p>
           )}
 
-          {info.last_result && (
+          {resetIncomplete && !status.job?.running && (
+            <div role="status" className="cache-result" aria-label={tr("最近一次换机摘要")}>
+              <strong>{tr("快速换机未完成")}</strong>
+              <span>{localizeBackendMessage(lastResult.stage || "清理所选资料", tr)}</span>
+              {skippedItems.length > 0 && (
+                <div>
+                  <span>{tr("未清理项目")}</span>
+                  <ul>
+                    {skippedItems.map((id) => (
+                      <li key={id}>{tr(targets.find((target) => target.id === id)?.title || id)}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+          {lastResult && !resetIncomplete && (
             <div role="status" className="cache-result" aria-label={tr("最近一次换机摘要")}>
               <strong>
                 {info.last_result.mode === "rebuild"

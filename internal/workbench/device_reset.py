@@ -311,7 +311,7 @@ class DeviceResetter:
         ]
         subprocess.run(["systemctl", "stop", *services], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def rotate_os_identity(self, hostname: str, machine_id: str, old_mac: str, new_mac: str, old_ext_suffix: str):
+    def rotate_os_identity(self, hostname: str, machine_id: str, old_mac: str, new_mac: str, old_ext_suffix: str, rotate_ssh: bool = True):
         if hostname:
             if not HOST_RE.match(hostname):
                 raise Refused("invalid_hostname")
@@ -370,7 +370,7 @@ class DeviceResetter:
                 shutil.rmtree(old_ext, ignore_errors=True)
 
         ssh_dir = self.etc_dir / "ssh"
-        if ssh_dir.is_dir():
+        if rotate_ssh and ssh_dir.is_dir():
             for key_file in ssh_dir.glob("ssh_host_*"):
                 if key_file.is_file() and not key_file.is_symlink():
                     try:
@@ -492,7 +492,7 @@ class DeviceResetter:
 
         os_rotated = False
         if rotate_os:
-            self.rotate_os_identity(hostname, machine_id, old_mac, new_mac, old_ext_suffix)
+            self.rotate_os_identity(hostname, machine_id, old_mac, new_mac, old_ext_suffix, bool(request.get("rotate_ssh", True)))
             os_rotated = True
 
         new_mid = read_text_safe(self.etc_dir / "machine-id")

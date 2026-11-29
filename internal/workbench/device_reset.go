@@ -27,6 +27,8 @@ import (
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
 	"github.com/sylvinus/agent-vm/internal/guestprofile"
 	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/sylvinus/agent-vm/internal/paths"
+	"github.com/sylvinus/agent-vm/internal/usererror"
 	"github.com/sylvinus/agent-vm/internal/vm"
 	"github.com/sylvinus/agent-vm/internal/vmname"
 )
@@ -93,6 +95,8 @@ type deviceResetArchive struct {
 type deviceResetResult struct {
 	Mode              string             `json:"mode"`
 	CompletedAt       int64              `json:"completed_at"`
+	Incomplete        bool               `json:"incomplete,omitempty"`
+	Stage             string             `json:"stage,omitempty"`
 	Irreversible      bool               `json:"irreversible"`
 	ArchiveID         string             `json:"archive_id,omitempty"`
 	BatchID           string             `json:"batch_id,omitempty"`
@@ -231,30 +235,20 @@ func (s *Server) deviceResetLimaHome() string {
 	return filepath.Join(s.profile, "state", "lima")
 }
 
-func (s *Server) limaBackend() (*vm.Lima, error) {
-	return vm.NewLima(s.deviceResetLimaHome(), filepath.Join(s.profile, "state"))
-}
-
 func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {
 	if s.deviceReset.currentLima != nil {
 		return s.deviceReset.currentLima(ctx, name)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return vm.IdentityInfo{}, err
-	}
-	return b.CurrentIdentity(ctx, name)
+	home, logical := s.commandLimaHome()
+	return vm.CurrentIdentityAt(ctx, home, logical, name)
 }
 
 func (s *Server) hookRotateLima(ctx context.Context, name string, next *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
 	if s.deviceReset.rotateLima != nil {
 		return s.deviceReset.rotateLima(ctx, name, next)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return nil, false, err
-	}
-	return b.RotateIdentity(ctx, name, next)
+	home, logical := s.commandLimaHome()
+	return vm.RotateIdentityAt(ctx, home, logical, name, next)
 }
 
 func (s *Server) hookStopEnv() error {
@@ -363,9 +357,9 @@ func (s *Server) detectRuntimeAndIdentity(ctx context.Context) (runtimeKind stri
 	info, infoErr := s.hookCurrentLima(ctx, instName)
 	if infoErr != nil {
 		if runtime.GOOS == "darwin" {
-			return "vz", nil, nil
+			return "vz", nil, infoErr
 		}
-		return "qemu", nil, nil
+		return "qemu", nil, infoErr
 	}
 	kind := info.VMType
 	if kind == "" {
@@ -390,12 +384,25 @@ func (s *Server) loadLastDeviceResetResult() *deviceResetResult {
 	return &result
 }
 
-func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) {
+func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) error {
 	if result == nil {
-		return
+		return nil
 	}
-	_ = host.EnsurePrivateDir(filepath.Dir(s.deviceResetLastResultPath()))
-	_ = writePrivate(s.deviceResetLastResultPath(), result)
+	path := s.deviceResetLastResultPath()
+	location, err := cage.GetStorageLocation(s.profile)
+	if err != nil {
+		return err
+	}
+	if location.Custom {
+		// The managed state junction is valid storage, but the private writer
+		// must protect its real directory rather than the reparse point.
+		dir, err := paths.Resolve(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	return writePrivate(path, result)
 }
 
 func (s *Server) listDeviceResetArchives() []deviceResetArchive {
@@ -611,7 +618,10 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	if err != nil {
 		return err
 	}
-	runtimeKind, oldIdentity, _ := s.detectRuntimeAndIdentity(ctx)
+	runtimeKind, oldIdentity, err := s.detectRuntimeAndIdentity(ctx)
+	if err != nil {
+		return usererror.Fail("快速换机", "原因是无法读取环境的虚拟机身份", "导出诊断包后重试", err, usererror.ToolDiagnostics, usererror.ToolLog)
+	}
 
 	var beforeHostname, beforeMidPrefix string
 	if data, inspectErr := s.runGuestDeviceReset(ctx, map[string]any{"action": "inspect"}); inspectErr == nil {
@@ -641,6 +651,7 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		"items":        items,
 		"irreversible": irreversible,
 		"rotate_os":    true,
+		"rotate_ssh":   runtimeKind != "container",
 		"hostname":     nextIdentity.Hostname,
 		"machine_id":   nextIdentity.MachineID(),
 	}
@@ -659,6 +670,20 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	if json.Unmarshal(rawOutcome, &outcome) != nil || outcome.Status == "" {
 		return errors.New("客机内重置返回了无效结果")
 	}
+	result := &deviceResetResult{
+		Mode: "quick", Incomplete: true, Stage: "停止环境",
+		Irreversible: irreversible, BatchID: outcome.BatchID,
+		Before: beforeSummary, OSRotated: outcome.OSRotated,
+		CleanedItems: []string{}, SkippedItems: []string{},
+	}
+	for _, o := range outcome.Outcomes {
+		if o.Status == "cleaned" {
+			result.CleanedItems = append(result.CleanedItems, o.ID)
+		} else if o.Status == "error" {
+			result.SkippedItems = append(result.SkippedItems, o.ID)
+		}
+	}
+	s.saveLastDeviceResetResult(result)
 
 	s.setMessage("正在停止环境以应用新硬件身份…")
 	if err := s.hookStopEnv(); err != nil {
@@ -668,6 +693,8 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	vzReset := false
 	smbiosRotated := false
 	if runtimeKind != "container" {
+		result.Stage = "写入硬件身份"
+		s.saveLastDeviceResetResult(result)
 		instName := cage.InstanceName(s.profile, s.environmentDir())
 		var rotErr error
 		_, vzReset, rotErr = s.hookRotateLima(ctx, instName, nextIdentity)
@@ -676,7 +703,11 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		}
 		smbiosRotated = runtimeKind == "qemu" && nextIdentity.SystemSerial != ""
 	}
+	result.VZIdentifierReset = vzReset
+	result.SMBIOSRotated = smbiosRotated
 	if nextProfile != nil {
+		result.Stage = "保存设备配置"
+		s.saveLastDeviceResetResult(result)
 		if err := guestprofile.Replace(s.profile, nextProfile); err != nil {
 			if runtimeKind != "container" && oldIdentity != nil {
 				_, _, _ = s.hookRotateLima(ctx, cage.InstanceName(s.profile, s.environmentDir()), oldIdentity)
@@ -685,36 +716,34 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 		}
 	}
 
+	result.Stage = "重新启动环境"
+	result.After = buildDeviceSummary(nextProfile, nextIdentity, runtimeKind, nextIdentity.Hostname, prefixOf(nextIdentity.MachineID(), 8))
+	s.saveLastDeviceResetResult(result)
 	s.setMessage("正在以全新身份重新启动环境…")
 	startErr := s.hookStartEnv(false)
 	var netErr networkCheckError
 	if startErr != nil && !errors.As(startErr, &netErr) {
 		return fmt.Errorf("新身份已写入，但重启环境未就绪：%w", startErr)
 	}
-
-	cleaned := make([]string, 0, len(items))
-	skipped := []string{}
-	for _, o := range outcome.Outcomes {
-		if o.Status == "cleaned" {
-			cleaned = append(cleaned, o.ID)
-		} else if o.Status == "error" {
-			skipped = append(skipped, o.ID)
+	if outcome.Status == "partial" || len(result.SkippedItems) > 0 {
+		result.Stage = "清理所选资料"
+		if err := s.saveLastDeviceResetResult(result); err != nil {
+			return fmt.Errorf("保存换机结果失败：%w", errors.Join(err, startErr))
 		}
+		reason, next := "原因是部分所选资料未清理", "检查未清理项目后重试快速换机"
+		if startErr != nil {
+			reason = "原因是部分所选资料未清理，且联网检查未通过"
+			next = "检查未清理项目和网络设置后重试快速换机"
+		}
+		return usererror.Fail("快速换机", reason, next, startErr, usererror.ToolLog, usererror.ToolDiagnostics).WithLevel(usererror.LevelWarn)
 	}
-	afterSummary := buildDeviceSummary(nextProfile, nextIdentity, runtimeKind, nextIdentity.Hostname, prefixOf(nextIdentity.MachineID(), 8))
-	s.saveLastDeviceResetResult(&deviceResetResult{
-		Mode:              "quick",
-		CompletedAt:       time.Now().Unix(),
-		Irreversible:      irreversible,
-		BatchID:           outcome.BatchID,
-		Before:            beforeSummary,
-		After:             afterSummary,
-		CleanedItems:      cleaned,
-		SkippedItems:      skipped,
-		VZIdentifierReset: vzReset,
-		SMBIOSRotated:     smbiosRotated,
-		OSRotated:         outcome.OSRotated,
-	})
+
+	result.CompletedAt = time.Now().Unix()
+	result.Incomplete = false
+	result.Stage = ""
+	if err := s.saveLastDeviceResetResult(result); err != nil {
+		return fmt.Errorf("保存换机结果失败：%w", err)
+	}
 	diagnostics.Log("info", "device-reset", fmt.Sprintf("quick reset completed mode=quick runtime=%s irreversible=%v", runtimeKind, irreversible))
 	if startErr != nil {
 		return fmt.Errorf("换机已完成，环境已启动，联网检查未通过：%w", startErr)
