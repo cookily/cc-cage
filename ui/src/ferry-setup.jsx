@@ -147,7 +147,7 @@ export function FerryHelp({ topic, className = "" }) {
   const [title, lines] = FERRY_HELP[topic] || [];
   if (!title) return null;
   return <>
-    <button type="button" className={`ferry-help ${className}`} aria-label={tr("这一页是做什么的")} title={tr("这一页是做什么的")} onClick={() => setOpen(true)}>
+    <button type="button" className={`ferry-help ${className}`} aria-label={tr("帮助")} title={tr("帮助")} onClick={() => setOpen(true)}>
       <CircleHelp size={17} />
     </button>
     {open && (
