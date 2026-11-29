@@ -18,7 +18,8 @@ test("an untouched add or edit form does not block setup", () => {
 test("typed values, a changed edit or an unknown source block setup", () => {
   assert.equal(isSourceFormDirty({ ...emptyForm, url: "https://example.com/sub" }, "url", emptyManual), true);
   assert.equal(isSourceFormDirty({ ...emptyForm, interval_hours: 6 }, "url", emptyManual), true);
-  assert.equal(isSourceFormDirty({ ...emptyForm, host_download: true }, "url", emptyManual), true);
+  // host_download is set by the 「通过主机网络更新」 tool, not typed.
+  assert.equal(isSourceFormDirty({ ...emptyForm, host_download: true }, "url", emptyManual), false);
   assert.equal(isSourceFormDirty({ ...emptyForm, content: "proxies: []" }, "file", emptyManual), true);
   assert.equal(isSourceFormDirty({ ...emptyForm }, "manual", { ...emptyManual, server: "198.51.100.2" }), true);
   assert.equal(isSourceFormDirty({ ...emptyForm }, "manual", { ...emptyManual, type: "ssh", port: "22" }), true);

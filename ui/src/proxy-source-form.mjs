@@ -25,8 +25,7 @@ export function isSourceFormDirty(form, mode, manual, sources = [], nodeEdit = n
   if (mode === "url") {
     return (
       String(form.url ?? "").trim() !== "" ||
-      Number(form.interval_hours ?? defaultInterval) !== defaultInterval ||
-      Boolean(form.host_download)
+      Number(form.interval_hours ?? defaultInterval) !== defaultInterval
     );
   }
   if (mode === "file") return String(form.content ?? "").trim() !== "";

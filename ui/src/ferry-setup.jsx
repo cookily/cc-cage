@@ -4,7 +4,8 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, orderedExits } from "./ferry-chain.mjs";
+import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
 import "./ferry-setup.css";
@@ -56,13 +57,15 @@ const STEPS = [
   ["exit", "导入出口"],
   ["chain", "组成代理链"],
 ];
-export const RELAY_SOURCE = "前置订阅";
+export { RELAY_SOURCE } from "./ferry-chain.mjs";
 const FERRY_SOURCE = "Ferry";
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const httpsAddress = (value) => {
   try { const u = new URL(value.trim()); return u.protocol === "https:" && Boolean(u.hostname); } catch { return false; }
 };
 const newSource = (before, after) => after.sources.find((s) => !before.sources.some((b) => b.id === s.id)) || null;
+// Ferry's own subscription refused as the relay (ferry-link.mjs).
+const RELAY_IS_FERRY = "前置订阅不能用 Ferry 的订阅链接";
 
 // Ferry first run, in pages: the employee's own subscription (the relay),
 // then the Ferry user name and password, then the steps. The account is
@@ -92,7 +95,8 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
   const field = (key) => ({ value: form[key], onChange: (event) => setForm({ ...form, [key]: event.target.value }) });
   const serverValid = httpsAddress(form.server);
   // Inline, an empty field keeps the relay subscription imported before.
-  const relayValid = httpsAddress(form.relay) || inline && Boolean(relaySource) && !form.relay.trim();
+  const relayIsFerry = Boolean(form.relay.trim()) && ferryOwnLink(form.relay, form.server);
+  const relayValid = httpsAddress(form.relay) && !relayIsFerry || inline && Boolean(relaySource) && !form.relay.trim();
   const stepList = inline ? STEPS.filter(([key]) => key !== "account") : STEPS;
   const loginValid = form.username.trim() && [...form.username.trim()].length <= 40 && [...form.password].length >= 8;
 
@@ -104,7 +108,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       const current = (await api("/status")).job;
       if (current?.id !== job.id) throw new Error(tr("操作已被其他任务替代，请查看当前状态"));
       if (!current.running) {
-        if (current.error) throw new Error(current.error);
+        if (current.error) throw Object.assign(new Error(current.error), { jobEnded: true });
         return current;
       }
     }
@@ -121,18 +125,21 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
     },
     relay: async (ctx) => {
       const url = form.relay.trim();
-      if (inline && relaySource) {
-        // Replace the link of the relay imported before, keeping its place.
+      // The relay imported before — by this run, or before the inline card —
+      // gets the new link in place instead of a second copy.
+      const kept = ctx.relaySource || (inline ? relaySource : null);
+      if (kept) {
         if (url) {
-          await proxyJob("edit", { id: relaySource.id, name: relaySource.name, url, interval_hours: relaySource.interval_hours || 24 });
-          await proxyJob("refresh", { id: relaySource.id, host_download: true });
+          await proxyJob("edit", { id: kept.id, name: kept.name, url, interval_hours: kept.interval_hours || 24 });
+          await proxyJob("refresh", { id: kept.id, host_download: true });
         }
-        ctx.relaySource = (await api("/proxy")).sources.find((s) => s.id === relaySource.id) || null;
+        ctx.relaySource = (await api("/proxy")).sources.find((s) => s.id === kept.id) || null;
       } else {
         const before = await api("/proxy");
         await proxyJob("import", { name: RELAY_SOURCE, url, interval_hours: 24, host_download: true });
         ctx.relaySource = newSource(before, await api("/proxy"));
       }
+      ctx.relayUrl = url;
       if (!ctx.relaySource?.nodes.length) throw new Error(tr("前置订阅没有可用节点"));
     },
     connect: async (ctx) => {
@@ -163,6 +170,12 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         answer = await api("/ferry/login", { server: form.server.trim(), username, password: form.password });
       } catch (e) {
         setLoginFailed(e.status === 422);
+        if (e.message?.trim() === RELAY_IS_FERRY) {
+          // The relay link must change: its page, and its steps run again.
+          ctx.relayRejected = true;
+          for (const key of ["relay", "connect", "chain"]) ctx.done.delete(key);
+          ctx.relayUrl = "";
+        }
         throw e;
       }
       setLoginFailed(false);
@@ -184,19 +197,24 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       if (!ctx.ferrySource?.nodes.length) throw new Error(tr("Ferry 账号没有可用出口"));
     },
     chain: async (ctx) => {
-      const nodes = ctx.ferrySource.nodes.filter((n) => !n.blocked_reason);
-      let exit = null, info = null;
-      for (const candidate of ctx.exits) {
-        exit = nodes.find((n) => n.name === candidate.name);
-        if (exit) { info = candidate; break; }
+      // Each relay → exit pair is applied and tried through to the exit; the
+      // first that answers is kept (ferry-chain.mjs).
+      const exits = orderedExits(ctx.ferrySource.nodes, ctx.exits);
+      if (!exits.length) throw new Error(tr("Ferry 账号没有可用出口"));
+      const pairs = chainCandidates({ exits, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
+      if (!pairs.length) throw new Error(tr("前置订阅没有可用节点"));
+      const chosen = await applyWorkingChain({
+        pairs,
+        apply: ({ relay, exit }) => proxyJob("route", { node_ids: [relay.node.id, exit.id] }),
+        probe: ({ exit }) => api("/proxy/delay", { node_id: exit.id }),
+      });
+      if (!chosen) {
+        // Keep the network working through the best relay alone.
+        await proxyJob("select", { node_id: pairs[0].relay.node.id });
+        throw new Error(tr("前置节点都连不上 Ferry 出口（试了 {0} 个组合）", pairs.length));
       }
-      exit ||= nodes[0];
-      if (!exit) throw new Error(tr("Ferry 账号没有可用出口"));
-      const region = exitRegion(info || { name: exit.name });
-      const pick = pickRelay({ region, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
-      if (!pick) throw new Error(tr("前置订阅没有可用节点"));
-      await proxyJob("route", { node_ids: [pick.node.id, exit.id] });
-      setSummary({ relay: pick.node.name, delay: pick.delay, sameRegion: pick.sameRegion, exit: exit.name, region });
+      const { relay, exit, region } = chosen;
+      setSummary({ relay: relay.node.name, delay: relay.delay, sameRegion: relay.sameRegion, exit: exit.name, region });
     },
   };
 
@@ -206,6 +224,11 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
     setRunning(true);
     setError("");
     const ctx = run.current;
+    ctx.relayRejected = false;
+    // A changed relay link imports it again, then measures and chains anew.
+    if (ctx.done.has("relay") && form.relay.trim() && form.relay.trim() !== ctx.relayUrl) {
+      for (const key of ["relay", "connect", "chain"]) ctx.done.delete(key);
+    }
     // A retry starts again from the first step not done.
     setStates(Object.fromEntries(stepList.filter(([key]) => ctx.done.has(key)).map(([key]) => [key, "done"])));
     try {
@@ -284,11 +307,19 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
 
   // Back: the relay page leaves (the first screen, or closes the card); the
   // login page returns to the relay page unless the relay is kept from before.
+  // Once the first run made the account there is no first screen to return
+  // to: the relay link is changed from the login page, and its page goes back
+  // there.
+  const relayKept = inline && relaySource || !inline && accountMade;
   let back = null;
-  if (page === "relay") back = inline && relaySource ? { onClick: () => setPage("login") } : onBack && { close: inline, onClick: onBack };
+  if (page === "relay") back = relayKept ? { onClick: () => setPage("login") } : onBack && { close: inline, onClick: onBack };
   else if (page === "login") back = inline && relaySource ? { close: true, onClick: onBack } : { onClick: () => setPage("relay") };
   else if (inline && !running) back = { close: true, onClick: onBack };
-  if (!inline && accountMade) back = null;
+  if (!inline && accountMade && page !== "relay") back = null;
+  // 修改 after a failure opens the page of what failed: the relay link for its
+  // import or connection, else the sign-in.
+  const failedStep = stepList.find(([key]) => states[key] === "failed")?.[0];
+  const editPage = failedStep === "relay" || failedStep === "connect" || run.current.relayRejected ? "relay" : "login";
   const gear = serverEditable && (
     <button type="button" className={inline ? "icon-button" : "setup-gear"} aria-label={tr("Ferry 地址")} title={tr("Ferry 地址")} onClick={() => setShowServer(true)}>
       <Settings size={inline ? 16 : 17} />
@@ -313,8 +344,9 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
         <form onSubmit={(event) => { event.preventDefault(); if (relayValid && serverValid) setPage("login"); }}>
           <fieldset>
             <label className="account-field">{tr("前置订阅")}
-              <input autoFocus type="url" inputMode="url" spellCheck={false} placeholder={inline && relaySource?.host ? relaySource.host : "https://"} {...field("relay")} />
+              <input autoFocus type="url" inputMode="url" spellCheck={false} aria-invalid={relayIsFerry} placeholder={inline && relaySource?.host ? relaySource.host : "https://"} {...field("relay")} />
             </label>
+            {relayIsFerry && <p className="account-error" role="alert">{tr(RELAY_IS_FERRY)}</p>}
             <button className="primary account-submit" disabled={!relayValid || !serverValid}>{tr("下一步")}</button>
           </fieldset>
         </form>
@@ -322,10 +354,10 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
       {page === "login" && (
         <form onSubmit={(event) => { event.preventDefault(); start(); }}>
           <fieldset>
-            {inline && relaySource && (
+            {relayKept && (
               <p className="ferry-relay-line">
                 <span className="ferry-muted">{tr("前置订阅")}</span>
-                <span>{relayHost() || relaySource.host || relaySource.name}</span>
+                <span>{relayHost() || relaySource?.host || relaySource?.name}</span>
                 <button type="button" className="text-button" onClick={() => setPage("relay")}>{tr("更换")}</button>
               </p>
             )}
@@ -360,7 +392,7 @@ export function FerrySetup({ account, act, rememberLogin, onBack, onManual, onDo
             {error && <p className="account-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
             {!running && error && <button className="primary account-submit" disabled={!loginValid || !serverValid}>{tr("重试")}</button>}
             {running && <button className="primary account-submit" disabled>{tr("正在配置…")}</button>}
-            {!running && error && (inline || !accountMade) && <button type="button" className="text-button ferry-link" onClick={() => { setError(""); setPage("login"); }}>{tr("修改")}</button>}
+            {!running && error && <button type="button" className="text-button ferry-link" onClick={() => { setError(""); setPage(editPage); }}>{tr("修改")}</button>}
             {!running && error && !inline && accountMade && <button type="button" className="text-button ferry-link" onClick={onManual}>{tr("手动配置")}</button>}
           </fieldset>
         </form>

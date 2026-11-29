@@ -52,6 +52,11 @@ type Preferences struct {
 	// tool downloads for proxies that drop curl's TLS 1.3 ClientHello. Off by
 	// default; does not affect normal browsing or API connections.
 	InstallTLS12Compat bool `json:"install_tls12_compat,omitempty"`
+	// SubscriptionsViaNode downloads subscriptions through the selected node.
+	// Off by default: they come over this computer's own network, directly
+	// and around a proxy app's system proxy (Clash and the like), which
+	// broke imports for employees who did not know one was on (2026-11-29).
+	SubscriptionsViaNode bool `json:"subscriptions_via_node,omitempty"`
 	// TLSClientHelloSplit splits large (>1000 byte) TLS ClientHello records
 	// across two writes with a short gap on outbound proxy tunnels, keeping
 	// full TLS 1.3 / post-quantum handshakes intact for proxy chains that drop

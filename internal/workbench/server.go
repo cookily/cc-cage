@@ -50,6 +50,7 @@ type controlFile struct {
 }
 type Server struct {
 	ferryWatch                                       ferryWatchState
+	ferryBeat                                        ferryBeatState
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
@@ -240,6 +241,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 	}
 	defer listener.Close()
 	s := &Server{profile: profile, configPath: configPath, exe: exe, clientOnly: clientOnly, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(), preferences: Preferences{Keyboard: defaultKeyboard(), AutoTimezone: true, AutoLanguage: true, BalancedDisplay: true, ProjectFileCache: true}}
+	s.jobs.decorate = s.ferryFailureTools
 	s.desktopEntry = fullConfigPath != ""
 	s.appUpdateConfigPath = configPath
 	if fullConfigPath != "" {
@@ -522,6 +524,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/proxy/{action}", s.proxyMutation)
 	mux.HandleFunc("GET /api/ferry", s.ferryStatus)
 	mux.HandleFunc("POST /api/ferry/login", s.ferryLogin)
+	mux.HandleFunc("POST /api/ferry/logout", s.ferryLogout)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)
 	mux.HandleFunc("POST /api/start", s.start)
@@ -828,7 +831,7 @@ func jsonReply(w http.ResponseWriter, v any) {
 	_, _ = w.Write(append(data, '\n'))
 }
 func requestError(w http.ResponseWriter, err error) {
-	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err)))
+	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%s", err, usererror.Causes(err)))
 	failureHeader(w, err)
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
@@ -927,6 +930,7 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.Clock12Hour = s.preferences.Clock12Hour
 	input.BrowserHomeURL = browserHomeURL(s.preferences)
 	input.InstallTLS12Compat = s.preferences.InstallTLS12Compat
+	input.SubscriptionsViaNode = s.preferences.SubscriptionsViaNode
 	input.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
 	input.DirectLAN = s.preferences.DirectLAN
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback

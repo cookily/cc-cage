@@ -1,4 +1,5 @@
 import { hopsFromProxy, routeBody } from "./relay-group.mjs";
+import { restoreFerryChain } from "./ferry-chain.mjs";
 
 // The flows the failure card's tools run (failure-card.jsx). Each carries
 // what the user started through to its end, never only the step that failed:
@@ -32,7 +33,7 @@ export async function settleJob(api, interval) {
 // ended throws for a job that failed, so the tool shows 失败 and the job's
 // own failure card takes over.
 function ended(job) {
-  if (job?.error) throw Object.assign(new Error(job.error), { failure: job.failure });
+  if (job?.error) throw Object.assign(new Error(job.error), { failure: job.failure, jobEnded: true });
   if (job?.canceled) throw new Error(job.message || "已取消");
   return job;
 }
@@ -112,4 +113,14 @@ export async function desktopFlow(api, ...actions) {
     job = ended(await waitForJob(api, accepted.id));
   }
   return job;
+}
+
+// restoreFerry builds the Ferry chain again (restoreFerryChain), then carries
+// the flow through: the network is checked again with the environment
+// running, else start() starts it.
+export async function restoreFerry(api, start) {
+  const runJob = async (action, input) => ended(await waitForJob(api, (await api(`/proxy/${action}`, input)).id));
+  await restoreFerryChain(api, runJob);
+  if ((await api("/status")).vm_running) return recheckNetwork(api);
+  if (start) return start();
 }

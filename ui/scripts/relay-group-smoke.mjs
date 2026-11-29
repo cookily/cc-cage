@@ -34,6 +34,8 @@ try {
   await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "网络与代理", exact: true }).click();
   const editor = page.locator(".proxy-route-editor");
   await editor.waitFor();
+  // The 方式 line shows under the row being edited: pick the 前置 row first.
+  await editor.locator(".proxy-hop-pick").first().click();
   const kind = editor.getByRole("group", { name: "前置方式" });
   await kind.getByRole("button", { name: "自动", exact: true }).click();
   await editor.getByText("自动 · 故障转移 · 旅行订阅").waitFor();

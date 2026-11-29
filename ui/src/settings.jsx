@@ -30,7 +30,7 @@ import "./settings.css";
 import { SafetyMessage } from "./safety-message";
 import { FailureCard } from "./failure-card";
 import { failureOf } from "./failure-text.mjs";
-import { reapplyNode, recheckNetwork, settleJob } from "./failure-flows.mjs";
+import { reapplyNode, recheckNetwork, restoreFerry, settleJob } from "./failure-flows.mjs";
 import { SettingsSubmitBar } from "./settings-submit-bar";
 import { RouteText } from "./route-text";
 import { useSidebarEdge } from "./sidebar-edge.mjs";
@@ -254,6 +254,7 @@ export function SettingsPanel({
     }
     if (name === "settings:dns") return openDNS();
     if (name === "settings:network") return setSection("network");
+    if (name === "ferry-restore") return restoreFerry(api);
     if (name === "settings:project" || name === "settings:resources") return setSection("project");
     if (name === "reapply") return reapplyNode(api);
     if (name === "recheck") return recheckNetwork(api);
@@ -479,7 +480,7 @@ export function SettingsPanel({
                   <summary>
                     <SlidersHorizontal size={15} />
                     <span>{tr("高级")}</span>
-                    <small>{tr("IP 变化规则、局域网直连、加密 DNS")}</small>
+                    <small>{tr("IP 变化规则、局域网直连、订阅下载、加密 DNS")}</small>
                     <ChevronDown size={15} className="settings-disclosure-chevron" />
                   </summary>
                   <div className="settings-disclosure-body settings-advanced-body">
@@ -511,6 +512,19 @@ export function SettingsPanel({
                         </label>
                       </div>
                     </details>
+                    <div className="settings-card settings-card--nested">
+                      <label className="settings-row settings-switch-row" title={tr("默认关闭：订阅经电脑本机网络直接下载，不经本机的代理软件。开启后经所选节点下载；还没应用节点时仍经本机网络。Ferry 的订阅始终经前置更新。")}>
+                        <span className="settings-row-copy">
+                          <strong>{tr("经所选节点下载订阅")}</strong>
+                        </span>
+                        <input
+                          role="switch"
+                          type="checkbox"
+                          checked={Boolean(draft.subscriptions_via_node)}
+                          onChange={(e) => update("subscriptions_via_node", e.target.checked)}
+                        />
+                      </label>
+                    </div>
                     <details className="settings-disclosure-card" ref={dnsSection}>
                       <summary>
                         <SlidersHorizontal size={15} />

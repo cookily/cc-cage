@@ -13,7 +13,7 @@ import { DiagnosticSettings } from "./diagnostics.jsx";
 import { InitializationDetails } from "./initialization-checks";
 import { StatusActivity } from "./status-activity";
 import { FailureCard } from "./failure-card";
-import { TOOL_CANCELED, enableClientHelloSplit, enableInstallTLS12, reapplyNode } from "./failure-flows.mjs";
+import { TOOL_CANCELED, enableClientHelloSplit, enableInstallTLS12, reapplyNode, restoreFerry } from "./failure-flows.mjs";
 import { Modal } from "./modal";
 import { SafetyMessage } from "./safety-message";
 import { needsEnvironmentRestart, needsProxySetup } from "./onboarding-state.mjs";
@@ -81,6 +81,24 @@ function Initialization({ initial, onComplete }) {
   const [step, setStep] = useState(initial.started || account?.guest_system ? "install" : "system");
   const [status, setStatus] = useState(null);
   const [proxy, setProxy] = useState(null);
+  // Only after 从 Ferry 配置 (user, 2026-11-29): the chain the Ferry setup
+  // applied ends at a Ferry exit; when it answers, 系统与存储 goes straight on
+  // to the install, skipping 网络代理. 从 Cage 配置 always shows that step.
+  // 上一步 from the install still opens it.
+  const [proxyWorks, setProxyWorks] = useState(false);
+  useEffect(() => {
+    setProxyWorks(false);
+    if (step !== "system" || needsProxySetup(null, status, proxy) || !proxy?.running) return;
+    let live = true;
+    (async () => {
+      const known = await api("/ferry");
+      const ferrySource = (proxy.sources || []).find((source) => source.id && source.id === known?.source);
+      if (!ferrySource?.nodes?.some((node) => node.id === proxy.selected)) return;
+      await api("/proxy/delay", { node_id: proxy.selected });
+      if (live) setProxyWorks(true);
+    })().catch(() => {});
+    return () => { live = false; };
+  }, [step, proxy?.selected, proxy?.running, proxy?.active]);
   const [choice, setChoice] = useState(undefined);
   const [guestProfile, setGuestProfile] = useState(null);
   const [storage, setStorage] = useState(null);
@@ -246,6 +264,7 @@ function Initialization({ initial, onComplete }) {
     setStep(step === "install" ? "proxy" : pending && !canReselect || account?.guest_system ? "install" : "system");
   }
   async function nextFromSystem() {
+    let skipProxy = false;
     await run(async () => {
       const directory = storage.directory.trim();
       if (directory !== storage.location.directory) {
@@ -263,8 +282,10 @@ function Initialization({ initial, onComplete }) {
         if (location.directory !== directory) throw new Error("存储目录尚未保存，请重新选择后重试。");
         setStorage({ location, directory: location.directory });
       }
-      setStep("proxy");
+      skipProxy = proxyWorks;
+      if (!skipProxy) setStep("proxy");
     });
+    if (skipProxy) await install();
   }
 
   const failed = Boolean(job.error || error);
@@ -294,6 +315,7 @@ function Initialization({ initial, onComplete }) {
     if (name === "recheck") return checkNetwork();
     if (name === "reapply") await reapplyNode(setupApi);
     if (name === "split-retry") await enableClientHelloSplit(setupApi);
+    if (name === "ferry-restore") await restoreFerry(setupApi);
     if (name === "tls12-retry") return enableInstallTLS12(setupApi, install);
     return install();
   };
@@ -342,7 +364,7 @@ function Initialization({ initial, onComplete }) {
         {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
         <footer className="initialization-actions">
           {step === "system" ? <span /> : <button className="text-button" disabled={busy} onClick={back}><ChevronLeft size={16} />{tr("上一步")}</button>}
-          {step === "system" && <button className="primary" disabled={busy || !storage?.directory.trim() || choice === undefined || !validGuestChoice(choice) || Boolean(connectionError)} onClick={nextFromSystem}>{submitting && <LoaderCircle size={16} className="spin" />}{tr("下一步：配置代理")}</button>}
+          {step === "system" && <button className="primary" disabled={busy || !storage?.directory.trim() || choice === undefined || !validGuestChoice(choice) || Boolean(connectionError)} onClick={nextFromSystem}>{submitting && <LoaderCircle size={16} className="spin" />}{tr(proxyWorks ? "下一步：安装" : "下一步：配置代理")}</button>}
           {step === "proxy" && <button className="primary" disabled={busy || proxyDirty || !account?.guest_system && !pending && !validGuestChoice(choice) || needsProxySetup(null, status, proxy) || Boolean(connectionError)} onClick={install}>{submitting ? <LoaderCircle size={16} className="spin" /> : null}{tr("下一步：安装")}</button>}
           {step === "install" && showReady && !finishedCard && <button className="primary" disabled={busy || Boolean(connectionError)} aria-busy={entering} onClick={enter}>{entering && <LoaderCircle size={16} className="spin" />}{tr(entering ? "正在进入…" : "进入工作台")}</button>}
         </footer>

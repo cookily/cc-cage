@@ -51,3 +51,22 @@ test("without an English catalog the Chinese text is kept", () => {
   const message = "传递文件失败：上传窗口已关闭，请重新选择文件";
   assert.equal(localizeBackendMessage(message, translate), message);
 });
+
+// A host download that failed through the system proxy and directly names
+// the proxy; the direct failure inside is translated in turn.
+test("English names the system proxy when a host subscription download failed both ways", () => {
+  setMessages(english);
+  try {
+    for (const [zh, en] of [
+      ["原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：连接在返回完整结果前中断）",
+        "the subscription couldn't be downloaded through this computer's system proxy 127.0.0.1:7890 or directly (direct: The connection dropped before returning a complete result)"],
+      ["原因是经本机系统代理 127.0.0.1:7890 和直连都下载不了订阅（直连：原因未识别），仍在用上次的 5 个节点",
+        "the subscription couldn't be downloaded through this computer's system proxy 127.0.0.1:7890 or directly (direct: cause not recognized), still using the last 5 nodes"],
+      ["检查本机代理软件后重试", "Check the proxy app on this computer, then retry"],
+    ]) {
+      assert.equal(localizeBackendMessage(zh, translate), en);
+    }
+  } finally {
+    setMessages({});
+  }
+});

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,71 +187,151 @@ func TestInfrastructureDNSLiveIntegration(t *testing.T) {
 	}
 }
 
-func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
-	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDNSAnswer(t, w, r, nil) }))
-	defer resolver.Close()
-	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// hostFixture: a DoH resolver answering 8.8.8.8, the subscription server, and
+// a host transport whose dials to 8.8.8.8:443 (the direct attempt) go where
+// direct says: to the server, or nowhere.
+func hostFixture(t *testing.T) (resolver, origin *httptest.Server, transport func(proxy *url.URL, direct func() error) (*http.Transport, *atomic.Int32)) {
+	resolver = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDNSAnswer(t, w, r, nil) }))
+	t.Cleanup(resolver.Close)
+	origin = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
 			t.Error("subscription authority or TLS name changed")
 		}
 		io.WriteString(w, "proxies: []")
 	}))
-	defer origin.Close()
-	for _, encrypted := range []bool{false, true} {
-		var dnsCalls, sourceCalls atomic.Int32
-		proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != "CONNECT" {
-				http.Error(w, "unexpected proxy method", 400)
-				return
-			}
-			var upstream string
-			switch r.Host {
-			case resolver.Listener.Addr().String():
-				upstream = r.Host
-				dnsCalls.Add(1)
-			case "8.8.8.8:443":
-				upstream = origin.Listener.Addr().String()
-				sourceCalls.Add(1)
-			default:
-				t.Errorf("unvalidated proxy destination %s", r.Host)
-				http.Error(w, "bad target", 400)
-				return
-			}
-			conn, err := net.Dial("tcp", upstream)
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer conn.Close()
-			downstream, buf, err := w.(http.Hijacker).Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer downstream.Close()
-			buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
-			buf.Flush()
-			go io.Copy(conn, buf)
-			io.Copy(downstream, conn)
-		}))
-		if encrypted {
-			proxy.StartTLS()
-		} else {
-			proxy.Start()
-		}
-		defer proxy.Close()
-		addr, _ := url.Parse(proxy.URL)
+	t.Cleanup(origin.Close)
+	transport = func(proxy *url.URL, direct func() error) (*http.Transport, *atomic.Int32) {
+		var dials atomic.Int32
 		host := origin.Client().Transport.(*http.Transport).Clone()
 		host.ForceAttemptHTTP2 = true
-		host.Proxy = http.ProxyURL(addr)
-		client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}}
-		data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
-		if err != nil || string(data) != "proxies: []" || dnsCalls.Load() != 1 || sourceCalls.Load() != 1 {
-			t.Fatalf("encrypted=%v data=%q err=%v dns=%d source=%d", encrypted, data, err, dnsCalls.Load(), sourceCalls.Load())
+		host.Proxy = http.ProxyURL(proxy)
+		dialer := &net.Dialer{}
+		host.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr == "8.8.8.8:443" {
+				dials.Add(1)
+				if err := direct(); err != nil {
+					return nil, err
+				}
+				addr = origin.Listener.Addr().String()
+			}
+			return dialer.DialContext(ctx, network, addr)
 		}
-		if _, _, err = Fetch(t.Context(), client, "https://127.0.0.1/private"); err == nil {
-			t.Fatal("private destination accepted")
+		return host, &dials
+	}
+	return
+}
+
+// connectProxy forwards CONNECT example.com:443 to origin and the resolver's
+// address to the resolver; anything else is a test failure.
+func connectProxy(t *testing.T, resolver, origin *httptest.Server, calls *atomic.Int32) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "CONNECT" {
+			http.Error(w, "unexpected proxy method", 400)
+			return
 		}
+		var upstream string
+		switch r.Host {
+		case resolver.Listener.Addr().String():
+			upstream = r.Host
+		case "example.com:443":
+			upstream = origin.Listener.Addr().String()
+		default:
+			t.Errorf("proxy asked for %s, not the subscription's name", r.Host)
+			http.Error(w, "bad target", 400)
+			return
+		}
+		conn, err := net.Dial("tcp", upstream)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		downstream, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer downstream.Close()
+		buf.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		buf.Flush()
+		go io.Copy(conn, buf)
+		io.Copy(downstream, conn)
+	})
+}
+
+// A host download goes directly to the checked public address, around the
+// system proxy a proxy app such as Clash may have set (2026-11-29).
+func TestHostSubscriptionGoesDirectAroundTheSystemProxy(t *testing.T) {
+	resolver, origin, transport := hostFixture(t)
+	var proxyCalls atomic.Int32
+	proxy := httptest.NewServer(connectProxy(t, resolver, origin, &proxyCalls))
+	defer proxy.Close()
+	addr, _ := url.Parse(proxy.URL)
+	host, dials := transport(addr, func() error { return nil })
+	client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}}
+	data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
+	if err != nil || string(data) != "proxies: []" || dials.Load() != 1 || proxyCalls.Load() != 0 {
+		t.Fatalf("data=%q err=%v direct=%d proxy=%d", data, err, dials.Load(), proxyCalls.Load())
+	}
+	if _, _, err = Fetch(t.Context(), client, "https://127.0.0.1/private"); err == nil || err.Error() != errPrivateSubscription.Error() || proxyCalls.Load() != 0 {
+		t.Fatalf("private destination: %v, proxy=%d", err, proxyCalls.Load())
+	}
+}
+
+// When the direct attempt fails — cut off, refused, or no answer — and a
+// system proxy is set, the proxy is asked for the subscription by name, as a
+// browser asks it. When it fails too, the error names the proxy and is not
+// retried.
+func TestHostSubscriptionFallsBackToTheSystemProxy(t *testing.T) {
+	resolver, origin, transport := hostFixture(t)
+	old := firstAttemptTimeout
+	firstAttemptTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { firstAttemptTimeout = old })
+	reset := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("wsarecv", syscall.ECONNRESET)}
+	hang := func() error { time.Sleep(2 * time.Second); return errors.New("late") }
+
+	for _, encrypted := range []bool{false, true} {
+		for _, tc := range []struct {
+			name   string
+			direct func() error
+		}{
+			{"cut off", func() error { return reset }},
+			{"no answer", hang},
+		} {
+			var proxyCalls atomic.Int32
+			proxy := httptest.NewUnstartedServer(connectProxy(t, resolver, origin, &proxyCalls))
+			if encrypted {
+				proxy.StartTLS()
+			} else {
+				proxy.Start()
+			}
+			addr, _ := url.Parse(proxy.URL)
+			host, dials := transport(addr, tc.direct)
+			client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}, Timeout: 10 * time.Second}
+			data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
+			if err != nil || string(data) != "proxies: []" || dials.Load() != 1 || proxyCalls.Load() == 0 {
+				t.Errorf("encrypted=%v %s: data=%q err=%v direct=%d proxy=%d", encrypted, tc.name, data, err, dials.Load(), proxyCalls.Load())
+			}
+			proxy.Close()
+		}
+	}
+
+	// Both fail: the direct reason, the proxy named, no further retries.
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "no route", http.StatusBadGateway)
+	}))
+	defer refusing.Close()
+	addr, _ := url.Parse(refusing.URL)
+	host, dials := transport(addr, func() error { return reset })
+	client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}, Timeout: 10 * time.Second}
+	_, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
+	var both *HostRouteError
+	if !errors.As(err, &both) || both.Proxy != addr.Host || !errors.Is(err, syscall.ECONNRESET) || dials.Load() != 1 {
+		t.Fatalf("err=%v direct=%d", err, dials.Load())
+	}
+	if err.Error() != "订阅下载失败，请检查下载路径和服务地址" || strings.Contains(errors.Unwrap(err).Error(), "test-token") {
+		t.Fatalf("page message or cause changed: %v / %v", err, errors.Unwrap(err))
 	}
 }
 

@@ -62,9 +62,12 @@ type jobManager struct {
 	cancelBy     string
 	active       *jobExecution
 	afterSuccess func() error
-	closed       bool
-	workers      sync.WaitGroup
-	log          jobLog
+	// decorate adds to a failure what only the server knows (the Ferry
+	// restore tool). It must not call this manager or acquire Server.mu.
+	decorate func(*usererror.Failure)
+	closed   bool
+	workers  sync.WaitGroup
+	log      jobLog
 }
 
 // prepare runs synchronously only for a new admission. Neither prepare nor
@@ -241,6 +244,9 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 			if m.state.Stage != jobName(m.state.Kind) {
 				copied.StuckAt(m.state.Stage)
 			}
+			if m.decorate != nil {
+				m.decorate(&copied)
+			}
 			m.state.Failure = &copied
 			err = &copied
 		}
@@ -268,7 +274,7 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 				m.state.Message = "设置已保存，环境已启动，联网检查未通过"
 			}
 		}
-		diagnostics.Log("error", "task", fmt.Sprintf("%s: %v; cause=%v", m.state.Kind, err, errors.Unwrap(err)))
+		diagnostics.Log("error", "task", fmt.Sprintf("%s: %v; cause=%s", m.state.Kind, err, usererror.Causes(err)))
 	default:
 		m.state.Message = "已完成"
 		diagnostics.Log("info", "task", m.state.Kind+" completed")

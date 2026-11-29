@@ -10,8 +10,10 @@ import { RelayGroupPanel } from "./relay-group-panel";
 // frame and takes the next node picked in the list; the arrow icons trade
 // places, so the old exit of a fresh chain becomes the relay with its ↑
 // (user: arrows only, as icons, never characters). A 前置 can switch between
-// 固定 (one node) and 自动 (an auto-switch group, #1063) in its row
-// (relay-group-panel.jsx). onChange receives { route, active }.
+// 固定 (one node) and 自动 (an auto-switch group, #1063) on a 「方式」 line
+// under the row being edited, or under an auto row, like the group's own
+// lines (relay-group-panel.jsx); it is a setting of that hop, not one of the
+// row's tools (user, 2026-11-29). onChange receives { route, active }.
 // sources enables groups; current names each saved group's active node.
 export function ProxyRouteEditor({ route, active, nameOf, onChange, disabled, addable = true, sources, current = [] }) {
   const tr = useTranslation();
@@ -24,20 +26,15 @@ export function ProxyRouteEditor({ route, active, nameOf, onChange, disabled, ad
         const exit = index === last;
         const group = isGroup(id);
         const role = exit ? tr("出口") : tr("前置");
+        const showKind = !exit && sources && (index === active || group);
         const name = group ? tr("自动 · {0} · {1}", strategyName(id.relay.strategy, tr), groupRange(id, sources || [], tr))
           : id ? nameOf(id) : index === active ? tr("在下面选择节点") : tr("待选择");
-        return <li key={index} className={`proxy-route-hop${exit ? " is-exit" : ""}${index === active ? " is-active" : ""}${group ? " is-group" : ""}`}>
+        return <li key={index} className={`proxy-route-hop${exit ? " is-exit" : ""}${index === active ? " is-active" : ""}${group ? " is-group" : ""}${showKind ? " has-mode" : ""}`}>
           <button type="button" className="proxy-hop-pick" disabled={disabled} aria-pressed={index === active}
             onClick={() => onChange({ route, active: index })}>
             <span className="proxy-hop-role">{role}</span>
             <span className={`proxy-hop-name${id ? "" : " empty"}`}>{name}</span>
           </button>
-          {!exit && sources && <span className="proxy-hop-kind" role="group" aria-label={tr("{0}方式", role)}>
-            <button type="button" aria-pressed={!group} disabled={disabled}
-              onClick={() => group && onChange({ route: replace(index, ""), active: index })}>{tr("固定")}</button>
-            <button type="button" aria-pressed={group} disabled={disabled}
-              onClick={() => !group && onChange({ route: replace(index, newGroup(sources, id, route)), active: active === index ? -1 : active })}>{tr("自动")}</button>
-          </span>}
           <span className="proxy-hop-tools">
             <button type="button" className="icon-button" disabled={disabled || index === 0 || (exit && isGroup(route[index - 1]))} aria-label={tr("上移")} title={tr("上移")}
               onClick={() => onChange(move(route, index, -1))}><ArrowUp size={14} /></button>
@@ -46,6 +43,15 @@ export function ProxyRouteEditor({ route, active, nameOf, onChange, disabled, ad
             {!exit && <button type="button" className="icon-button" disabled={disabled} aria-label={tr("移除{0}", role)} title={tr("移除{0}", role)}
               onClick={() => onChange(remove(route, index))}><X size={14} /></button>}
           </span>
+          {showKind && <div className="proxy-hop-mode proxy-group-line">
+            <span className="proxy-group-label">{tr("方式")}</span>
+            <span className="proxy-hop-kind" role="group" aria-label={tr("{0}方式", role)}>
+              <button type="button" aria-pressed={!group} disabled={disabled}
+                onClick={() => group && onChange({ route: replace(index, ""), active: index })}>{tr("固定")}</button>
+              <button type="button" aria-pressed={group} disabled={disabled}
+                onClick={() => !group && onChange({ route: replace(index, newGroup(sources, id, route)), active: active === index ? -1 : active })}>{tr("自动")}</button>
+            </span>
+          </div>}
           {group && <RelayGroupPanel hop={id} sources={sources || []} current={current[index]} problem={groupProblem(id, route, nodes)} disabled={disabled}
             onChange={(next, pick) => onChange({ route: replace(index, next), active: pick ? index : active === index && next.mode !== "nodes" ? -1 : active })} />}
         </li>;

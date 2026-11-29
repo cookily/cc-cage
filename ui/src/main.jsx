@@ -81,7 +81,7 @@ import { needsProxySetup } from "./onboarding-state.mjs";
 import { statusExitText } from "./status-exit.mjs";
 import { StatusActivity, StatusBarHost, operationLogOpen } from "./status-activity";
 import { FailureCard } from "./failure-card";
-import { TOOL_CANCELED, desktopFlow, enableClientHelloSplit, enableInstallTLS12, openSettingsSection, reapplyNode, recheckNetwork, refreshSource } from "./failure-flows.mjs";
+import { TOOL_CANCELED, desktopFlow, enableClientHelloSplit, enableInstallTLS12, openSettingsSection, reapplyNode, recheckNetwork, refreshSource, restoreFerry } from "./failure-flows.mjs";
 import { accountName, setPrivacyMasked, usePrivacyMask } from "./privacy-mask.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -1003,6 +1003,7 @@ function App() {
     if (name === "recheck") return recheckNetwork(api);
     if (name === "refresh" || name === "refresh-host") return refreshSource(api, status.job?.failure?.target, name === "refresh-host");
     if (name === "split-retry") return enableClientHelloSplit(api, () => startEnvironment(startOptions()));
+    if (name === "ferry-restore") return restoreFerry(api, () => startEnvironment(startOptions()));
     if (name === "tls12-retry") return enableInstallTLS12(api, () => startEnvironment(startOptions()));
     if (name === "open-desktop") return desktopFlow(api, "start");
     if (name === "reopen-desktop") return desktopFlow(api, "stop", "start");

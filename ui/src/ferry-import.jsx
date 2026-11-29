@@ -3,7 +3,8 @@ import { LoaderCircle } from "lucide-react";
 import { api } from "./api";
 import { useAccount } from "./account";
 import { FerryMark, FerrySetup, RELAY_SOURCE } from "./ferry-setup.jsx";
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { exitRegion } from "./relay-pick.mjs";
+import { restoreFerryChain } from "./ferry-chain.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { hopsFromProxy, isGroup } from "./relay-group.mjs";
@@ -25,7 +26,7 @@ async function proxyJob(action, input, tr) {
     const current = (await api("/status")).job;
     if (current?.id !== job.id) throw new Error(tr("操作已被其他任务替代，请查看当前状态"));
     if (!current.running) {
-      if (current.error) throw new Error(current.error);
+      if (current.error) throw Object.assign(new Error(current.error), { jobEnded: true });
       return current;
     }
   }
@@ -61,32 +62,23 @@ export function FerryImport({ proxy, busy, onChanged }) {
   const regionOf = (node) => exitRegion(exits.find((exit) => exit.name === node.name) || { name: node.name });
   const relayNode = route.length > 1 && !autoRelay ? relaySource?.nodes.find((node) => node.id === route[route.length - 2]) : null;
   const sameRegion = !exitNode || !regionOf(exitNode) || autoRelay || (relayNode && exitRegion({ name: relayNode.name }) === regionOf(exitNode));
-  const expired = Boolean(ferrySource && usageExpired(ferrySource.usage));
-  const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion));
+  // Ferry ended this computer's session, or reported the account disabled
+  // or expired (ferry_session.go); the subscription's expiry says so too.
+  const sessionEnded = Boolean(known?.session_ended);
+  const expired = Boolean(ferrySource && usageExpired(ferrySource.usage)) || Boolean(known?.account_off);
+  // The Ferry exit the exit watcher could not reach (known.exit_ok false):
+  // restore tries the other pairs, Shadowsocks among them.
+  const exitDown = Boolean(exitNode && known?.exit_ok === false);
+  const canRestore = Boolean(relaySource && ferrySource && !expired && (!exitNode || !sameRegion || exitDown));
 
   const restore = async () => {
     if (working) return;
     setWorking(true);
     setError("");
     try {
-      const ids = relaySource.nodes.filter((node) => !node.blocked_reason).map((node) => node.id).slice(0, 300);
-      if (!ids.length) throw new Error(tr("前置订阅没有可用节点"));
-      // Measuring needs the core: apply a relay node first when it is stopped.
-      if (!proxy.running) await proxyJob("select", { node_id: ids[0] }, tr);
-      const measured = await api("/proxy/delay", { node_ids: ids });
-      let exit = exitNode;
-      if (!exit) {
-        const usable = ferrySource.nodes.filter((node) => !node.blocked_reason);
-        for (const candidate of exits) {
-          exit = usable.find((node) => node.name === candidate.name);
-          if (exit) break;
-        }
-        exit ||= usable[0];
-      }
-      if (!exit) throw new Error(tr("Ferry 账号没有可用出口"));
-      const pick = pickRelay({ region: regionOf(exit), candidates: relaySource.nodes, results: measured.results || [] });
-      if (!pick) throw new Error(tr("前置订阅没有可用节点"));
-      await proxyJob("route", { node_ids: [pick.node.id, exit.id] }, tr);
+      // The relay and exit pairs already imported, the exit in use first,
+      // each tried through to the exit (ferry-chain.mjs): no password.
+      await restoreFerryChain(api, (action, input) => proxyJob(action, input, tr));
       await onChanged?.();
     } catch (e) {
       setError(e.message);
@@ -107,7 +99,19 @@ export function FerryImport({ proxy, busy, onChanged }) {
       />
     );
   }
-  const state = [known?.user, expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const state = [known?.user, sessionEnded ? tr("Ferry 登录已失效") : expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
+  const logout = async () => {
+    if (working) return;
+    setWorking(true);
+    setError("");
+    try {
+      setKnown(await api("/ferry/logout", {}));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setWorking(false);
+    }
+  };
   return (
     <section className="ferry-import" aria-label={tr("从 Ferry 导入")}>
       <div className="ferry-import-heading">
@@ -115,9 +119,10 @@ export function FerryImport({ proxy, busy, onChanged }) {
         <div className="ferry-import-tools">
           {canRestore && (
             <button type="button" disabled={busy || working} onClick={restore}>
-              {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode ? "重新选择前置" : "恢复")}
+              {working && <LoaderCircle size={14} className="spin" />}{tr(exitNode && !exitDown ? "重新选择前置" : "恢复")}
             </button>
           )}
+          {known?.signed_in && <button type="button" disabled={busy || working} onClick={logout}>{tr("退出 Ferry")}</button>}
           <button type="button" disabled={busy || working || !known} onClick={() => setOpen(true)}>{tr("登录 Ferry")}</button>
         </div>
       </div>
@@ -126,6 +131,9 @@ export function FerryImport({ proxy, busy, onChanged }) {
           {state}
           {exitNode && !expired && !sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}
         </p>
+      )}
+      {known?.server && known?.device && (
+        <p className="ferry-import-state ferry-muted">{tr("本机 ID")} · <code>{known.device}</code></p>
       )}
       {error && <p className="account-error ferry-import-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
     </section>

@@ -72,8 +72,7 @@ func Reason(err error) string {
 	if errors.Is(err, context.Canceled) {
 		return "操作已取消"
 	}
-	var timeout net.Error
-	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+	if TimedOut(err) {
 		return "等待响应超时"
 	}
 	var dns *net.DNSError
@@ -104,11 +103,11 @@ func Reason(err error) string {
 		return "磁盘剩余空间不足"
 	case errors.Is(err, syscall.EROFS):
 		return "目标磁盘为只读，无法写入"
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case ConnRefused(err):
 		return "目标服务拒绝了连接"
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+	case ConnReset(err), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "连接在返回完整结果前中断"
-	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+	case Unreachable(err):
 		return "当前网络无法到达目标服务"
 	}
 	var exit *exec.ExitError
@@ -116,4 +115,65 @@ func Reason(err error) string {
 		return fmt.Sprintf("程序提前结束（退出码 %d），未返回可识别的原因", exit.ExitCode())
 	}
 	return ""
+}
+
+// Windows sockets report WSA codes, which the portable syscall constants
+// (ECONNRESET and the like) do not match there: a reset connection is 10054,
+// not syscall.ECONNRESET. Each check below takes both.
+func winsock(err error, codes ...syscall.Errno) bool {
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	for _, code := range codes {
+		if errors.Is(err, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConnReset: the peer or something on the way (a firewall, a proxy) closed
+// the connection. 10053 is the local stack aborting it.
+func ConnReset(err error) bool {
+	return errors.Is(err, syscall.ECONNRESET) || winsock(err, 10053, 10054)
+}
+
+// ConnRefused: nothing listens at the address (WSAECONNREFUSED 10061).
+func ConnRefused(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || winsock(err, 10061)
+}
+
+// Unreachable: no route to the network or host (10051, 10065).
+func Unreachable(err error) bool {
+	return errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) || winsock(err, 10051, 10065)
+}
+
+// TimedOut: a deadline passed, or the connect attempt got no answer
+// (WSAETIMEDOUT 10060, which net.Error does not count as a timeout).
+func TimedOut(err error) bool {
+	var timeout net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.Is(err, syscall.ETIMEDOUT) || winsock(err, 10060)
+}
+
+// Causes is the chain of errors behind err for the event log, one level per
+// part, skipping a level that says no more than the one before it. The
+// system error code ends it when there is one. The log redacts addresses.
+func Causes(err error) string {
+	var parts []string
+	last := err.Error()
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
+		if text := cause.Error(); text != "" && !strings.Contains(last, text) {
+			parts = append(parts, text)
+			last = text
+		}
+	}
+	var code syscall.Errno
+	if errors.As(err, &code) {
+		parts = append(parts, fmt.Sprintf("errno %d", uintptr(code)))
+	}
+	if len(parts) == 0 {
+		return "<nil>"
+	}
+	return strings.Join(parts, " | ")
 }

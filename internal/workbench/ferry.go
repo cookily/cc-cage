@@ -254,6 +254,16 @@ type ferryState struct {
 	User   string      `json:"user,omitempty"`
 	Exits  []ferryExit `json:"exits,omitempty"`
 	Source string      `json:"source,omitempty"`
+	// Session is this computer's Ferry session (ferry_session.go), a
+	// credential: it never leaves the backend. SessionEnded: Ferry ended it.
+	Session      string `json:"session,omitempty"`
+	SessionEnded bool   `json:"session_ended,omitempty"`
+	// AccountOff is Ferry's "disabled" or "expired" from the last report.
+	AccountOff string `json:"account_off,omitempty"`
+	// ExitsRev is Ferry's version of the exits, from the last report.
+	ExitsRev string `json:"exits_rev,omitempty"`
+	// DeviceSeed stands in for a machine ID the system does not have.
+	DeviceSeed string `json:"device_seed,omitempty"`
 }
 
 func loadFerryState(profile string) ferryState {
@@ -275,14 +285,17 @@ func saveFerryState(profile string, state ferryState) error {
 }
 
 // ferryStatus is GET /api/ferry: the address and user to prefill, the exits
-// of the last sign-in and the source they were imported as.
+// of the last sign-in and the source they were imported as, whether this
+// computer is signed in (never the session itself), and its ID for Ferry.
 func (s *Server) ferryStatus(w http.ResponseWriter, r *http.Request) {
 	state := loadFerryState(s.profile)
 	exits := state.Exits
 	if exits == nil {
 		exits = []ferryExit{}
 	}
-	jsonReply(w, map[string]any{"server": state.Server, "user": state.User, "exits": exits, "source": state.Source})
+	jsonReply(w, map[string]any{"server": state.Server, "user": state.User, "exits": exits, "source": state.Source,
+		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice(),
+		"exit_ok": s.ferryExitState()})
 }
 
 type ferryExit struct {
@@ -294,6 +307,8 @@ type ferryLoginReply struct {
 	User   string      `json:"user"`
 	SubURL string      `json:"sub_url"`
 	Exits  []ferryExit `json:"exits"`
+	// Session: this computer's new Ferry session; never sent to the page.
+	Session string `json:"session"`
 }
 
 // ferryError is a Ferry answer shown to the user as it is; status is what
@@ -333,6 +348,12 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	// Ferry's own subscription is the exits, not a relay: a 前置订阅 that is
+	// Ferry's (same host and port as the subscription it sends) is refused.
+	if p, err := managedproxy.Load(s.profile); err == nil && ferryRelayIsFerry(p, reply.SubURL) {
+		http.Error(w, errFerryRelayIsFerry.Error(), http.StatusConflict)
+		return
+	}
 	// The subscription link is a credential: like every saved source it stays
 	// in the backend (proxy status shows only its host). The exits are
 	// imported here as a source of their own, through the applied route.
@@ -363,6 +384,30 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"job": job, "user": reply.User, "source": ferrySourceName, "exits": reply.Exits})
 }
 
+// ferryRelaySourceName is the name the Ferry steps import the relay
+// subscription as (ferry-setup.jsx RELAY_SOURCE).
+const ferryRelaySourceName = "前置订阅"
+
+var errFerryRelayIsFerry = errors.New("前置订阅不能用 Ferry 的订阅链接")
+
+// ferryRelayIsFerry: the relay subscription is served from the host and port
+// Ferry sends its own subscription from.
+func ferryRelayIsFerry(p managedproxy.Store, subURL string) bool {
+	sub, err := url.Parse(subURL)
+	if err != nil || sub.Host == "" {
+		return false
+	}
+	for _, src := range p.Sources {
+		if src.Name != ferryRelaySourceName || src.URL == "" {
+			continue
+		}
+		if relay, err := url.Parse(src.URL); err == nil && strings.EqualFold(relay.Host, sub.Host) {
+			return true
+		}
+	}
+	return false
+}
+
 // The source the exits are imported as, and how often it is refreshed
 // (Ferry answers with Profile-Update-Interval: 12).
 const (
@@ -386,20 +431,27 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	reply, err := ferryPostLogin(ctx, client, login, username, password)
+	state := loadFerryState(s.profile)
+	reply, err := ferryPostLogin(ctx, client, login, username, password, state.Session, s.ferryDevice())
 	if err != nil {
 		return ferryLoginReply{}, err
 	}
-	state := loadFerryState(s.profile)
+	state = loadFerryState(s.profile)
 	state.Server, state.User, state.Exits = strings.TrimSpace(server), username, reply.Exits
+	// A Ferry without sessions answers none: this computer is then not
+	// signed in, as before.
+	state.Session, state.SessionEnded, state.AccountOff, state.ExitsRev = reply.Session, false, "", ""
 	if err := saveFerryState(s.profile, state); err != nil {
 		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
 	}
 	return reply, nil
 }
 
-func ferryPostLogin(ctx context.Context, client *http.Client, endpoint, username, password string) (ferryLoginReply, error) {
-	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+// ferryPostLogin signs in with this computer's ID and its previous session
+// (empty on a first sign-in): Ferry replaces that session with a new one, so
+// signing in again does not count the computer twice.
+func ferryPostLogin(ctx context.Context, client *http.Client, endpoint, username, password, session, device string) (ferryLoginReply, error) {
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password, "session": session, "device": device})
 	status, raw, err := ferryPost(ctx, client, endpoint, body)
 	if err != nil {
 		return ferryLoginReply{}, err
@@ -623,7 +675,9 @@ func (s *Server) ferryWatchExit() {
 }
 
 // ferryWatchOnce probes the Ferry exit once and says when to probe again.
+// After it, a report to Ferry goes out when one is due (ferryReportIfDue).
 func (s *Server) ferryWatchOnce() time.Duration {
+	defer s.ferryReportIfDue()
 	w := &s.ferryWatch
 	failed := func(n int) {
 		w.mu.Lock()
@@ -637,7 +691,12 @@ func (s *Server) ferryWatchOnce() time.Duration {
 	index := ferrySourceIndex(p, loadFerryState(s.profile))
 	if index < 0 || !sourceHasNode(p.Sources[index], p.Selected) {
 		failed(0)
+		s.ferryNoteExit("", false)
 		return ferryWatchEvery
+	}
+	exitName := ""
+	if n, ok := p.Find(p.Selected); ok {
+		exitName = n.Name
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -647,7 +706,9 @@ func (s *Server) ferryWatchOnce() time.Duration {
 		return ferryWatchRetry
 	}
 	expired := usageExpired(p.Sources[index].Usage, time.Now())
-	if ferryProbe(ctx, s.profile, p.Selected) == nil {
+	probeErr := ferryProbe(ctx, s.profile, p.Selected)
+	s.ferryNoteExit(exitName, probeErr == nil)
+	if probeErr == nil {
 		failed(0)
 		// Working again after the account expired: renewed. Update the
 		// subscription so its expiry, which the card shows, is current.

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
 	"github.com/sylvinus/agent-vm/internal/usererror"
@@ -136,10 +135,19 @@ func subscriptionFailure(lead string, err error, viaHost bool, previous int, sou
 	var reason string
 	var dial *net.OpError
 	var dns *net.DNSError
-	var timeout net.Error
 	var authority x509.UnknownAuthorityError
 	var hostname x509.HostnameError
+	var both *managedproxy.HostRouteError
 	switch {
+	case viaHost && errors.As(err, &both):
+		// The direct download and the system proxy (often a proxy app the
+		// user forgot) both failed; the direct failure says why.
+		why := usererror.Reason(err)
+		if why == "" {
+			why = "原因未识别"
+		}
+		reason = fmt.Sprintf("原因是经本机系统代理 %s 和直连都下载不了订阅（直连：%s）", both.Proxy, why)
+		next, tools = "检查本机代理软件后重试", []string{usererror.ToolRefresh}
 	case subscriptionHTTPStatus.MatchString(message):
 		code := subscriptionHTTPStatus.FindStringSubmatch(message)[1]
 		reason = "原因是订阅服务器返回 HTTP " + code
@@ -153,11 +161,11 @@ func subscriptionFailure(lead string, err error, viaHost bool, previous int, sou
 		reason, next, tools = "原因是连不上本机代理核心", "重新应用节点", []string{usererror.ToolReapply, usererror.ToolRefreshHost}
 	case errors.As(err, &dns):
 		reason = "原因是" + path + "解析不了订阅服务器的域名"
-	case errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, syscall.ETIMEDOUT):
+	case usererror.TimedOut(err):
 		reason = "原因是" + path + "连接订阅服务器超时（30 秒）"
 	case errors.As(err, &authority), errors.As(err, &hostname):
 		reason, next, tools = "原因是订阅服务器的证书验证未通过", "到服务商处确认订阅地址", []string{usererror.ToolSettingsNetwork}
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET):
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), usererror.ConnReset(err):
 		reason = "原因是订阅服务器中途断开了连接"
 	case !viaHost && strings.Contains(causeText(err), "SOCKS5"):
 		// The core answered the CONNECT with a failure: the node could not
