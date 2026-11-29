@@ -135,10 +135,7 @@ func (s *Server) ferryReportIfDue() {
 	if err != nil {
 		return // Offline through the relay: Ferry shows the computer offline.
 	}
-	var answer struct {
-		Error    string `json:"error"`
-		ExitsRev string `json:"exits_rev"`
-	}
+	var answer ferryReport
 	_ = json.Unmarshal(raw, &answer)
 	accountOff := status == http.StatusForbidden && (answer.Error == "disabled" || answer.Error == "expired")
 	if status != http.StatusOK && status != http.StatusUnauthorized && !accountOff {
@@ -148,70 +145,54 @@ func (s *Server) ferryReportIfDue() {
 	// The answer is about the session this report used. A sign-in or a
 	// sign-out while it was on its way replaced that session, and Ferry ends
 	// the old session at a new sign-in of the same computer: its 401 must
-	// not end the new one.
-	changed, current := false, true
-	state, err = s.ferryUpdateState(func(state *ferryState) bool {
-		if state.Session != sent {
-			current = false
-			return false
-		}
-		switch {
-		case status == http.StatusOK:
-			changed = state.ExitsRev != "" && answer.ExitsRev != "" && answer.ExitsRev != state.ExitsRev
-			state.ExitsRev, state.AccountOff, state.SessionEnded = answer.ExitsRev, "", false
-		case status == http.StatusUnauthorized:
-			state.Session, state.SessionEnded = "", true
-		case state.AccountOff == answer.Error:
-			return false
-		default:
-			state.AccountOff = answer.Error
-		}
-		return true
-	})
-	if err != nil {
-		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
-	}
-	if !current {
-		return
-	}
-	if status == http.StatusUnauthorized {
-		diagnostics.Log("warn", "ferry", "Ferry session ended")
-	}
-	// Ferry's exits changed (an administrator added, renamed or removed
-	// one): update the Ferry source now instead of at its 12-hour update.
-	if changed {
-		if p, err := managedproxy.Load(s.profile); err == nil {
-			if index := ferrySourceIndex(p, state); index >= 0 && !s.busy() {
-				ferryUpdateNow(s, p.Sources[index].ID)
-			}
-		}
-	}
+	// not end the new one (ferryTakeReport). 401 revoked: this computer was
+	// signed out of a limited account (ferryRevoked).
+	s.ferryTakeReport(sent, status, answer, false)
 }
 
-// ferryLogout is POST /api/ferry/logout: Ferry ends this computer's session
-// (best effort: an offline computer's session ends after 30 days anyway), and
-// Cage forgets it. The exits and the route stay as they are.
+// ferryLogout is POST /api/ferry/logout: Ferry ends this computer's session,
+// and Cage forgets it. Without a limit of computers the exits are the
+// account's and stay, with the route; the sign-out is best effort (an
+// offline computer's session ends after 30 days anyway). With a limit Ferry
+// stops this computer's exits and frees its place, so Cage cleans up as
+// when signed out from elsewhere (ferryRevoked), and only once Ferry has
+// answered: a sign-out that did not reach Ferry would leave the place taken
+// and the exits working, with nothing here to show for them.
 func (s *Server) ferryLogout(w http.ResponseWriter, r *http.Request) {
 	state := loadFerryState(s.profile)
+	limited := state.MaxDevices > 0 && state.Session != ""
+	reached := false
 	if state.Session != "" && state.Server != "" {
 		if endpoint, err := ferryEndpoint(state.Server, "cage/v1/logout"); err == nil {
 			if client, err := ferryClientFor(s); err == nil {
 				ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-				_, _, _ = ferryRequest(ctx, client, endpoint, state.Session, []byte("{}"))
+				status, _, err := ferryRequest(ctx, client, endpoint, state.Session, []byte("{}"))
 				cancel()
+				// Ferry answers 200, or 401 for a session it ended already.
+				reached = err == nil && (status == http.StatusOK || status == http.StatusUnauthorized)
 			}
 		}
+	}
+	if limited {
+		if !reached {
+			http.Error(w, "无法连接 Ferry，未退出", http.StatusBadGateway)
+			return
+		}
+		s.ferryRevoked(state.Session, false)
+		s.ferryStatus(w, r)
+		return
 	}
 	if _, err := s.ferryUpdateState(func(st *ferryState) bool {
 		if st.Session != state.Session {
 			return false // Signed in again meanwhile: that session stays.
 		}
-		st.Session, st.SessionEnded, st.AccountOff = "", false, ""
+		st.Session, st.SessionEnded, st.AccountOff, st.Events = "", false, "", ""
 		return true
 	}); err != nil {
 		requestError(w, err)
 		return
 	}
+	s.ferryEventsSync()
 	s.ferryStatus(w, r)
 }
 
@@ -230,13 +211,19 @@ func (s *Server) ferryFailureTools(f *usererror.Failure) {
 	f.Tools = append([]string{usererror.ToolFerryRestore}, f.Tools...)
 }
 
-// ferryRouteInUse: the selected exit is one of the Ferry source's nodes.
+// ferryRouteInUse: the selected exit is one of the Ferry source's nodes, and
+// Ferry still lets this computer use them: not after it was signed out of a
+// limited account (ferryRevoked), nor on shared exits Ferry no longer serves.
 func (s *Server) ferryRouteInUse() bool {
 	p, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return false
 	}
-	index := ferrySourceIndex(p, loadFerryState(s.profile))
+	state := loadFerryState(s.profile)
+	if state.Cleanup || state.SubscriptionOff {
+		return false
+	}
+	index := ferrySourceIndex(p, state)
 	return index >= 0 && sourceHasNode(p.Sources[index], p.Selected)
 }
 

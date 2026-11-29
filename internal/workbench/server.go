@@ -52,6 +52,9 @@ type Server struct {
 	ferryWatch                                       ferryWatchState
 	ferryBeat                                        ferryBeatState
 	ferryStateMu                                     sync.Mutex
+	ferryEvents                                      ferryEventsState
+	ferryCleanup                                     ferryCleanupState
+	ferryRevokedAt                                   atomic.Int64
 	shellLoginWatch                                  shellLoginWatchState
 	desktopCatalogRevision                           atomic.Uint64
 	desktopLoginWatch                                desktopWatchState
@@ -526,6 +529,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/ferry", s.ferryStatus)
 	mux.HandleFunc("POST /api/ferry/login", s.ferryLogin)
 	mux.HandleFunc("POST /api/ferry/logout", s.ferryLogout)
+	mux.HandleFunc("POST /api/ferry/devices/revoke", s.ferryRevokeDevice)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)
 	mux.HandleFunc("POST /api/start", s.start)
@@ -890,6 +894,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"safety": s.safety, "environment_update_required": s.guestUpdateRequired, "environment_update_error": s.guestUpdateError,
 		"abandoned_guests": s.abandonedGuestList(), "abandoned_environment": s.abandonedEnvironmentSystem(),
 		"restart_pending": s.restartPendingLocked(running, saved),
+		// When Ferry signed this computer out while Cage ran (ferry_revoke.go):
+		// the page says so once.
+		"ferry_revoked": s.ferryRevokedAt.Load(),
 	}
 	if time.Now().Before(s.hostCLIBrowser.until) {
 		view["host_cli_browser"] = s.hostCLIBrowser

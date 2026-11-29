@@ -47,6 +47,11 @@ var (
 	errPrivateSubscription  = errors.New("订阅服务器必须使用公网地址")
 	errInfrastructureName   = errors.New("代理基础设施域名无效")
 	errInfrastructureDNS    = errors.New("代理基础设施 DNS 均不可用或未返回公网 IPv4；请检查主机网络后重试，未使用系统 DNS 回退")
+	// ErrSubscriptionCageOnly is a Ferry panel's 404 {"error":"cage_only"}
+	// for an account's shared subscription once the account is limited to
+	// computers signed in to Cage (2026-11-30): each signed-in computer has
+	// its own. Its words are those of any 404.
+	ErrSubscriptionCageOnly = errors.New("订阅服务器返回 HTTP 404")
 )
 
 // infrastructureDNSTimeout is errInfrastructureDNS when no resolver answered
@@ -421,8 +426,11 @@ func fetchSubscription(ctx context.Context, client *http.Client, target string) 
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		code := res.StatusCode
+		if code == http.StatusNotFound && strings.Contains(res.Header.Get("Content-Type"), "json") && bytes.Contains(body, []byte(`"cage_only"`)) {
+			return nil, "", false, ErrSubscriptionCageOnly
+		}
 		return nil, "", code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500, errors.New("订阅服务器返回 HTTP " + strconv.Itoa(code))
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, MaxImport+1))

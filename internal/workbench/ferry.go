@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
@@ -271,6 +272,23 @@ type ferryState struct {
 	// with them filled in (user, 2026-11-30). Never the password.
 	LastServer string `json:"last_server,omitempty"`
 	LastUser   string `json:"last_user,omitempty"`
+	// MaxDevices is how many computers the account may be signed in on at
+	// once (0: any number), from Ferry's last answer. With a limit each
+	// computer has its own subscription, and signing out stops its exits.
+	MaxDevices int `json:"max_devices,omitempty"`
+	// Events is Ferry's version of the account the long poll waits on
+	// (ferry_events.go), opaque.
+	Events string `json:"events,omitempty"`
+	// Revoked is when this computer was signed out of a limited account
+	// (ferry_revoke.go); Cleanup: the Ferry source is still to be removed and
+	// the route moved to the relay; Fallback names the node it moved to.
+	Revoked  int64  `json:"revoked,omitempty"`
+	Cleanup  bool   `json:"cleanup,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	// SubscriptionOff: signed out, still on Ferry's shared exits, and Ferry no
+	// longer serves them (the account got a limit of computers, 2026-11-30):
+	// signing in again gives this computer its own.
+	SubscriptionOff bool `json:"subscription_off,omitempty"`
 }
 
 func loadFerryState(profile string) ferryState {
@@ -323,6 +341,8 @@ func (s *Server) ferryStatus(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"server": state.Server, "user": state.User, "exits": exits, "source": state.Source,
 		"last_server": lastServer, "last_user": lastUser,
 		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice(),
+		"device_name": ferryDeviceName(), "max_devices": state.MaxDevices,
+		"revoked": state.Revoked != 0, "cleanup": state.Cleanup, "fallback": state.Fallback, "subscription_off": state.SubscriptionOff,
 		"exit_ok": s.ferryExitState()})
 }
 
@@ -337,6 +357,81 @@ type ferryLoginReply struct {
 	Exits  []ferryExit `json:"exits"`
 	// Session: this computer's new Ferry session; never sent to the page.
 	Session string `json:"session"`
+	// MaxDevices: the account's limit of computers, 0 for none. State: what
+	// the long poll waits on first.
+	MaxDevices int    `json:"max_devices"`
+	State      string `json:"state"`
+}
+
+// ferryDeviceLimit is Ferry's 409 device_limit: the account is signed in on
+// as many computers as it may be, this one not among them. The page lists
+// them so one can be signed out (POST /api/ferry/devices/revoke).
+type ferryDeviceLimit struct {
+	Limit   int           `json:"limit"`
+	Devices []ferryDevice `json:"devices"`
+}
+
+func (e *ferryDeviceLimit) Error() string { return "已登录的电脑数已达上限" }
+
+// ferryDevice is a computer signed in to the account, as Ferry lists it: a
+// random ID of Ferry's (not the hardware ID), the computer's name, when it
+// last reported (0: never) and whether Ferry counts it online.
+type ferryDevice struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	LastSeen int64  `json:"last_seen"`
+	Online   bool   `json:"online"`
+}
+
+const ferryMaxDevices = 100
+
+func ferryParseDeviceLimit(raw []byte) (*ferryDeviceLimit, error) {
+	var answer ferryDeviceLimit
+	if err := json.Unmarshal(raw, &answer); err != nil || answer.Limit < 0 || len(answer.Devices) > ferryMaxDevices {
+		return nil, errors.New("Ferry 的回答无法识别")
+	}
+	for i, d := range answer.Devices {
+		if d.ID == "" || len(d.ID) > 64 || !utf8.ValidString(d.ID) || strings.ContainsFunc(d.ID, unicode.IsControl) || d.LastSeen < 0 {
+			return nil, errors.New("Ferry 的回答无法识别")
+		}
+		answer.Devices[i].Name = cleanFerryDeviceName(d.Name)
+	}
+	if answer.Devices == nil {
+		answer.Devices = []ferryDevice{}
+	}
+	return &answer, nil
+}
+
+// ferryHostname gives the computer's name. Tests replace it.
+var ferryHostname = os.Hostname
+
+// ferryDeviceName is how the Ferry console names this computer: its
+// computer name, as Windows settings show it (user, 2026-11-30). For display
+// only: Ferry tells computers apart by ferryDevice.
+func ferryDeviceName() string {
+	name, err := ferryHostname()
+	if err != nil || strings.TrimSpace(name) == "" {
+		name = os.Getenv("COMPUTERNAME")
+	}
+	return cleanFerryDeviceName(name)
+}
+
+// cleanFerryDeviceName is a name as Ferry takes it: no control characters,
+// trimmed, at most 64 characters.
+func cleanFerryDeviceName(name string) string {
+	if !utf8.ValidString(name) {
+		name = strings.ToValidUTF8(name, "")
+	}
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, name))
+	if r := []rune(name); len(r) > 64 {
+		name = strings.TrimSpace(string(r[:64]))
+	}
+	return name
 }
 
 // ferryError is a Ferry answer shown to the user as it is; status is what
@@ -370,6 +465,14 @@ func (s *Server) ferryLogin(w http.ResponseWriter, r *http.Request) {
 	reply, err := s.ferrySignIn(r.Context(), in.Server, in.Username, in.Password)
 	if err != nil {
 		var fe *ferryError
+		var full *ferryDeviceLimit
+		if errors.As(err, &full) {
+			// JSON, unlike the other refusals: the page lists the computers.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "device_limit", "message": full.Error(), "limit": full.Limit, "devices": full.Devices})
+			return
+		}
 		if errors.As(err, &fe) {
 			http.Error(w, fe.message, fe.status)
 			return
@@ -479,7 +582,7 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	state := loadFerryState(s.profile)
-	reply, err := ferryPostLogin(ctx, client, login, username, password, state.Session, s.ferryDevice())
+	reply, err := ferryPostLogin(ctx, client, login, username, password, state.Session, s.ferryDevice(), ferryDeviceName())
 	if err != nil {
 		return ferryLoginReply{}, err
 	}
@@ -488,21 +591,40 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 		// A Ferry without sessions answers none: this computer is then not
 		// signed in, as before.
 		state.Session, state.SessionEnded, state.AccountOff, state.ExitsRev = reply.Session, false, "", ""
+		state.MaxDevices, state.Events = max(reply.MaxDevices, 0), reply.State
+		// Signed in again after being signed out: the exits are this
+		// computer's again and the Ferry source, if still there, is updated
+		// in place instead of removed.
+		state.Revoked, state.Cleanup, state.Fallback, state.SubscriptionOff = 0, false, "", false
 		return true
 	}); err != nil {
 		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
 	}
+	s.ferryEventsSync()
 	return reply, nil
 }
 
-// ferryPostLogin signs in with this computer's ID and its previous session
-// (empty on a first sign-in): Ferry replaces that session with a new one, so
-// signing in again does not count the computer twice.
-func ferryPostLogin(ctx context.Context, client *http.Client, endpoint, username, password, session, device string) (ferryLoginReply, error) {
-	body, _ := json.Marshal(map[string]string{"username": username, "password": password, "session": session, "device": device})
+// ferryPostLogin signs in with this computer's ID, its name for the Ferry
+// console and its previous session (empty on a first sign-in): Ferry replaces
+// that session with a new one, so signing in again does not count the
+// computer twice.
+func ferryPostLogin(ctx context.Context, client *http.Client, endpoint, username, password, session, device, deviceName string) (ferryLoginReply, error) {
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password, "session": session, "device": device, "device_name": deviceName})
 	status, raw, err := ferryPost(ctx, client, endpoint, body)
 	if err != nil {
 		return ferryLoginReply{}, err
+	}
+	if status == http.StatusConflict {
+		var answer struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &answer) == nil && answer.Error == "device_limit" {
+			full, err := ferryParseDeviceLimit(raw)
+			if err != nil {
+				return ferryLoginReply{}, err
+			}
+			return ferryLoginReply{}, full
+		}
 	}
 	if status != http.StatusOK {
 		return ferryLoginReply{}, ferryStatusError(status, raw)
@@ -548,6 +670,10 @@ func ferryStatusError(status int, raw []byte) error {
 		return &ferryError{http.StatusForbidden, "Ferry 账号已停用"}
 	case answer.Error == "expired":
 		return &ferryError{http.StatusForbidden, "Ferry 账号已过期"}
+	case answer.Error == "upgrade_required":
+		return &ferryError{http.StatusForbidden, "这个 Ferry 账号需要新版 Cage"}
+	case answer.Error == "unknown_device":
+		return &ferryError{http.StatusNotFound, "这台电脑已不在 Ferry 的登录列表中"}
 	case status == http.StatusTooManyRequests:
 		return &ferryError{http.StatusTooManyRequests, "Ferry 登录尝试过多，请稍后再试"}
 	}
@@ -712,6 +838,10 @@ type ferryWatchState struct {
 // ferryWatchExit starts a probe when one is due. The network monitor calls
 // it every round; the probe runs on its own so the round is not held up.
 func (s *Server) ferryWatchExit() {
+	// The long poll runs while there is a session (from the start, too), and
+	// a cleanup a job held up, or one pending since Cage last ran, goes now.
+	s.ferryEventsSync()
+	s.ferryCleanupIfDue()
 	w := &s.ferryWatch
 	w.mu.Lock()
 	if w.running || time.Now().Before(w.next) {
@@ -742,8 +872,11 @@ func (s *Server) ferryWatchOnce() time.Duration {
 	if err != nil {
 		return ferryWatchEvery
 	}
-	index := ferrySourceIndex(p, loadFerryState(s.profile))
-	if index < 0 || !sourceHasNode(p.Sources[index], p.Selected) {
+	state := loadFerryState(s.profile)
+	index := ferrySourceIndex(p, state)
+	// Signed out of a limited account, or on shared exits Ferry stopped
+	// serving: updating the subscription cannot bring them back.
+	if index < 0 || !sourceHasNode(p.Sources[index], p.Selected) || state.Cleanup || state.SubscriptionOff {
 		failed(0)
 		s.ferryNoteExit("", false)
 		return ferryWatchEvery
