@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyWorkingChain, chainCandidates, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, ferryStoppedPartWay, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
 
 // The customer's case (2026-11-29): Ferry lists its VLESS exit first, which
 // no paid airport node carries; the Shadowsocks exit works.
@@ -157,4 +157,14 @@ test("restoreFerryChain keeps the first pair that answers, the exit in use first
   const dead = async (path, body) => (path === "/proxy/delay" && body.node_id ? Promise.reject(new Error("x")) : api(path, body));
   await assert.rejects(restoreFerryChain(dead, async (action, input) => { jobs.push([action, ...(input.node_ids || [input.node_id])].join(" ")); }), /前置节点都连不上 Ferry 出口（试了 6 个组合）/);
   assert.equal(jobs.at(-1), "select au");
+});
+
+test("a Ferry first run stopped part way: the relay imported, the route not at a Ferry exit", () => {
+  const relay = { name: RELAY_SOURCE, remote: true, nodes: [{ id: "r1" }] };
+  const ferry = { name: "Ferry", remote: true, nodes: [{ id: "f1" }] };
+  assert.equal(ferryStoppedPartWay({ sources: [relay], selected: "r1" }), true);
+  assert.equal(ferryStoppedPartWay({ sources: [relay, ferry], selected: "r1" }), true);
+  assert.equal(ferryStoppedPartWay({ sources: [relay, ferry], selected: "f1" }), false);
+  assert.equal(ferryStoppedPartWay({ sources: [{ name: "机场", remote: true, nodes: [{ id: "x" }] }], selected: "x" }), false);
+  assert.equal(ferryStoppedPartWay(null), false);
 });

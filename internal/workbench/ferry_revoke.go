@@ -210,6 +210,16 @@ func (s *Server) ferryCleanupIfDue() {
 	}
 }
 
+// ferryCleanupWaits: signed out, and the route still at the Ferry exits with
+// no relay to fall back to: the card asks for another proxy.
+func (s *Server) ferryCleanupWaits(state ferryState) bool {
+	if !state.Cleanup {
+		return false
+	}
+	p, err := managedproxy.Load(s.profile)
+	return err == nil && ferryCleanupPlan(p, state, func(string) string { return "" }).wait
+}
+
 // ferryCleanupNoted spaces out a failed cleanup, or resets after one that
 // finished.
 func (s *Server) ferryCleanupNoted(err error) {

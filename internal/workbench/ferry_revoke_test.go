@@ -126,10 +126,13 @@ func TestFerrySignInSendsTheComputerName(t *testing.T) {
 	t.Cleanup(func() { ferryHostname = oldHost })
 	ferryHostname = func() (string, error) { return " DESKTOP-\t" + strings.Repeat("长", 70) + " ", nil }
 	s := &Server{profile: t.TempDir()}
+	s.ferryRevokedAt.Store(1) // signed out earlier in this run
 	if _, err := s.ferrySignIn(context.Background(), f.URL, "张三", "correct horse"); err != nil {
 		t.Fatal(err)
 	}
-	s.ferryEventsSync() // nothing listens in this test
+	if s.ferryRevokedAt.Load() != 0 {
+		t.Fatal("a page opened after signing in again would say it was signed out")
+	}
 	t.Cleanup(func() { _ = saveFerryState(s.profile, ferryState{}); s.ferryEventsSync() })
 	name := f.login["device_name"]
 	if !strings.HasPrefix(name, "DESKTOP-长") || strings.ContainsAny(name, "\t ") || len([]rune(name)) != 64 || f.login["device"] != s.ferryDevice() {
@@ -370,6 +373,15 @@ func TestFerryFallbackNode(t *testing.T) {
 	bare.Sources = bare.Sources[1:]
 	if got := ferryCleanupPlan(bare, state, none); !got.wait || got.node != "" || got.index != 0 {
 		t.Fatalf("%+v", got)
+	}
+	// The card then asks for another proxy.
+	waiting := &Server{profile: t.TempDir()}
+	if err := bare.Save(waiting.profile); err != nil {
+		t.Fatal(err)
+	}
+	_ = saveFerryState(waiting.profile, ferryState{Source: "ferry", Revoked: 1, Cleanup: true})
+	if status := ferryStatusOf(t, waiting); status["cleanup_wait"] != true || status["revoked"] != true {
+		t.Fatalf("%v", status)
 	}
 	own := p
 	own.Selected = tokyo

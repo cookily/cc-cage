@@ -342,7 +342,7 @@ func (s *Server) ferryStatus(w http.ResponseWriter, r *http.Request) {
 		"last_server": lastServer, "last_user": lastUser,
 		"signed_in": state.Session != "", "session_ended": state.SessionEnded, "account_off": state.AccountOff, "device": s.ferryDevice(),
 		"device_name": ferryDeviceName(), "max_devices": state.MaxDevices,
-		"revoked": state.Revoked != 0, "cleanup": state.Cleanup, "fallback": state.Fallback, "subscription_off": state.SubscriptionOff,
+		"revoked": state.Revoked != 0, "cleanup": state.Cleanup, "cleanup_wait": s.ferryCleanupWaits(state), "fallback": state.Fallback, "subscription_off": state.SubscriptionOff,
 		"exit_ok": s.ferryExitState()})
 }
 
@@ -614,6 +614,7 @@ func (s *Server) ferrySignIn(ctx context.Context, server, username, password str
 	}); err != nil {
 		diagnostics.Log("warn", "ferry", "Ferry 状态未能保存："+err.Error())
 	}
+	s.ferryRevokedAt.Store(0) // A page opened from now on has nothing to say.
 	s.ferryEventsSync()
 	return reply, nil
 }

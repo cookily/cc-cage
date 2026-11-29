@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Modal } from "./modal";
 import { StatusIcon } from "./status-icon";
@@ -41,7 +41,10 @@ async function proxyJob(action, input, tr) {
 // (the user changed it), 恢复 builds the Ferry chain again from the nodes
 // already imported; when the relay is not in the exit's region, 重新选择前置.
 // An auto 前置 (#1063) before the exit picks its own node: no region to match.
-export function FerryImport({ proxy, busy, onChanged }) {
+// resume: opened by the first-run wizard after a 从 Ferry 配置 that stopped
+// part way: without Ferry's exits the sign-in opens at once (the relay kept);
+// with them the card shows, its 恢复 building the chain without a password.
+export function FerryImport({ proxy, busy, onChanged, resume = false, revokedAt = 0 }) {
   const tr = useTranslation();
   const { account } = useAccount();
   const [open, setOpen] = useState(false);
@@ -57,8 +60,9 @@ export function FerryImport({ proxy, busy, onChanged }) {
     return () => { live = false; };
     // A cleanup after this computer was signed out moves the route and
     // removes the Ferry source: read again then too.
-  }, [open, restored, proxy?.selected, proxy?.sources?.length]);
+  }, [open, restored, proxy?.selected, proxy?.sources?.length, revokedAt]);
   const sources = proxy?.sources || [];
+  const resumed = useRef(false);
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
   const exits = known?.exits || [];
@@ -85,6 +89,11 @@ export function FerryImport({ proxy, busy, onChanged }) {
   // restore tries the other pairs, Shadowsocks among them.
   const exitDown = Boolean(exitNode && known?.exit_ok === false);
   const canRestore = Boolean(relaySource && ferrySource && !expired && !revoked && !subscriptionOff && (!exitNode || !sameRegion || exitDown));
+  useEffect(() => {
+    if (!resume || !known || resumed.current) return;
+    resumed.current = true;
+    if (!ferrySource) setOpen(true);
+  }, [resume, known, ferrySource]);
   const [confirmLogout, setConfirmLogout] = useState(false);
 
   const restore = async () => {
@@ -118,6 +127,8 @@ export function FerryImport({ proxy, busy, onChanged }) {
   }
   const state = [known?.user, revoked ? tr("这台电脑已被注销") : subscriptionOff ? tr("需要重新登录 Ferry") : sessionEnded ? tr("Ferry 登录已失效") : expired ? tr("Ferry 账号已到期或停用") : exitNode ? `${tr("Ferry 出口")} · ${exitNode.name}` : ferrySource ? tr("未使用 Ferry 出口") : ""].filter(Boolean).join(" · ");
   const fallback = revoked && !known?.cleanup && known?.fallback ? known.fallback : "";
+  // No relay to fall back to: the route is still at the stopped exits.
+  const changeProxy = revoked && Boolean(known?.cleanup_wait);
   const logout = async () => {
     if (working) return;
     setConfirmLogout(false);
@@ -153,6 +164,7 @@ export function FerryImport({ proxy, busy, onChanged }) {
           {state}
           {exitNode && !expired && !revoked && !sameRegion && <span className="ferry-tag">{tr("无同地区前置")}</span>}
           {fallback && <span className="ferry-muted"> · {tr("已改用前置 · {0}", fallback)}</span>}
+          {changeProxy && <span className="ferry-tag">{tr("需要更换代理")}</span>}
         </p>
       )}
       {known?.server && known?.device && (

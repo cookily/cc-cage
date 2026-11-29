@@ -28,6 +28,7 @@ import { exitRegion, pickRelay } from "./relay-pick.mjs";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
 import { LocalConfigImport } from "./local-config-import";
 import { FerryImport } from "./ferry-import.jsx";
+import { ferryStoppedPartWay } from "./ferry-chain.mjs";
 import { getClientContext } from "./client-context.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./proxy.css";
@@ -484,10 +485,19 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     onPending({ summary, ready, restart: Boolean(status.vm_running && follows) || enabling, apply: () => applyRef.current(), undo: () => editRoute({ route: savedRoute, active: -1 }) });
   }, [onPending, proxy, routeChanged, routeKey(route), autoTimezone, status.vm_running, port]);
   useEffect(() => () => onPending?.(null), [onPending]);
-  // The tab to open: 节点 with nodes, else 外部导入 (local) or 订阅.
+  // The tab to open: 节点 with nodes, else 外部导入 (local) or 订阅. In the
+  // first-run wizard after a 从 Ferry 配置 that stopped part way (its relay
+  // subscription imported, the route not at a Ferry exit), 外部导入: the Ferry
+  // card carries it on (user's call, 2026-11-30).
+  const [ferryResume, setFerryResume] = useState(false);
   useEffect(() => {
     if (!proxy || tabChosen.current) return;
     tabChosen.current = true;
+    if (initializing && ferryStoppedPartWay(proxy)) {
+      setTab("import");
+      setFerryResume(true);
+      return;
+    }
     if (!proxy.sources.some((s) => s.nodes.length)) setTab(getClientContext().mode === "local" ? "import" : "sources");
   }, [proxy]);
   if (!proxy)
@@ -743,7 +753,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
       {tab === "import" && (
         <div className="proxy-import-tab">
           {getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => mutate("import-local", { id })} />}
-          <FerryImport proxy={proxy} busy={busy} onChanged={async () => { await reload(); await onApplied?.(); setTab("nodes"); }} />
+          <FerryImport proxy={proxy} busy={busy} resume={ferryResume} revokedAt={status.ferry_revoked} onChanged={async () => { await reload(); await onApplied?.(); setTab("nodes"); }} />
         </div>
       )}
       {tab === "nodes" && (
