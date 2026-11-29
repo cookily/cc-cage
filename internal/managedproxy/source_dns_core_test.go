@@ -140,9 +140,10 @@ func TestCoreSourceNodeDNSIsolation(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// The core answers on its socket before it has applied the configuration:
+	// wait for the nodes, which arrive together with the main group.
 	for {
-		var version map[string]any
-		if err = API(ctx, profile, "GET", "/version", nil, &version); err == nil {
+		if err = API(ctx, profile, "GET", "/proxies/"+Group, nil, nil); err == nil {
 			break
 		}
 		select {
