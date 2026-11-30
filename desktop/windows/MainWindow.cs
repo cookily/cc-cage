@@ -32,7 +32,7 @@ internal sealed class MainWindow : Form
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly AppUpdater updater;
     private int expectedPort;
-    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
+    private bool controllerNeedsUpdate, allowQuit, bootstrapping, completingUpdate, initializing, webFailed, quitProbeInFlight, pickerOpen;
     private bool? lastPublishedVisible, lastPublishedFocused;
     private bool completingSmoke;
     // Set once the workbench page confirmed it runs on this controller.
@@ -120,7 +120,9 @@ internal sealed class MainWindow : Form
         Resize += (_, _) => PublishVisibility(); VisibleChanged += (_, _) => PublishVisibility();
         FormClosing += (_, e) => {
             SaveWindowPlacement();
-            if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
+            // A pending update being completed keeps running behind the
+            // tray: closing would end the backend in the middle of it.
+            if (!allowQuit && (completingUpdate || web.Visible && !webFailed) && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
         FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
@@ -562,6 +564,7 @@ internal sealed class MainWindow : Form
     {
         if (bootstrapping || web.CoreWebView2 == null || updater.Installing) return;
         bootstrapping = true;
+        completingUpdate = options.Contains("--complete-update");
         message.Text = InterfaceLanguage.Text("正在连接工作台…");
         if (!starting) { status.Show(); status.BringToFront(); }
         retry.Hide(); existing.Hide(); complete.Hide();
@@ -588,7 +591,7 @@ internal sealed class MainWindow : Form
             _ = Backend.Report("Workbench startup failed: " + error);
             Error(error.Message.Any(c => c is >= '\u4E00' and <= '\u9FFF') ? error.Message : InterfaceLanguage.Format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", error.GetType().Name));
         }
-        finally { bootstrapping = false; }
+        finally { bootstrapping = false; completingUpdate = false; }
     }
 
     private DialogResult ShowPickerDialog(CommonDialog picker)
@@ -697,10 +700,13 @@ internal sealed class MainWindow : Form
                     try
                     {
                         File.WriteAllText(picker.FileName, key + "\n", new System.Text.UTF8Encoding(false));
-                        RestrictFileToCurrentUser(picker.FileName);
-                        result = true;
                     }
                     catch { throw new IOException("恢复密钥未能保存，请检查保存位置的权限"); }
+                    // FAT32/exFAT drives and some network shares keep no
+                    // ACL: the key is saved there all the same.
+                    try { RestrictFileToCurrentUser(picker.FileName); }
+                    catch (Exception error) when (error is UnauthorizedAccessException or IOException or InvalidOperationException or PlatformNotSupportedException or System.Security.Principal.IdentityNotMappedException) { }
+                    result = true;
                     break;
                 }
                 case "exportTheme":
