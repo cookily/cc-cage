@@ -178,6 +178,10 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	allTLSHandshakeFailed := true
 	allSchemeMismatch := true
 	allHandshakeInterruptions := true
+	// targetAnswered: some request got past the proxy to the target (its TLS
+	// finished or a response came). A dial failure in the core's shared log
+	// then explains none of this probe's own answers (cage-4d, batch 2).
+	targetAnswered := false
 	started, pending := 1, 1
 	start(0)
 	timer := time.NewTimer(stagger)
@@ -217,6 +221,9 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if !result.timing.tlsError || !connectionInterrupted(result.err) {
 			allHandshakeInterruptions = false
 		}
+		if result.timing.stage == "response" || result.timing.ttfbMS > 0 {
+			targetAnswered = true
+		}
 		if !result.timing.tlsError {
 			allTLSHandshakeFailed = false
 		}
@@ -237,7 +244,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	// core dials other nodes meanwhile (speed tests, other accounts' exits,
 	// an auto 前置's health checks), and their failures are not this probe's.
 	failure, dialLogged := coreDialFailure(probeStarted, selected)
-	if failure.Stage != "" {
+	if failure.Stage != "" && !targetAnswered {
 		// The core never reached the node, so the tunnel carried nothing to a
 		// target site: any timeout or EOF seen by the services is a
 		// consequence, and what they suggest would not help (#1189).

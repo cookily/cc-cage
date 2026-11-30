@@ -123,18 +123,18 @@ func (e *Egress) checkDNSEndpoint(ctx context.Context, endpoint, host string) DN
 // started that it could not reach the node. Every endpoint then failed for
 // that reason, whatever each appears to say (upstream #1189): the failure
 // says so above the list instead of sending people to change endpoints.
-// The hop is not named: the settings checked may not be applied yet.
+// The queries go through the core's applied route, so only failures at its
+// hops count: a speed test meanwhile dials dead nodes too (cage-4d).
 func DNSNodeFailure(since time.Time, checks []DNSEndpointCheck) *usererror.Failure {
 	for _, check := range checks {
 		if check.Result == "ok" {
 			return nil
 		}
 	}
-	failure, _ := coreDialFailure(since, false)
+	failure, _ := coreDialFailure(since, true)
 	if failure.Stage == "" {
 		return nil
 	}
-	failure.Hop = ""
 	f := probeDialFailure(failure)
 	f.Lead = usererror.LeadOf("检查加密 DNS")
 	f.Tools = nil

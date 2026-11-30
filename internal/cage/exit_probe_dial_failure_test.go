@@ -94,10 +94,38 @@ func TestDNSNodeFailureOnlyWhenNoEndpointAnswered(t *testing.T) {
 	_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"connect/refused hop=relay")
 	failed := []DNSEndpointCheck{{Endpoint: "https://a/dns-query", Result: "connection"}, {Endpoint: "https://b/dns-query", Result: "connection"}}
 	f := DNSNodeFailure(started, failed)
-	if f == nil || !strings.Contains(f.Error(), "检查加密 DNS 失败") || !strings.Contains(f.Error(), "代理节点拒绝了连接") || len(f.Tools) != 0 {
+	if f == nil || !strings.Contains(f.Error(), "检查加密 DNS 失败") || !strings.Contains(f.Error(), "代理链前置节点拒绝了连接") || len(f.Tools) != 0 {
 		t.Fatalf("node failure: %+v", f)
 	}
 	if DNSNodeFailure(started, append(failed, DNSEndpointCheck{Result: "ok"})) != nil {
 		t.Fatal("an endpoint answered, yet the node was blamed")
+	}
+}
+
+// A node the core dialed meanwhile off the applied route (a speed test of a
+// dead node) is not why the endpoints failed.
+func TestDNSNodeFailureIgnoresOtherNodes(t *testing.T) {
+	store := useDiagnosticStore(t)
+	started := time.Now().Add(-time.Second)
+	_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"connect/timeout")
+	if f := DNSNodeFailure(started, []DNSEndpointCheck{{Endpoint: "https://a/dns-query", Result: "connection"}}); f != nil {
+		t.Fatalf("an off-route dial was blamed: %+v", f)
+	}
+}
+
+// A service that got past the proxy to its target answered for itself: a
+// dial failure in the shared core log (a reset elsewhere on the route) does
+// not replace what it said (cage-4d, batch 2).
+func TestExitProbeKeepsTargetAnswerOverDialRecord(t *testing.T) {
+	store := useDiagnosticStore(t)
+	service := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"connect/reset hop=exit")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer service.Close()
+	services := []exitProbeService{{id: "limited", name: "主检测服务", endpoint: service.URL}}
+	_, err := probeExitIPServices(context.WithValue(t.Context(), selectedRouteProbe{}, true), service.Client(), services, time.Minute, "")
+	if err == nil || errors.Is(err, ErrProxyConnectFailed) || !strings.Contains(err.Error(), "429") {
+		t.Fatalf("expected the service's own answer, got %v", err)
 	}
 }
