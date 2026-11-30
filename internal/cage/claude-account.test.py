@@ -250,8 +250,8 @@ printf '%s\\n' "$@"
         self.assertNotIn("opaque-private-fixture", result.stdout + result.stderr)
         self.assertNotIn("must-not-appear", result.stdout + result.stderr)
 
-    def unfinished_login(self, account=FIRST):
-        base = self.home / ".local/share/cage/claude-accounts" / account
+    def unfinished_login(self, account=FIRST, root=None):
+        base = (root or self.home / ".local/share/cage/claude-accounts") / account
         (base / "config/backups").mkdir(parents=True)
         (base / "config/.claude.json").write_text(json.dumps({"userID": "anonymous", "firstStartTime": "2026-11-28"}))
         (base / "config/settings.json").write_text(json.dumps({"theme": "light"}))
@@ -313,11 +313,14 @@ printf '%s\\n' "$@"
         self.assertTrue((base / "config/.claude.json").is_file())
 
     def test_discard_login_command_never_creates_a_profile(self):
-        base = self.home / ".local/share/cage/claude-accounts" / FIRST
-        env = {**self.env, "CAGE_CLI_ACCOUNT_ROOT": str(base.parent)}
+        # The command finds profiles where profile() puts them: the workbench
+        # folder on POSIX (since 11-19), CAGE_CLI_ACCOUNT_ROOT on Windows.
+        root = self.home / (".local/share/cage/claude-accounts" if os.name == "nt" else ".local/share/workbench/claude-accounts")
+        base = root / FIRST
+        env = {**self.env, "CAGE_CLI_ACCOUNT_ROOT": str(root)}
         self.assertEqual(json.loads(self.run_helper("discard-login", FIRST, env=env).stdout), {"removed": False})
         self.assertFalse(base.exists())
-        self.unfinished_login()
+        self.unfinished_login(root=root)
         self.assertEqual(json.loads(self.run_helper("discard-login", FIRST, env=env).stdout), {"removed": True})
         self.assertFalse(base.exists())
         for args in (("default",), (FIRST, "extra"), ("../outside",)):
