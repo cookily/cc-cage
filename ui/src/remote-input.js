@@ -33,9 +33,11 @@ export function installRemoteInput(
     compositionSession = "",
     compositionSequence = 0,
     previewContext = "",
+    localPreedit = false,
     preedit = "",
     preview,
     caretState,
+    caretKnown = false,
     caretTimer,
     caretWait = caretPollFast,
     lastAction = Date.now(),
@@ -145,8 +147,10 @@ export function installRemoteInput(
     target.style.top = `${Math.max(0, Math.min(y, window.innerHeight - 24))}px`;
   };
   const showPreedit = () => {
-    const visible = composing && preedit && previewContext && previewContext === caretState?.context &&
-      !caretState.password && caretState.target === compositionTarget &&
+    const allowed = (localPreedit && !caretState?.password) ||
+      (previewContext && previewContext === caretState?.context &&
+        !caretState.password && caretState.target === compositionTarget);
+    const visible = composing && preedit && allowed &&
       compositionTarget === getTargetId() && isActive();
     if (!visible) { if (preview) preview.hidden = true; return; }
     if (!preview) {
@@ -155,11 +159,12 @@ export function installRemoteInput(
       preview.setAttribute("aria-hidden", "true");
       container.append(preview);
     }
+    const height = parseFloat(target.style.height) || 20;
     preview.textContent = preedit;
     preview.style.left = target.style.left;
     preview.style.top = target.style.top;
-    preview.style.fontSize = `${parseFloat(target.style.height) * 0.75}px`;
-    preview.style.lineHeight = target.style.height;
+    preview.style.fontSize = `${height * 0.75}px`;
+    preview.style.lineHeight = `${height}px`;
     preview.hidden = false;
   };
   const syncCaret = async () => {
@@ -175,6 +180,7 @@ export function installRemoteInput(
         canvas?.style?.setProperty("cursor", value.cursor, "important");
       }
       caretState = value?.available ? { ...value, target: id, time: Date.now() } : null;
+      caretKnown = true;
       if (!value?.available) { showPreedit(); deactivateNative(true); return; }
       if (!value.rect || value.rect[3] <= 0) return;
       const canvas = surface?.() || container.querySelector("canvas");
@@ -215,6 +221,7 @@ export function installRemoteInput(
     (event) => {
       acted();
       flushText();
+      caretKnown = false;
       if (webviewComposition()) clickedField = true;
       // Cancel before noVNC queues a click into another remote field.
       if (composing) {
@@ -321,6 +328,7 @@ export function installRemoteInput(
     composing = false;
     preedit = "";
     previewContext = "";
+    localPreedit = false;
     showPreedit();
     compositionTarget = "";
     compositionSession = "";
@@ -345,6 +353,8 @@ export function installRemoteInput(
       compositionSession = crypto.randomUUID().replaceAll("-", "");
       compositionSequence = 0;
       queueComposition({ mode: "begin", context: caretState.context });
+    } else if (webviewComposition() && afterClick && !caretState?.password) {
+      localPreedit = true;
     }
     void syncCaret();
   };
@@ -374,7 +384,7 @@ export function installRemoteInput(
     if (composing || event.isComposing) {
       preedit = target.value;
       showPreedit();
-      if (compositionSession && ["insertCompositionText", "insertFromComposition"].includes(event.inputType)) {
+      if (compositionSession && ["insertCompositionText", "insertFromComposition", "deleteContentBackward", "deleteCompositionText"].includes(event.inputType)) {
         queueComposition({
           mode: "update",
           text: target.value,
@@ -746,16 +756,18 @@ export function installRemoteInput(
         }
       }
       if (mapping && event.key === "Meta") event.stopImmediatePropagation();
-      if (!event.metaKey && !event.ctrlKey && [...event.key].length === 1 &&
+      const altGr = event.ctrlKey && event.altKey;
+      const nonTextSurface = Boolean(caretRect && caretKnown && !caretState?.available);
+      if (!event.metaKey && (!event.ctrlKey || altGr) && [...event.key].length === 1 &&
           event.key.codePointAt(0) > 127) {
-        // Fullwidth punctuation may arrive without a composition session.
-        // Sending it as an X11 keysym can silently drop it in X0tigervnc.
+        // Fullwidth punctuation and Windows AltGr symbols may arrive without a
+        // composition session. Sending them as X11 keysyms can drop them in Xvnc.
         event.preventDefault();
         event.stopImmediatePropagation();
         handled.add(code);
         commit(event.key);
       } else if (!event.cageNativeTextKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
-          event.key.length === 1 && /[^a-zA-Z0-9 ]/.test(event.key)) {
+          !nonTextSurface && event.key.length === 1 && /[^a-zA-Z0-9 ]/.test(event.key)) {
         // Let the host input method choose punctuation (e.g. ? -> ？).
         // The resulting input event carries the actual character to insert.
         // If it never arrives (some third-party methods), submit the literal

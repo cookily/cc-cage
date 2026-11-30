@@ -105,6 +105,43 @@ internal static class NativeInputTests
                     CheckEvent(1, "keyup", command.Item2, command.Item3, false);
                 }
             }
+
+            // Dead-key followed by a non-combining letter emits two WM_CHARs under the same KeyDown:
+            // the first goes through Key() and the second must emit committed text so it is not dropped,
+            // while normal auto-repeat (with intervening KeyDown) still emits keydown events.
+            var neutral = new byte[256];
+            if (!SetKeyboardState(neutral)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            events.Clear();
+            down.Invoke(input, [new KeyEventArgs(Keys.T)]);
+            press.Invoke(input, [new KeyPressEventArgs('^')]);
+            press.Invoke(input, [new KeyPressEventArgs('t')]);
+            up.Invoke(input, [new KeyEventArgs(Keys.T)]);
+            Check(events.Count == 3 && Equals(events[0]["kind"], "keydown") && Equals(events[0]["key"], "^") &&
+                Equals(events[1]["kind"], "input") && Equals(events[1]["text"], "t") &&
+                Equals(events[2]["kind"], "keyup"),
+                "second WM_CHAR from a dead-key sequence must emit committed text");
+
+            events.Clear();
+            down.Invoke(input, [new KeyEventArgs(Keys.A)]);
+            press.Invoke(input, [new KeyPressEventArgs('a')]);
+            down.Invoke(input, [new KeyEventArgs(Keys.A)]);
+            press.Invoke(input, [new KeyPressEventArgs('a')]);
+            up.Invoke(input, [new KeyEventArgs(Keys.A)]);
+            Check(events.Count == 3 && Equals(events[0]["kind"], "keydown") && Equals(events[1]["kind"], "keydown") &&
+                Equals(events[2]["kind"], "keyup"),
+                "auto-repeated keydown+keypress must still emit keydown events");
+
+            // AltGr (Control+Alt) printable ASCII symbol must emit committed text instead of a Ctrl+Alt chord.
+            var altGrState = new byte[256];
+            altGrState[(int)Keys.ControlKey] = altGrState[(int)Keys.LControlKey] = 0x80;
+            altGrState[(int)Keys.Menu] = altGrState[(int)Keys.RMenu] = 0x80;
+            if (!SetKeyboardState(altGrState)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            events.Clear();
+            down.Invoke(input, [new KeyEventArgs(Keys.Q | Keys.Control | Keys.Alt)]);
+            press.Invoke(input, [new KeyPressEventArgs('@')]);
+            up.Invoke(input, [new KeyEventArgs(Keys.Q | Keys.Control | Keys.Alt)]);
+            Check(events.Any(e => Equals(e["kind"], "input") && Equals(e["text"], "@")),
+                "AltGr printable ASCII symbol must emit committed text");
         }
         finally
         {

@@ -1305,4 +1305,75 @@ test('remote hover shape updates even without an editable focus and rejects arbi
       f.controller.dispose();
     }
   });
+
+  test("first Windows composition after click shows local preedit preview and clears on commit", async () => {
+    const clock = fakeClock();
+    const f = fixture(false, true, { ...clock, claudeDesktop: true });
+    try {
+      f.win.chrome = { webview: {} };
+      f.rfb.focus();
+      await clock.advance(0);
+      f.armCopy();
+      inputEvent(f, "compositionstart");
+      f.target.value = "zhongguo";
+      inputEvent(f, "input", { data: "zhongguo", inputType: "insertCompositionText", isComposing: true });
+      assert.equal(f.previews.length, 1);
+      assert.equal(f.previews[0].hidden, false);
+      assert.equal(f.previews[0].textContent, "zhongguo");
+      inputEvent(f, "compositionend", { data: "中国" });
+      assert.equal(f.previews[0].hidden, true);
+      await clock.advance(8);
+      assert.deepEqual(f.texts, ["中国"]);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  test("composition backspace updates guest preedit instead of leaving stale syllables", async () => {
+    const clock = fakeClock();
+    const f = fixture(false, true, clock);
+    try {
+      f.rfb.focus();
+      await clock.advance(0);
+      inputEvent(f, "compositionstart");
+      f.target.value = "nihao";
+      inputEvent(f, "input", { data: "nihao", inputType: "insertCompositionText", isComposing: true });
+      f.target.value = "ni";
+      inputEvent(f, "input", { data: null, inputType: "deleteContentBackward", isComposing: true });
+      f.target.value = "";
+      inputEvent(f, "input", { data: null, inputType: "deleteCompositionText", isComposing: true });
+      await clock.advance(0);
+      assert.deepEqual(
+        f.compositions.filter(e => e.mode === "update").map(e => e.text),
+        ["nihao", "ni", ""],
+      );
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  test("Windows AltGr non-ASCII symbols commit text and non-text punctuation passes through", async () => {
+    const clock = fakeClock();
+    const fallbacks = [];
+    const f = fixture(false, true, {
+      ...clock,
+      caretRect: async () => ({ available: false }),
+      onFallback: (text) => fallbacks.push(text),
+    });
+    try {
+      f.rfb.focus();
+      await clock.advance(0);
+      const euro = f.key("keydown", "€", "KeyE", { ctrlKey: true, altKey: true });
+      assert.equal(euro.defaultPrevented, true);
+      assert.deepEqual(f.texts, ["€"]);
+
+      const slash = f.key("keydown", "/", "Slash");
+      assert.equal(slash.defaultPrevented, false);
+      await clock.advance(100);
+      assert.deepEqual(f.texts, ["€"]);
+      assert.deepEqual(fallbacks, []);
+    } finally {
+      f.controller.dispose();
+    }
+  });
 }

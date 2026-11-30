@@ -12,6 +12,7 @@ internal sealed class NativeInput : TextBox
     private string owner = "";
     private bool composing, resetting;
     private Keys lastKey;
+    private bool emittedCharForLastKey;
     private bool repeating;
     private int scanCode;
     private bool extendedKey;
@@ -91,7 +92,7 @@ internal sealed class NativeInput : TextBox
             var context = ImmGetContext(Handle);
             if (context != IntPtr.Zero) { ImmNotifyIME(context, 0x15, 4, 0); ImmReleaseContext(Handle, context); }
         }
-        Clear(); highSurrogate = null; resetting = false;
+        Clear(); highSurrogate = null; emittedCharForLastKey = false; resetting = false;
     }
 
     protected override bool IsInputKey(Keys keyData) => true;
@@ -99,8 +100,16 @@ internal sealed class NativeInput : TextBox
     {
         if (!composing && (keyData & (Keys.Control | Keys.Alt)) != 0)
         {
+            var keyCode = keyData & Keys.KeyCode;
             ReadKeyMessage(msg);
-            Key(keyData & Keys.KeyCode, true);
+            // Windows AltGr reports Control+Alt; let printable AltGr combinations
+            // reach WM_CHAR / OnKeyPress instead of short-circuiting as a chord.
+            if ((keyData & (Keys.Control | Keys.Alt)) == (Keys.Control | Keys.Alt) &&
+                !IsCommand(keyCode) && ProducesAltGrText(keyCode, scanCode))
+            {
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+            Key(keyCode, true);
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -108,11 +117,14 @@ internal sealed class NativeInput : TextBox
     protected override void OnKeyDown(KeyEventArgs e)
     {
         lastKey = e.KeyCode;
+        emittedCharForLastKey = false;
+        if (!composing && e.Control && e.Alt && !IsCommand(e.KeyCode) && ProducesAltGrText(e.KeyCode, scanCode))
+            return;
         if (!composing && (e.Control || e.Alt || IsCommand(e.KeyCode)))
         { Key(e.KeyCode, true); e.Handled = true; }
     }
     protected override void OnKeyUp(KeyEventArgs e)
-    { Key(e.KeyCode, false); e.Handled = true; }
+    { emittedCharForLastKey = false; Key(e.KeyCode, false); e.Handled = true; }
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
         if (composing || resetting) return;
@@ -123,8 +135,18 @@ internal sealed class NativeInput : TextBox
         highSurrogate = null;
         if (!char.IsControl(e.KeyChar))
         {
-            if (e.KeyChar <= 127) Key(lastKey, true, e.KeyChar.ToString());
-            else Emit("input", e.KeyChar.ToString());
+            var altGr = (ModifierKeys & (Keys.Control | Keys.Alt)) == (Keys.Control | Keys.Alt);
+            // A dead key followed by a non-combining letter emits two WM_CHARs
+            // under the same lastKey without an intervening WM_KEYDOWN; route
+            // the second char (and AltGr printable symbols) as committed text
+            // so guest-keys never deduplicates them, while keeping key auto-repeat intact.
+            if (e.KeyChar <= 127 && !altGr && !emittedCharForLastKey)
+            {
+                emittedCharForLastKey = true;
+                Key(lastKey, true, e.KeyChar.ToString());
+            }
+            else
+                Emit("input", e.KeyChar.ToString());
         }
     }
     protected override void OnTextChanged(EventArgs e)
@@ -273,7 +295,20 @@ internal sealed class NativeInput : TextBox
     [DllImport("imm32.dll")] private static extern bool ImmSetCandidateWindow(IntPtr context, ref Candidate candidate);
     [DllImport("imm32.dll")] private static extern bool ImmSetCompositionWindow(IntPtr context, ref CompositionForm composition);
     [DllImport("imm32.dll")] private static extern bool ImmNotifyIME(IntPtr context, int action, int index, int value);
+
+    private static bool ProducesAltGrText(Keys key, int scan)
+    {
+        var state = new byte[256];
+        if (!GetKeyboardState(state)) return false;
+        var chars = new char[4];
+        // Flag 4 (Win10 1607+) queries ToUnicode without mutating dead-key state.
+        var count = ToUnicode((uint)key, (uint)scan, state, chars, chars.Length, 4);
+        return count > 0 && !char.IsControl(chars[0]);
+    }
+
     [DllImport("user32.dll")] private static extern bool HideCaret(IntPtr window);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool ValidateRect(IntPtr window, IntPtr rect);
+    [DllImport("user32.dll")] private static extern bool GetKeyboardState([Out] byte[] state);
+    [DllImport("user32.dll")] private static extern int ToUnicode(uint virtualKey, uint scanCode, byte[] keyState, [Out] char[] buffer, int bufferSize, uint flags);
 }

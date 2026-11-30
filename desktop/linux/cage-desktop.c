@@ -1359,7 +1359,7 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
         else notification_send(reply, context, title, body, terminal_id, connection_id,
             !sound || !JSON_NODE_HOLDS_VALUE(sound) || json_node_get_value_type(sound) != G_TYPE_BOOLEAN || json_node_get_boolean(sound));
     } else if (!strcmp(name, "refreshLanguage")) {
-        const char *args[] = {"interface-language", "--json", NULL};
+        const char *args[] = {app.backend, "interface-language", "--json", NULL};
         backend_arguments_limited(args, 4, 64 * 1024, language_refreshed, pending_reply(reply, context));
     } else if (!strcmp(name, "refreshSession")) {
         backend("desktop", app.needs_update ? "--existing" : NULL, session_refreshed, pending_reply(reply, context));
