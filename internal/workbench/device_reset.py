@@ -162,20 +162,12 @@ def target_paths(work_home: Path, browser_home: Path):
     }
 
 
-HISTORY_DIRS = ("projects", "file-history")
-
-
-def _shares_history(local: Path, common: Path) -> bool:
-    try:
-        return local.is_dir() and common.is_dir() and os.path.samefile(local, common)
-    except OSError:
-        return False
-
-
-def _mount_points_under(folder: Path):
+def _mount_points_under(folder: Path, mountinfo=None):
     """Mount points at or below folder, deepest first (/proc/self/mountinfo)."""
     try:
-        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        if mountinfo is None:
+            mountinfo = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
+        lines = mountinfo.splitlines()
     except OSError:
         return []
     base = str(folder).rstrip("/")
@@ -197,8 +189,11 @@ def release_account_mounts(work_home: Path) -> bool:
     folders = [work_home / ".local" / "share" / "workbench" / "claude-accounts",
                work_home / ".local" / "share" / "cage" / "claude-accounts",
                work_home / ".claude-accounts"]
-    for folder in folders:
-        for point in _mount_points_under(folder):
+    for _ in range(4):  # a point can carry stacked mounts
+        points = [point for folder in folders for point in _mount_points_under(folder)]
+        if not points:
+            return True
+        for point in points:
             subprocess.run(["umount", point], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return not any(_mount_points_under(folder) for folder in folders)
 

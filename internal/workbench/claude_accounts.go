@@ -113,6 +113,7 @@ func (p claudeScheduling) valid() bool {
 type claudeAccountManager struct {
 	usageProbe      func(context.Context, string, string) (claudeGuestSnapshot, error)
 	historyCommand  func(context.Context, string, []string) (map[string]string, error)
+	historyMu       sync.Mutex // the history sync and a switch, each reading the list inside
 	usageActive     map[string]*claudeUsageCall
 	panelRunning    bool
 	panelUntil      time.Time
@@ -615,18 +616,23 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 		preferred = recent.id
 	}
 	// Only a positively verified matching default profile can be admitted.
+	// joined keeps the user's 「加入调度」 choice apart from that local view.
+	joined := map[string]bool{}
 	for i := range list.Accounts {
 		a := &list.Accounts[i]
+		if a.Source == "default" {
+			joined[a.ID] = a.Enabled
+		}
 		if a.Source == "default" && (defaultSubject == "" || defaultSubject != claudeIdentityHash(a.Email, a.Organization)) {
 			a.Enabled = false // local selection view, not the persisted preference
 		}
 	}
 	selected := pickClaudeAccount(list, active, logins, m.lastPick, preferred, now)
 	if selected == "" {
-		selected = onlyUsableClaudeAccount(list, logins, defaultSubject, now)
+		selected = onlyUsableClaudeAccount(list, logins, joined, defaultSubject, now)
 	}
 	if selected == "" {
-		return empty, noClaudeAllocation(list, logins, defaultSubject, now)
+		return empty, noClaudeAllocation(list, logins, joined, defaultSubject, now)
 	}
 	a := list.find(selected)
 	return claudeSelection{ID: selected, GuestID: a.guestID(), Subject: claudeIdentityHash(a.Email, a.Organization)}, nil

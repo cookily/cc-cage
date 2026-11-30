@@ -236,5 +236,22 @@ class DeviceResetTest(unittest.TestCase):
         self.assertIn("browser-session", stopped)
 
 
+class MountInfoTests(unittest.TestCase):
+    def test_mount_points_under_accounts_deepest_first(self):
+        accounts = "/home/u/.local/share/workbench/claude-accounts"
+        mountinfo = "\n".join([
+            "36 25 0:32 / / rw - ext4 /dev/vda1 rw",
+            "90 36 0:32 /home/u/.claude/projects " + accounts + "/" + "a" * 24 + "/config/projects rw - ext4 /dev/vda1 rw",
+            "91 36 0:32 /home/u/.claude/file-history " + accounts + "/" + "a" * 24 + "/config/file-history rw - ext4 /dev/vda1 rw",
+            "92 36 0:32 / " + accounts + "/with\\040space rw - ext4 /dev/vda1 rw",
+            "93 36 0:32 / " + accounts + "2/" + "b" * 24 + "/config/projects rw - ext4 /dev/vda1 rw",
+        ])
+        points = MOD._mount_points_under(accounts, mountinfo)
+        self.assertEqual(len(points), 3)
+        self.assertIn(accounts + "/with space", points)
+        self.assertTrue(all(p.startswith(accounts + "/") for p in points))
+        self.assertEqual(points, sorted(points, key=len, reverse=True))
+
+
 if __name__ == "__main__":
     unittest.main()

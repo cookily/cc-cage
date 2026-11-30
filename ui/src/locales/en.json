@@ -5539,6 +5539,7 @@
   "项目记忆索引在合并期间发生变化": "The project memory index changed during the merge",
   "项目记忆冲突：账号中的 {0} 与共用的 {1} 有同名内容无法自动合并。本次该项目使用账号自己的记忆，": "Project memory conflict: {0} in the account and the shared {1} have same-named content that can't be merged automatically. This project uses the account's own memory this time; ",
   "两份都原样保留，启动不受影响。请把需要的内容并入 {0}，再删除 {1}，下次启动即改为共用。": "both copies are kept as they are and startup isn't affected. Merge what you need into {0}, then delete {1}; the next start shares it.",
+  "解决前，该账号的会话历史也暂不与其他账号共用。": "Until then, this account's conversation history isn't shared with other accounts either.",
   "项目记忆已自动合并：账号中的 {0} 已并入共用的 {1}。内容不同的同名笔记两份都保留": "Project memory merged automatically: {0} in the account was merged into the shared {1}. Same-named notes with different content are both kept ",
   "（账号的那份加了后缀），索引 MEMORY.md 按行合并；合并前的两份都有备份。": "(the account's copy gets a suffix), and the MEMORY.md index is merged line by line; both copies from before the merge are backed up.",
   "项目记忆的运行路径异常，原数据已保留，请同步环境组件后重试": "The project memory run path is unusual. The original data is kept; sync the environment components and try again",

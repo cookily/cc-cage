@@ -73,6 +73,8 @@ func (s *Server) startHistorySync() {
 // it and keeps the others separate. Failures leave folders as they were.
 func (s *Server) syncSharedHistory() {
 	m := &s.claudeAccounts
+	m.historyMu.Lock()
+	defer m.historyMu.Unlock()
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
 	m.mu.Unlock()
@@ -118,6 +120,8 @@ func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool
 	}
 	defer s.op.Unlock()
 	m := &s.claudeAccounts
+	m.historyMu.Lock()
+	defer m.historyMu.Unlock()
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
 	m.mu.Unlock()

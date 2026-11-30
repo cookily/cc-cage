@@ -54,6 +54,23 @@ func TestShellLoginNotAddedStillCountsAsAChoice(t *testing.T) {
 	}
 }
 
+// A shell login already added to scheduling that can't be verified at this
+// launch is named as unverified, not as one never added.
+func TestJoinedShellLoginUnverifiedAtLaunch(t *testing.T) {
+	s := allocationServer(t,
+		claudeAccount{ID: strings.Repeat("d", 24), Source: "default", Status: "ready", Email: "d@example.org", Enabled: true},
+		claudeAccount{ID: strings.Repeat("f", 24), Source: "managed", Status: "signed_out", Email: "f@example.org"},
+	)
+	s.ready = true
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		return claudeGuestSnapshot{}, errors.New("probe timed out")
+	}
+	_, err := s.selectClaudeAccount("", false, "")
+	if !errors.Is(err, errNoClaudeAllocation) || !strings.Contains(err.Error(), "#01 的普通终端登录未核验") || strings.Contains(err.Error(), "未加入调度") {
+		t.Fatalf("a joined shell login is unverified, not unjoined: %v", err)
+	}
+}
+
 func TestNoAllocationNamesEachAccountWithoutEmail(t *testing.T) {
 	s := allocationServer(t,
 		claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Status: "signed_out", Email: "a@example.org", Label: "a@example.org"},

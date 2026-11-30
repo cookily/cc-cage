@@ -310,10 +310,17 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			if inTransfer {
 				// The environment folder is no project: there is nothing to
 				// share a host path through, so such options can't follow.
-				for _, name := range []string{"--add-dir", "--settings", "--mcp-config", "--plugin-dir", "--append-system-prompt-file", "--system-prompt-file"} {
-					if path, given := cliOption(in.Args, name); given && filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
-						return nil, fmt.Errorf("此会话在环境目录中运行过，接回时不能使用本机路径参数 %s。请去掉该参数后重试", name)
+				refused := ""
+				walkCLIArgs(in.Args, func(opt cliArg) {
+					switch opt.key {
+					case "--add-dir", "--settings", "--mcp-config", "--plugin-dir", "--append-system-prompt-file", "--system-prompt-file":
+						if refused == "" && opt.valueAt >= 0 && filepath.IsAbs(opt.value) && !strings.HasPrefix(opt.value, "/") {
+							refused = opt.key
+						}
 					}
+				})
+				if refused != "" {
+					return nil, fmt.Errorf("此会话在环境目录中运行过，接回时不能使用本机路径参数 %s。请去掉该参数后重试", refused)
 				}
 			}
 			dir, cwd, project, transfer = hostDir, guestDir, "", inTransfer

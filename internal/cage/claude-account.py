@@ -2642,7 +2642,8 @@ def memory_notice(notices, key, own, memory, error=None, merged=False):
     local, shared = shown_path(own), shown_path(memory)
     if error is not None:
         message = (f"项目记忆冲突：账号中的 {local} 与共用的 {shared} 有同名内容无法自动合并。本次该项目使用账号自己的记忆，"
-                   f"两份都原样保留，启动不受影响。请把需要的内容并入 {shared}，再删除 {local}，下次启动即改为共用。")
+                   f"两份都原样保留，启动不受影响。请把需要的内容并入 {shared}，再删除 {local}，下次启动即改为共用。"
+                   f"解决前，该账号的会话历史也暂不与其他账号共用。")
         notices.show("memory:" + key, path_state(own) + "|" + path_state(memory), message,
                      kind="memory_conflict", item=key, local=local, shared=shared)
     elif merged:

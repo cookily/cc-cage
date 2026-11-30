@@ -19,13 +19,15 @@ func usableClaudeAccount(a claudeAccount, logins map[string]bool, defaultSubject
 // onlyUsableClaudeAccount returns the one account that can run when it is
 // the only one, even if it doesn't take part in automatic allocation: there
 // is no choice left to make (2026-11-30). An exhausted quota still blocks.
-func onlyUsableClaudeAccount(list claudeAccountList, logins map[string]bool, defaultSubject string, now time.Time) string {
+// joined holds each shell login's stored 「加入调度」 choice: the caller's
+// view turns an unverified one off for this launch only.
+func onlyUsableClaudeAccount(list claudeAccountList, logins, joined map[string]bool, defaultSubject string, now time.Time) string {
 	only := -1
 	for i, a := range list.Accounts {
 		// A shell login Cage only detected joins through 「加入调度」; until
 		// then it is never picked, but it is a choice the user may mean, so
 		// the other account isn't picked silently either (user, 2026-11-30).
-		if a.Source == "default" && !a.Enabled && a.Status == "ready" && !a.CodeUnlinked {
+		if a.Source == "default" && !joined[a.ID] && a.Status == "ready" && !a.CodeUnlinked {
 			return ""
 		}
 		if !usableClaudeAccount(a, logins, defaultSubject) {
@@ -78,7 +80,7 @@ func (a claudeAccount) exhaustedUntil(now time.Time) int64 {
 
 // noClaudeAllocation explains, account by account, why none could start,
 // and gives the one action that helps first.
-func noClaudeAllocation(list claudeAccountList, logins map[string]bool, defaultSubject string, now time.Time) error {
+func noClaudeAllocation(list claudeAccountList, logins, joined map[string]bool, defaultSubject string, now time.Time) error {
 	var reasons []string
 	advice, blocked := "", 0
 	note := func(text, action string) {
@@ -103,7 +105,7 @@ func noClaudeAllocation(list claudeAccountList, logins map[string]bool, defaultS
 			note(fmt.Sprintf("%s 与其他账号重复", name), fmt.Sprintf("在账号面板为 %s 登录另一个账号", name))
 		case a.Status != "ready":
 			note(fmt.Sprintf("%s 需要登录", name), fmt.Sprintf("在账号面板为 %s 授权 Code", name))
-		case !a.Enabled && a.Source == "default":
+		case a.Source == "default" && !joined[a.ID]:
 			note(fmt.Sprintf("%s 未加入调度", name), fmt.Sprintf("在账号面板为 %s 点「加入调度」", name))
 		case a.Source == "default" && !usableClaudeAccount(a, logins, defaultSubject):
 			note(fmt.Sprintf("%s 的普通终端登录未核验", name), fmt.Sprintf("在账号面板对 %s 点「检查状态」", name))
