@@ -93,6 +93,7 @@ test("refreshSource asks before an update that drops the applied route, then dis
     { id: "air", confirm_refresh: "u1" },
   ]);
   assert.equal(job.error, "");
+  assert.equal(job.routeDropped, true);
 });
 
 test("refreshSource keeps the route when the user declines", async () => {

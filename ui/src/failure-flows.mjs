@@ -77,15 +77,17 @@ export const routeRemoved = (job) => Boolean(job?.error) && job.recovery === "pr
 // network with host, through the selected node with node. When the update
 // drops a node of the applied route, confirm (the page's dialog) is asked;
 // on yes the backend applies that same download (confirm_refresh names the
-// failed job), dropping the route. Without confirm, or on no, the update
-// stays refused.
+// failed job), dropping the route; the job comes back with routeDropped, as
+// the page must then lead to choosing a node. Without confirm, or on no, the
+// update stays refused.
 export async function refreshSource(api, id, host = false, node = false, confirm) {
   if (!id) throw new Error("订阅来源不存在");
   const body = { id, host_download: Boolean(host), via_node: Boolean(node) };
   const job = await waitForJob(api, (await api("/proxy/refresh", body)).id);
   if (routeRemoved(job) && confirm) {
     if (!(await confirm(ROUTE_REMOVED_CONFIRM))) return TOOL_CANCELED;
-    return ended(await waitForJob(api, (await api("/proxy/refresh", { id, confirm_refresh: job.id })).id));
+    const dropped = ended(await waitForJob(api, (await api("/proxy/refresh", { id, confirm_refresh: job.id })).id));
+    return dropped && { ...dropped, routeDropped: true };
   }
   return ended(job);
 }

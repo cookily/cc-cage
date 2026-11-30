@@ -5103,8 +5103,6 @@
   "已手动暂停外网；离线终端和文件仍可使用": "Internet access paused by hand; offline terminals and files still work",
   "尚无检测报告": "No check report yet",
   "采样与运行时策略检查；不代表平台账号资格或完整隔离审计": "Sampling and run-time policy checks; not a platform account eligibility check or a full isolation audit",
-  "客机检测未返回完整结果: {0}": "The guest check didn't return a complete result: {0}",
-  "客机检测返回格式无效": "The guest check returned an invalid format",
   "浏览器检测未返回完整结果，请更新或重启环境": "The browser check didn't return a complete result. Update or restart the environment",
   "系统语言环境无法加载": "The system locale can't be loaded",
   "TZ 变量不一致（期望 {0}，实际 {1}）": "TZ variable mismatch (expected {0}, actual {1})",
@@ -6555,5 +6553,6 @@
   "确认本机网络已连接，或换一个节点": "Make sure this computer is connected, or switch nodes",
   "确认本机网络已连接，或核对节点 DNS": "Make sure this computer is connected, or check the node DNS",
   "稍后重试，或换一个节点": "Try again later, or switch nodes",
-  "检查加密 DNS 失败": "Couldn't check encrypted DNS"
+  "检查加密 DNS 失败": "Couldn't check encrypted DNS",
+  "环境检测返回格式无效": "The environment check returned an invalid format"
 }

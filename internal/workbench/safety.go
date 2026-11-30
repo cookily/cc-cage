@@ -320,7 +320,7 @@ func (s *Server) guestObservation(ctx context.Context, input map[string]any) (gu
 		return observation, probe
 	}
 	if err = json.Unmarshal(output, &observation); err != nil {
-		return observation, errors.New("客机检测返回格式无效")
+		return observation, errors.New("环境检测返回格式无效")
 	}
 	return observation, nil
 }
