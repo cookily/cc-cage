@@ -1168,11 +1168,11 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 			http.Error(w, "环境正在执行其他操作，请稍后重试", http.StatusConflict)
 			return
 		}
-		defer s.op.Unlock()
 		s.mu.Lock()
 		ready := s.ready && !s.closing
 		s.mu.Unlock()
 		if !ready {
+			s.op.Unlock()
 			http.Error(w, "请先启动当前环境后再恢复数据批次", http.StatusConflict)
 			return
 		}
@@ -1181,7 +1181,8 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		release := s.holdClaudeData(ctx)
 		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "restore", "batch": input.ID})
 		release()
-		go s.afterClaudeDataRestore()
+		s.op.Unlock()
+		s.restartAfterRestore()
 		if err != nil {
 			requestError(w, errors.New("恢复批次失败，已有数据与恢复副本均保留"))
 			return
@@ -1193,6 +1194,26 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 	s.launch(w, "device-reset-restore", func() error {
 		return s.restoreDeviceArchive(input.ID)
 	})
+}
+
+// restartAfterRestore starts the environment's services again, as
+// 「恢复浏览器」 does: a batch restore stops the browser, Desktop and editor
+// first (stop_guest_services), and nothing started them again, so the
+// environment stayed 「浏览器待恢复」 with the network closed (cage-4d,
+// 2026-11-30). The restored accounts are read after the start, when their
+// shared history can be mounted again.
+func (s *Server) restartAfterRestore() {
+	_, err := s.submitJobWithInitiator(jobInitiatorDesktop, "start", func() error {
+		defer func() { go s.afterClaudeDataRestore() }()
+		if err := s.prepareEnvironment(); err != nil {
+			return err
+		}
+		return s.hookStartEnv(true)
+	})
+	if err != nil {
+		diagnostics.Log("warn", "device-reset", "start after a restore: "+err.Error())
+		go s.afterClaudeDataRestore()
+	}
 }
 
 func (s *Server) restoreDeviceArchive(archiveID string) error {

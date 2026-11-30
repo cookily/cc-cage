@@ -241,7 +241,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
     setNotice("");
     try {
       await api("/environment/device-reset/delete-archive", { kind, id });
-      setNotice(tr("已删除旧归档并释放空间。"));
+      setNotice(tr(kind === "archive" ? "已删除旧归档并释放空间。" : "已删除这批恢复副本。"));
       await load();
     } catch (failure) {
       setError(failure.message);

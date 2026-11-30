@@ -6632,5 +6632,6 @@
   "稍后再点恢复此批资料；仍未恢复时导出诊断包": "Restore this batch again later; if it still fails, export a diagnostics bundle",
   "解决建议：{0}。": " Next: {0}.",
   "部分资料未恢复。": "Some data was not restored.",
-  "部分资料未恢复，原因是 {0}。": "Some data was not restored: {0}."
+  "部分资料未恢复，原因是 {0}。": "Some data was not restored: {0}.",
+  "已删除这批恢复副本。": "Deleted this batch of restore copies."
 }
