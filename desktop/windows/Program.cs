@@ -74,8 +74,10 @@ internal static class Program
                 InstanceMessage.Write(client, confirmation);
             }
             // The update helper reports an App that could not take its token.
-            catch (IOException) when (confirmation != null) { }
-            catch (IOException) { MessageBox.Show(InterfaceLanguage.Text("Cage lite 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage lite。"), "Cage lite"); }
+            catch (Exception error) when (confirmation != null && error is (IOException or UnauthorizedAccessException)) { }
+            // CurrentUserOnly rejects a pipe whose owner is the other elevation's
+            // default owner (the user or Administrators) with UnauthorizedAccessException.
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { MessageBox.Show(InterfaceLanguage.Text("Cage lite 已在运行，但窗口暂时无法唤起。请从任务栏打开 Cage lite。"), "Cage lite"); }
             catch (TimeoutException) { MessageBox.Show(InterfaceLanguage.Text("Cage lite 正在启动，请稍候。"), "Cage lite"); }
             if (confirmation is { } handed) AppUpdater.AwaitConfirmation(handed, TimeSpan.FromSeconds(115));
             return 0;
