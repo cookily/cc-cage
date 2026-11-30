@@ -705,7 +705,7 @@ internal sealed class MainWindow : Form
                     // FAT32/exFAT drives and some network shares keep no
                     // ACL: the key is saved there all the same.
                     try { RestrictFileToCurrentUser(picker.FileName); }
-                    catch (Exception error) when (error is UnauthorizedAccessException or IOException or InvalidOperationException or PlatformNotSupportedException or System.Security.Principal.IdentityNotMappedException) { }
+                    catch { }
                     result = true;
                     break;
                 }

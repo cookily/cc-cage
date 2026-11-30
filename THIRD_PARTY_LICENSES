@@ -3832,7 +3832,7 @@ github.com/google/yamlfmt v0.21.0: LICENSE
    See the License for the specific language governing permissions and
    limitations under the License.
 ================================================================================
-github.com/gorilla/websocket v1.5.3: LICENSE
+github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4: LICENSE
 ================================================================================
 
 Copyright (c) 2013 The Gorilla WebSocket Authors. All rights reserved.
