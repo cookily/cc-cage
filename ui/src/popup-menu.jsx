@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { Check } from "lucide-react";
 import { useAnchoredPlacement } from "./menu-placement.mjs";
+import { StatusIcon } from "./status-icon";
 import "./popup-menu.css";
 
 // A menu under the button that opened it, drawn like the project menu: right
@@ -40,8 +40,10 @@ export function PopupMenu({ anchor, label, onClose, className = "", children }) 
         moveFocus(element, event);
       }
     };
+    // Only scrolling that moves the button closes the menu (a list or a
+    // terminal scrolling elsewhere on the page does not).
     const scroll = (event) => {
-      if (!element.contains(event.target)) dismiss(false);
+      if (!element.contains(event.target) && event.target.contains?.(anchor)) dismiss(false);
     };
     const close = () => dismiss(false);
     document.addEventListener("click", outside, true);
@@ -92,11 +94,13 @@ export function focusChecked(element) {
 }
 
 // One choice of a group; role "radio" outside a menu, "menuitemradio" in one.
+// The leading circle is the StatusIcon language used across the app (the
+// settings node list too): empty ring = not chosen, blue dot = chosen.
 export function RadioItem({ checked, disabled, title, value, role = "menuitemradio", onSelect, children }) {
-  return <button type="button" role={role} aria-checked={checked} className="popup-menu-item"
+  return <button type="button" role={role} aria-checked={checked} className="popup-menu-item popup-menu-radio"
     data-value={value} disabled={disabled} title={title} onClick={() => { if (!checked) onSelect(); }}>
+    <StatusIcon state={checked ? "selected" : "idle"} size={15} className="popup-menu-radio-mark" />
     <span>{children}</span>
-    {checked && <Check size={14} aria-hidden="true" />}
   </button>;
 }
 

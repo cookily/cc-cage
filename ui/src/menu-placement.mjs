@@ -23,6 +23,18 @@ export function useAnchoredPlacement(ref, anchor) {
     place();
     const observer = new ResizeObserver(place);
     observer.observe(element);
-    return () => observer.disconnect();
+    // The button can still be moving when the menu opens (a keyboard shortcut
+    // right after the sidebar starts collapsing), so follow it briefly.
+    const until = performance.now() + 400;
+    let frame = 0;
+    const follow = () => {
+      place();
+      if (performance.now() < until) frame = requestAnimationFrame(follow);
+    };
+    frame = requestAnimationFrame(follow);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [ref, anchor]);
 }

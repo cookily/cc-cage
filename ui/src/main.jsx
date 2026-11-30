@@ -68,6 +68,7 @@ import {
   splitTab,
   projectName,
   projectGroups,
+  orderedProjects,
   togglePinnedProject,
   tabName,
   sameState,
@@ -866,8 +867,16 @@ function App() {
   const newTerminalHere = (event) =>
     newTerminal(contentWorkspace, event?.currentTarget?.tagName === "BUTTON"
       ? event.currentTarget : terminalTrigger.current);
+  // The start card's button belongs to no project, so its menu lists them in
+  // the sidebar's order; picking one also selects it in the sidebar.
+  const startMenuProjects = () => orderedProjects(projects, savedProjectOrder[tabLayoutKey], savedProjectPins[tabLayoutKey] || [])
+    .map(path => ({ path, name: tr(projectName(path, groups, tr("新项目"))) }));
   const terminalMenuAt = (location) => terminalChoice?.anchor?.dataset.terminalLocation === location && (
     <TerminalMenu choice={terminalChoice} busy={busy} profiles={claudeProfiles}
+      {...(location === "start" ? {
+        projects: startMenuProjects(),
+        onProject: path => { setSelectedProject(path); setTerminalChoice(previous => previous && { ...previous, path }); },
+      } : {})}
       atLimit={liveTerminalCount(tabs) + (enrollmentID ? 1 : 0) >= TERMINAL_LIMIT}
       usesOfficialCLI={(settings?.claude_terminal_command?.trim() || "claude") === "claude"}
       onClose={() => setTerminalChoice(null)}

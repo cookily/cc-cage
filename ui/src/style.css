@@ -2008,6 +2008,17 @@ svg {
 .project-heading:hover .project-disclosure > svg:first-child {
   color: var(--strong);
 }
+/* The project new terminals open in. Lighter than an open page or session
+   row (full --selected), so a selected session below it still reads first. */
+.project-heading.current-project {
+  background: color-mix(in srgb, var(--selected) 62%, transparent);
+}
+.project-heading.current-project:hover {
+  background: var(--hover);
+}
+.project-heading.current-project .project-disclosure {
+  font-weight: 600;
+}
 .project-heading > .icon-button {
   width: 26px;
   height: 26px;
@@ -2257,6 +2268,7 @@ svg {
 .terminal-create-popup { min-width: 196px; }
 .terminal-create-menu { display: grid; gap: 1px; }
 .terminal-create-form { gap: 0; }
+.terminal-create-projects { max-height: min(14rem, 34vh); }
 .terminal-create-form .popup-menu-footer { margin-top: 2px; padding-top: 4px; border-top: 0; }
 .terminal-limit-note {
   margin: 0;

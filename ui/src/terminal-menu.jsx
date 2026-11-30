@@ -13,7 +13,10 @@ import {
   reconcileTerminalAccount,
 } from "./terminal-menu-state.mjs";
 
-export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOfficialCLI, onClose, onSelect }) {
+// projects/onProject: only where the button does not belong to a project
+// (the start card). The menu then lists the projects, the current one marked,
+// so it is clear where the terminal opens, and the choice can change here.
+export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOfficialCLI, projects, onProject, onClose, onSelect }) {
   const tr = useTranslation();
   const popup = useRef(null);
   const menu = useRef(null);
@@ -55,8 +58,10 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
       }
     };
     const closeCommand = () => dismiss(true);
+    // Only scrolling that moves the button closes the menu; a terminal
+    // printing output scrolls its own viewport and must not.
     const scroll = (event) => {
-      if (!node.contains(event.target)) dismiss();
+      if (!node.contains(event.target) && event.target.contains?.(anchor)) dismiss();
     };
     const resize = () => dismiss();
     document.addEventListener("click", outside, true);
@@ -148,6 +153,15 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
       {atLimit && <p id="terminal-limit-note" className="terminal-limit-note">
         {tr("最多同时运行 {0} 个终端，请先关闭或归档不用的会话", TERMINAL_LIMIT)}
       </p>}
+      {projects?.length > 0 && <>
+        <div className="popup-menu-scroll terminal-create-projects">
+          <MenuGroup label={tr("项目")}>
+            {projects.map(project => <RadioItem key={project.path} value={project.path} checked={project.path === choice.path}
+              disabled={busy} title={project.path} onSelect={() => onProject(project.path)}>{project.name}</RadioItem>)}
+          </MenuGroup>
+        </div>
+        <div className="popup-menu-separator" role="separator" />
+      </>}
       <button type="button" role="menuitem" className="popup-menu-item" disabled={busy || atLimit} onClick={() => onSelect("shell")}>
         <TerminalSquare size={16} /><span>{tr("普通终端")}</span>
       </button>

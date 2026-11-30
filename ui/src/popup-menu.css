@@ -51,8 +51,9 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.popup-menu-item > svg { flex: none; color: var(--accent); }
-.popup-menu-item > svg:first-child { color: var(--muted); } /* a leading icon, not the check */
+.popup-menu-item > svg { flex: none; color: var(--muted); } /* a leading icon */
+.popup-menu-radio { gap: 9px; }
+.popup-menu-item > .popup-menu-radio-mark { flex: none; overflow: visible; }
 .popup-menu-item[aria-checked="true"] { color: var(--strong); font-weight: 540; }
 .popup-menu-item:hover:not(:disabled),
 .popup-menu-item:focus-visible {
@@ -79,11 +80,12 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* The button sits as far from the menu's edges as the rows' text does. */
 .popup-menu-footer {
   display: flex;
   flex: none;
-  margin-top: 4px;
-  padding: 6px 1px 1px;
+  margin-top: 5px;
+  padding: 8px 4px 4px;
   border-top: 1px solid var(--line-subtle, var(--line));
 }
 .popup-menu-footer button { flex: 1; min-height: 32px; padding-block: 5px; font-size: 0.8571rem; }
