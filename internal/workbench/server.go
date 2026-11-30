@@ -229,6 +229,13 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 	if err := host.ProtectFile(lock.Name()); err != nil {
 		return err
 	}
+	// A record left by an unclean exit (Task Manager, a crash, a forced
+	// restart) names a controller that is gone: holding the lock proves it.
+	// Drop it before binding, so a launcher polling during startup does not
+	// send its old token to this controller and give up on the 401 (#1183).
+	if err := os.Remove(filepath.Join(profile, "control.json")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := store.ImportLegacy(filepath.Dir(configPath)); err != nil {
 		diagnostics.Log("warn", "diagnostics", "legacy log import failed: "+err.Error())
 	}
