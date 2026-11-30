@@ -18,7 +18,6 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/lima-vm/lima/v2/pkg/limatype"
-	"github.com/lima-vm/lima/v2/pkg/limayaml"
 	"github.com/lima-vm/lima/v2/pkg/sshutil"
 )
 
@@ -45,15 +44,7 @@ func (a *HostAgent) waitForFinalRequirements(ctx context.Context, bootDeadline t
 // down, for example stopped right after a start, does not keep probing a
 // guest it is powering off.
 func (a *HostAgent) waitForRequirements(ctx context.Context, label string, requirements []requirement) error {
-	retries := 200
-	if *a.instConfig.OS == limatype.DARWIN && *a.instConfig.VMType == limatype.QEMU {
-		var opts limatype.QEMUOpts
-		if limayaml.Convert(a.instConfig.VMOpts[limatype.QEMU], &opts, "vmOpts.qemu") == nil && opts.MacOS != nil && opts.MacOS.Installer {
-			// Recovery exposes no SSH server. The complete offline installation
-			// and its reboots must finish before the first normal boot can reply.
-			retries = 1200
-		}
-	}
+	const retries = 200
 	fn := a.waitForRequirement
 	if *a.instConfig.OS == limatype.WINDOWS {
 		fn = a.waitForWinRequirement
