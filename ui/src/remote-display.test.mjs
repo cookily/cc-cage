@@ -59,8 +59,12 @@ test("a guest that follows its viewer renders one pixel per screen pixel", () =>
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 2, zoom: 1.25 }), { width: 2000, height: 1400, scale: 2.5 });
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 1, zoom: 0.75 }), { width: 1000, height: 700, scale: 0.75 });
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 2, zoom: 0.9 }), { width: 2000, height: 1400, scale: 1.796875 });
-  // Reduced clarity keeps three quarters of the pixels, but never fewer than the 1x screen has.
+  // Reduced clarity caps density at 1.5x: 2x/1.75x screens save pixels, while 150% and below stay 1:1 sharp.
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 2, density: 1.5 }), { width: 1500, height: 1050, scale: 1.5 });
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 3, density: 1.5 }), { width: 1500, height: 1050, scale: 1.5 });
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 1.75, density: 1.5 }), { width: 1500, height: 1050, scale: 1.5 });
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 1.5, density: 1.5 }), { width: 1500, height: 1050, scale: 1.5 });
+  assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 1.25, density: 1.5 }), { width: 1250, height: 875, scale: 1.25 });
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 1, density: 1.5 }), { width: 1000, height: 700, scale: 1 });
   // Denser screens are rendered as today, and odd ratios are bounded.
   assert.deepEqual(displayGeometry(size, { desktop: true, pixelRatio: 3 }), { width: 2000, height: 1400, scale: 2 });

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -224,5 +225,32 @@ func TestMaintenanceScriptRetriesStalledDownloads(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Fatalf("maintenance APT configuration lacks %s:\n%s", want, script)
 		}
+	}
+}
+
+func TestGuestDisplayScale(t *testing.T) {
+	for _, tc := range []struct {
+		name, saved, want string
+	}{
+		{"fresh profile defaults to sharp", "", "2"},
+		{"legacy missing field stays sharp", `{"keyboard":"native"}`, "2"},
+		{"explicit sharp", `{"balanced_display":false}`, "2"},
+		{"explicit balanced", `{"balanced_display":true}`, "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.saved != "" {
+				if err := os.WriteFile(filepath.Join(dir, "workbench.json"), []byte(tc.saved), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := guestDisplayScale(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("guestDisplayScale = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

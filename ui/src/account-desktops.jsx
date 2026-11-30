@@ -668,6 +668,8 @@ function DesktopPane({
         // noVNC's own request would use CSS pixels at 96 DPI.
         client.resizeSession = false;
         client.focusOnClick = true;
+        client.qualityLevel = 8;
+        client.compressionLevel = 2;
         client.addEventListener("connect", () => {
           if (!live) return;
           setMessage("");

@@ -193,22 +193,28 @@ umask 022
 `, token, maintenancePort, script)
 }
 
+func guestDisplayScale(profile string) (string, error) {
+	var prefs Preferences
+	data, err := os.ReadFile(filepath.Join(profile, "workbench.json"))
+	if err == nil {
+		if err = json.Unmarshal(data, &prefs); err != nil {
+			return "", fmt.Errorf("读取工作台画质设置失败: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	if prefs.BalancedDisplay {
+		return "1.5", nil
+	}
+	return "2", nil
+}
+
 // Read the workbench preference at service startup so CLI and desktop launches
 // use the same setting without modifying the network configuration.
 func StartGuestServices(ctx context.Context, configPath string, stdout, stderr io.Writer) error {
-	prefs := Preferences{BalancedDisplay: true}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(configPath), "workbench.json"))
-	if err == nil {
-		prefs.BalancedDisplay = false
-		if err = json.Unmarshal(data, &prefs); err != nil {
-			return fmt.Errorf("读取工作台画质设置失败: %w", err)
-		}
-	} else if !os.IsNotExist(err) {
+	scale, err := guestDisplayScale(filepath.Dir(configPath))
+	if err != nil {
 		return err
-	}
-	scale := "2"
-	if prefs.BalancedDisplay {
-		scale = "1.5"
 	}
 	themePrefix := ""
 	if v := resolvedGuestTheme(filepath.Dir(configPath)); v != "" {

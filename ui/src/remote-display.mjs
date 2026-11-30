@@ -8,7 +8,7 @@ export const DESKTOP_MIN_WIDTH = 800;
 // A guest that follows its viewer is given pixelRatio, the density of the
 // screen showing it: it renders one pixel per screen pixel, and zoom changes
 // the density instead of the pixel count. The reduced-clarity setting (1.5)
-// keeps three quarters of those pixels in each direction.
+// caps the density at 1.5x so screens at 150% or lower stay 1:1 sharp.
 export function displayGeometry({ width, height }, { desktop = false, zoom = 1, density = 2, pixelRatio, minWidth = 0 } = {}) {
   if (width < (desktop ? 320 : 160) || height < 240) return null;
   const follow = pixelRatio > 0;
@@ -26,7 +26,7 @@ export function displayGeometry({ width, height }, { desktop = false, zoom = 1, 
   let scale = !follow && desktop && Number.isFinite(density) && density >= 1 && density <= 8
     ? density : density === 1.5 ? 1.5 : 2;
   let ratio = scale / zoomFactor;
-  if (follow) ratio = Math.max(1, Math.max(1, Math.min(2, pixelRatio)) * scale / 2);
+  if (follow) ratio = Math.max(1, Math.min(scale, pixelRatio));
   // Native Windows uses guest DPI; Linux follows the host screen density.
   // Only native automatic mode limits allocation to twelve million pixels.
   const limit = Math.min(1, 8192 / (width * ratio), 8192 / (height * ratio),
