@@ -11,22 +11,30 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// coreBesideTestBinary is the core's place beside the test binary. Any file
+// there will do. A real core put there (scripts/test-proxy-core.mjs) is left
+// as it is: the other tests run it, and overwriting it made them fail in the
+// 0.2.5 release build (2026-11-30).
+func coreBesideTestBinary(t *testing.T) string {
+	t.Helper()
+	if core, err := CorePath(); err == nil {
+		return core
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := filepath.Join(filepath.Dir(exe), "mihomo.exe")
+	if err := os.WriteFile(core, []byte("placeholder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(core) })
+	return core
+}
+
 // A PID reused after a reboot must neither be terminated nor block startup.
 func TestStopWindowsCoreForgetsReusedPID(t *testing.T) {
-	// Any file in the core's place will do. A real core put beside the test
-	// binary is left as it is: the other tests run it.
-	core, err := CorePath()
-	if err != nil {
-		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		core = filepath.Join(filepath.Dir(exe), "mihomo.exe")
-		if err := os.WriteFile(core, []byte("placeholder"), 0700); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Remove(core) })
-	}
+	core := coreBesideTestBinary(t)
 	for name, pid := range map[string]uint32{"same user": uint32(os.Getpid()), "system": 4} {
 		t.Run(name, func(t *testing.T) {
 			profile := t.TempDir()
@@ -48,15 +56,7 @@ func TestStopWindowsCoreForgetsReusedPID(t *testing.T) {
 // start ("not from this install directory") even after it had exited. It is
 // this profile's core: an exited one is forgotten, a running one is stopped.
 func TestStopWindowsCoreFromAnotherInstallDirectory(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	current := filepath.Join(filepath.Dir(exe), "mihomo.exe")
-	if err := os.WriteFile(current, []byte("placeholder"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(current) })
+	coreBesideTestBinary(t) // this install's core, which stopWindowsCore compares with
 	old := filepath.Join(t.TempDir(), "old-install", "mihomo.exe")
 	if err := os.MkdirAll(filepath.Dir(old), 0700); err != nil {
 		t.Fatal(err)
@@ -126,11 +126,7 @@ func TestStopWindowsCoreRefusesOtherExecutables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := filepath.Join(filepath.Dir(exe), "mihomo.exe")
-	if err := os.WriteFile(core, []byte("placeholder"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(core) })
+	coreBesideTestBinary(t) // a core must be in place for the record to be read
 	for _, executable := range []string{exe, "mihomo.exe"} {
 		profile := t.TempDir()
 		b, _ := json.Marshal(windowsCoreRecord{PID: uint32(os.Getpid()), Executable: executable, Created: 1})
