@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,24 +186,7 @@ func (s *Server) ferryFollowExit(p managedproxy.Store, index int, in proxyInput,
 		}
 		hop.Relay.NodeIDs = kept
 	}
-	blocked := next.BlockedNodes()
-	region := flagRegion(old.Name)
-	exit, best := "", -1
-	for _, n := range next.Sources[index].Nodes {
-		if blocked[n.ID] != "" || pooled[n.ID] {
-			continue
-		}
-		score := 0
-		if region != "" && flagRegion(n.Name) == region {
-			score += 2
-		}
-		if n.Type == old.Type {
-			score++
-		}
-		if score > best {
-			exit, best = n.ID, score
-		}
-	}
+	exit := ferryNearestExit(old, next.Sources[index].Nodes, next.BlockedNodes(), pooled)
 	if exit == "" {
 		return p, false
 	}
@@ -220,6 +204,85 @@ func (s *Server) ferryFollowExit(p managedproxy.Store, index int, in proxyInput,
 	}
 	diagnostics.Log("info", "ferry", "Ferry 的出口已变更，代理链改用新出口")
 	return next, true
+}
+
+// ferryNearestExit is Ferry's exit closest to one it dropped: same region,
+// then same protocol, then Ferry's order. "" when none is left.
+func ferryNearestExit(old managedproxy.Node, nodes []managedproxy.Node, blocked map[string]string, skip map[string]bool) string {
+	region := flagRegion(old.Name)
+	exit, best := "", -1
+	for _, n := range nodes {
+		if blocked[n.ID] != "" || skip[n.ID] {
+			continue
+		}
+		score := 0
+		if region != "" && flagRegion(n.Name) == region {
+			score += 2
+		}
+		if n.Type == old.Type {
+			score++
+		}
+		if score > best {
+			exit, best = n.ID, score
+		}
+	}
+	return exit
+}
+
+// ferryFollowAccounts moves the accounts whose exit an update of the Ferry
+// source dropped to Ferry's nearest new exit, as ferryFollowExit moves the
+// environment's route (user, 2026-12-01). before is the source's nodes
+// before the update; the store on disk has them after it, so an update put
+// off or not applied changes no account.
+func (s *Server) ferryFollowAccounts(sourceID string, before []managedproxy.Node) {
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		return
+	}
+	index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool { return src.ID == sourceID })
+	if index < 0 {
+		return
+	}
+	nodes := p.Sources[index].Nodes
+	gone := map[string]managedproxy.Node{}
+	for _, n := range before {
+		if !slices.ContainsFunc(nodes, func(m managedproxy.Node) bool { return m.ID == n.ID }) {
+			gone[n.ID] = n
+		}
+	}
+	if len(gone) == 0 {
+		return
+	}
+	blocked := p.BlockedNodes()
+	replace := func(id string) (string, bool) {
+		old, dropped := gone[id]
+		if !dropped {
+			return "", false
+		}
+		next := ferryNearestExit(old, nodes, blocked, nil)
+		return next, next != ""
+	}
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return
+	}
+	moved := 0
+	for i := range list.Accounts {
+		if next, ok := replace(list.Accounts[i].ProxyNodeID); ok {
+			list.Accounts[i].ProxyNodeID, list.Accounts[i].ProxyViaID = next, ""
+			moved++
+		}
+	}
+	if next, ok := replace(list.PendingProxyNode); ok {
+		list.PendingProxyNode, list.PendingProxyVia = next, ""
+		moved++
+	}
+	if moved > 0 && s.saveClaudeAccounts(list) == nil {
+		diagnostics.Log("info", "ferry", fmt.Sprintf("Ferry 的出口已变更，%d 个账号改用新出口", moved))
+	}
 }
 
 // copyRouteHops copies hops deep enough to change a hop's node or a group's

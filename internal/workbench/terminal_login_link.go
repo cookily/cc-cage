@@ -79,7 +79,7 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		open["account"] = a.ID
 	}
 	if a.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
+		if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID, a.ProxyViaID); err != nil {
 			requestError(w, err)
 			return
 		}

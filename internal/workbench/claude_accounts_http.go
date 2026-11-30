@@ -29,7 +29,9 @@ func (e *accountProbeError) Unwrap() error { return e.cause }
 var errClaudeAccessLost = errors.New("Cage lite 已锁定，请先解锁")
 
 type claudeAccountInput struct {
-	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
+	ProxyNodeID *string `json:"proxy_node_id,omitempty"`
+	// ProxyViaID goes with ProxyNodeID: the 前置 for that exit, "" for none.
+	ProxyViaID              *string           `json:"proxy_via_id,omitempty"`
 	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
 	Action                  string            `json:"action"`
 	Identity                string            `json:"identity"`
@@ -680,19 +682,19 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						}
 					}
 				} else {
-					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode, Enabled: true})
+					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode, ProxyViaID: list.PendingProxyVia, Enabled: true})
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"
 				}
-				list.PendingLogin, list.PendingProxyNode = "", ""
+				list.PendingLogin, list.PendingProxyNode, list.PendingProxyVia = "", "", ""
 			case finished:
 				notice = "本次登录未完成，没有添加账号"
 				// A new attempt may already be entering this guest profile.
 				// Keep its ID unless terminal admission is certainly idle.
 				if s.op.TryLock() {
 					if !s.claudeLoginActive(id) {
-						list.PendingLogin, list.PendingProxyNode = "", ""
+						list.PendingLogin, list.PendingProxyNode, list.PendingProxyVia = "", "", ""
 						discard = true
 					}
 					s.op.Unlock()

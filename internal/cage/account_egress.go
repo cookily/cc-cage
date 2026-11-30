@@ -66,8 +66,9 @@ func (m *nodeListeners) prepare(id string) error {
 	if err != nil {
 		return err
 	}
-	if id != store.Selected {
-		policy, saved := store.ExitPolicies[id]
+	// A route through a chosen 前置 checks its exit's policy.
+	if exit := store.AccountExit(id); exit != store.Selected {
+		policy, saved := store.ExitPolicies[exit]
 		if !saved {
 			policy = exitpolicy.Policy{Mode: cfg.ExitPolicy.Mode, Scope: cfg.ExitPolicy.Scope}.Normalized()
 		}

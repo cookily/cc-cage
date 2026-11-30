@@ -143,6 +143,7 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	blocked := p.BlockedNodes()
 	sources := []any{}
+	ferry := s.ferryRelaySources(p)
 	for _, src := range p.Sources {
 		nodes := []any{}
 		for _, n := range src.Nodes {
@@ -164,7 +165,7 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		if u, e := url.Parse(src.URL); e == nil {
 			host = u.Hostname()
 		}
-		sources = append(sources, map[string]any{"id": src.ID, "name": src.Name, "remote": src.URL != "", "host": host, "interval_hours": src.Interval, "updated_at": src.Updated, "error": src.Error, "usage": src.Usage, "nodes": nodes, "skipped": src.Skipped})
+		sources = append(sources, map[string]any{"id": src.ID, "name": src.Name, "remote": src.URL != "", "host": host, "interval_hours": src.Interval, "updated_at": src.Updated, "error": src.Error, "usage": src.Usage, "nodes": nodes, "skipped": src.Skipped, "ferry": slices.Contains(ferry, src.ID)})
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -227,6 +228,16 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// The 前置 a Ferry exit goes through as an account exit: a node's name,
+	// or the auto 前置 (the interface names it).
+	accountVia, accountViaAuto := "", false
+	if hopErr == nil && len(routeHops) >= 2 {
+		if hop := routeHops[len(routeHops)-2]; hop.Relay != nil {
+			accountViaAuto = true
+		} else if n, ok := p.Find(hop.NodeID); ok {
+			accountVia = n.Name
+		}
+	}
 	routeError := ""
 	if routeErr != nil && selected {
 		routeError = routeErr.Error()
@@ -234,7 +245,7 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 			state, label = "migration_required", "需要迁移代理节点"
 		}
 	}
-	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true, "local_relays": append([]int{}, p.LocalRelays...)})
+	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true, "local_relays": append([]int{}, p.LocalRelays...), "account_via": accountVia, "account_via_auto": accountViaAuto})
 }
 func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("action") == "import-local" && !s.requireLocalConfigAccess(w, r) {
@@ -494,6 +505,15 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 	}
 	prunedRelayNodes := 0
+	if action == "refresh" && index >= 0 && ferrySourceIndex(p, loadFerryState(s.profile)) == index {
+		// Accounts on a Ferry exit this update drops move with it.
+		sourceID, before := p.Sources[index].ID, slices.Clone(p.Sources[index].Nodes)
+		defer func() {
+			if result == nil {
+				s.ferryFollowAccounts(sourceID, before)
+			}
+		}()
+	}
 	// What a refresh downloaded, kept for putting a scheduled update off.
 	var refreshData []byte
 	refreshUsage := ""
@@ -805,6 +825,8 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	s.setMessage("正在验证节点配置…")
 	// The core resolves with the same endpoints as guest DNS and the DNS check.
 	p.GuestDNS, p.BootstrapDNS = old.DNSEndpoints(), old.BootstrapEndpoints()
+	// Every account's route as the accounts and Ferry's source stand now.
+	p.ViaRelaySources, p.AccountVias = s.accountRoutes(p)
 	if err := validateProxyCore(ctx, s.profile, p); err != nil {
 		return err
 	}

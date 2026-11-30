@@ -12,6 +12,7 @@ import (
 	"net"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,7 +224,7 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 		if !s.accountDesktopsSupported() {
 			return nil, errUnsupportedAccountNetwork
 		}
-		return &claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
+		return &claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode, ProxyViaID: list.PendingProxyVia}, nil
 	}
 	for i := range list.Accounts {
 		a := &list.Accounts[i]
@@ -237,11 +238,17 @@ func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
 	return nil, nil
 }
 
-func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string) error {
-	if !validClaudeID(id) || !validClaudeID(node) || !s.accountDesktopsSupported() {
+// ensureAccountNetwork connects the account's namespace to its route: the
+// exit, through via when the account chose a 前置.
+func (s *Server) ensureAccountNetwork(ctx context.Context, id, exit, via string) error {
+	if !validClaudeID(id) || !validClaudeID(exit) || via != "" && !validClaudeID(via) || !s.accountDesktopsSupported() {
 		return errUnsupportedAccountNetwork
 	}
-	if err := s.validateAccountNode(node); err != nil {
+	if err := s.validateAccountNode(exit, via); err != nil {
+		return err
+	}
+	node := managedproxy.AccountRouteID(exit, via)
+	if err := s.accountRouteApplied(node); err != nil {
 		return err
 	}
 	m := &s.accountNetworks
@@ -467,7 +474,7 @@ func (s *Server) accountForRoute(id string) (claudeAccount, error) {
 		if list.PendingLogin != id {
 			return claudeAccount{}, errors.New("账号记录已变化，请重新选择账号")
 		}
-		return claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
+		return claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode, ProxyViaID: list.PendingProxyVia}, nil
 	}
 	return *a, nil
 }
@@ -489,12 +496,12 @@ func (s *Server) routeAccountCommand(ctx context.Context, id, command string) (s
 }
 
 func (s *Server) routeSelected(ctx context.Context, a claudeAccount, command string) (string, error) {
-	if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
+	if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID, a.ProxyViaID); err != nil {
 		return "", err
 	}
 	opener := "/usr/local/lib/account-routes/" + a.ID + "/open"
 	regionExports, setup := "", ""
-	if tz, _ := s.accountRegionOverrides(a.ProxyNodeID); tz != "" {
+	if tz, _ := s.accountRegionOverrides(a.route()); tz != "" {
 		regionExports = " TZ=" + shellescape.Quote(tz)
 		setup = accountTimezoneEnvironment(tz)
 	}
@@ -560,7 +567,7 @@ func wrapOfflineAccountNamespace(command string) string {
 		"exec unshare -Urnm /bin/bash -c " + shellescape.Quote(enterDirect)
 }
 
-func (s *Server) setLoginDraftNode(id, node string) error {
+func (s *Server) setLoginDraftNode(id, node, via string) error {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -571,31 +578,103 @@ func (s *Server) setLoginDraftNode(id, node string) error {
 	if id == "" || list.PendingLogin != id {
 		return errors.New("新增账号授权已结束，请刷新")
 	}
-	if node != "" {
-		if err := s.validateAccountNode(node); err != nil {
-			return err
-		}
+	if node == "" {
+		via = ""
+	} else if err := s.validateAccountNode(node, via); err != nil {
+		return err
 	}
-	if node == list.PendingProxyNode {
+	if node == list.PendingProxyNode && via == list.PendingProxyVia {
 		return nil
 	}
 	if s.claudeLoginActive(id) {
 		return errors.New("已有授权正在进行，请先完成或取消")
 	}
-	list.PendingProxyNode = node
-	return s.saveClaudeAccounts(list)
+	list.PendingProxyNode, list.PendingProxyVia = node, via
+	if err := s.saveClaudeAccounts(list); err != nil {
+		return err
+	}
+	s.applyAccountRouteSoon(managedproxy.AccountRouteID(node, via))
+	return nil
 }
 
-func (s *Server) validateAccountNode(node string) error {
+// validateAccountNode checks an account exit, through via when set.
+func (s *Server) validateAccountNode(exit, via string) error {
 	store, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return err
 	}
-	if !validClaudeID(node) {
+	if !validClaudeID(exit) || via != "" && !validClaudeID(via) {
 		return errors.New("代理节点无效，请重新选择")
 	}
-	_, err = store.NodeEndpoint(node)
-	return err
+	store.ViaRelaySources = s.ferryRelaySources(store)
+	return store.CheckAccountRoute(exit, via)
+}
+
+// accountRoutes are what the store needs to render every account's route:
+// Ferry's source, whose exits go through the environment's 前置, and the
+// exits accounts use through a 前置 they chose. applyProxy sets them.
+func (s *Server) accountRoutes(p managedproxy.Store) ([]string, []managedproxy.AccountVia) {
+	var vias []managedproxy.AccountVia
+	add := func(exit, via string) {
+		v := managedproxy.AccountVia{Exit: exit, Via: via}
+		if exit != "" && via != "" && !slices.Contains(vias, v) {
+			vias = append(vias, v)
+		}
+	}
+	if list, err := s.loadClaudeAccounts(); err == nil {
+		for _, a := range list.Accounts {
+			add(a.ProxyNodeID, a.ProxyViaID)
+		}
+		add(list.PendingProxyNode, list.PendingProxyVia)
+	}
+	return s.ferryRelaySources(p), vias
+}
+
+// ferryRelaySources is Ferry's source, when the store has it.
+func (s *Server) ferryRelaySources(p managedproxy.Store) []string {
+	if index := ferrySourceIndex(p, loadFerryState(s.profile)); index >= 0 {
+		return []string{p.Sources[index].ID}
+	}
+	return nil
+}
+
+// accountRouteApplied says the running core has the account's route as the
+// store would render it now: a chosen 前置 registered, a Ferry exit going
+// through the environment's. Otherwise an apply starts and the account is
+// asked to wait for it, rather than going out another way.
+func (s *Server) accountRouteApplied(route string) error {
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return err
+	}
+	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil {
+		return nil // the gate reports a route that is not applied
+	}
+	ferry := s.ferryRelaySources(p)
+	if p.HasAccountRoute(route) && slices.Equal(p.ViaRelaySources, ferry) {
+		return nil
+	}
+	s.applyAccountRouteSoon(route)
+	return managedproxy.ErrAccountViaNotApplied
+}
+
+// applyAccountRouteSoon applies the store again (the core restarts, as for a
+// change of the environment's route) when the running core lacks the route.
+// A job running now keeps it from starting; the next use of the account asks
+// again.
+func (s *Server) applyAccountRouteSoon(route string) {
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return
+	}
+	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil || p.HasAccountRoute(route) && slices.Equal(p.ViaRelaySources, s.ferryRelaySources(p)) {
+		return
+	}
+	_, _ = s.submitJob("proxy", func() error {
+		return proxyActionFailure("restart", s.changeProxy("restart", proxyInput{}, nil))
+	})
 }
 
 // The caller holds the operation and account locks, also used by terminal admission.
@@ -604,13 +683,16 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 	if a == nil || in.Action != "update" || !s.accountDesktopsSupported() {
 		return errors.New("当前环境不支持账号出口")
 	}
-	node := *in.ProxyNodeID
+	node, via := *in.ProxyNodeID, ""
+	if in.ProxyViaID != nil && node != "" {
+		via = *in.ProxyViaID
+	}
 	if node != "" {
-		if err := s.validateAccountNode(node); err != nil {
+		if err := s.validateAccountNode(node, via); err != nil {
 			return err
 		}
 	}
-	if node == a.ProxyNodeID && !a.DesktopDedicatedNetwork {
+	if node == a.ProxyNodeID && via == a.ProxyViaID && !a.DesktopDedicatedNetwork {
 		return nil
 	}
 	for _, t := range s.terminals.snapshot() {
@@ -647,8 +729,13 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 			}
 		}
 	}
-	a.ProxyNodeID = node
+	a.ProxyNodeID, a.ProxyViaID = node, via
 	a.DesktopDedicatedNetwork = false
+	if node != "" {
+		// Runs once this request has saved the account and let go of the
+		// operation lock.
+		s.applyAccountRouteSoon(a.route())
+	}
 	return nil
 }
 

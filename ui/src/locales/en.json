@@ -6658,5 +6658,10 @@
   "等待空闲": "Waiting for idle",
   "订阅已更新，节点没有变化": "Subscription updated, nodes unchanged",
   "订阅有更新，空闲时应用": "Subscription changed, applies when idle",
-  "订阅来源已变更，请重新更新": "The subscription source changed; update it again"
+  "订阅来源已变更，请重新更新": "The subscription source changed; update it again",
+  "Ferry 出口不能当前置": "A Ferry exit can't be a relay",
+  "Ferry 出口自动经环境的前置，不能另选前置": "A Ferry exit goes through the environment's relay and can't take another",
+  "Ferry 的出口已变更，{0} 个账号改用新出口": "Ferry's exit changed; {0} accounts moved to the new exit",
+  "账号的前置节点已移除，请重新选择": "The account's relay node was removed; choose another",
+  "账号的前置还没有应用，请稍后再试": "The account's relay isn't applied yet; try again shortly"
 }

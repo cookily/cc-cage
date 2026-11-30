@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 var errNoClaudeAllocation = errors.New("暂无可分配的 Claude 账号。请在账号面板检查登录、参与状态和额度重置时间")
@@ -24,10 +26,12 @@ var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
-	DesktopInstanceID       string       `json:"desktop_instance_id,omitempty"`
-	DesktopStatus           string       `json:"desktop_status,omitempty"`
-	CodeUnlinked            bool         `json:"code_unlinked,omitempty"`
-	ProxyNodeID             string       `json:"proxy_node_id,omitempty"`
+	DesktopInstanceID string `json:"desktop_instance_id,omitempty"`
+	DesktopStatus     string `json:"desktop_status,omitempty"`
+	CodeUnlinked      bool   `json:"code_unlinked,omitempty"`
+	ProxyNodeID       string `json:"proxy_node_id,omitempty"`
+	// ProxyViaID is the 前置 the account chose for its exit (「需要前置」).
+	ProxyViaID              string       `json:"proxy_via_id,omitempty"`
 	DesktopDedicatedNetwork bool         `json:"desktop_dedicated_network,omitempty"`
 	Number                  uint32       `json:"number"`
 	ID                      string       `json:"id"`
@@ -85,6 +89,7 @@ type claudeAccountList struct {
 	DesktopLabels         map[string]string `json:"desktop_labels,omitempty"`
 	DismissedDefaults     []string          `json:"dismissed_defaults,omitempty"`
 	PendingProxyNode      string            `json:"pending_proxy_node,omitempty"`
+	PendingProxyVia       string            `json:"pending_proxy_via,omitempty"`
 	LastNumber            uint32            `json:"last_number,omitempty"`
 	Accounts              []claudeAccount   `json:"accounts"`
 	PendingLogin          string            `json:"pending_login,omitempty"`
@@ -146,6 +151,12 @@ type claudeRefresh struct {
 
 const claudeQuotaFresh = 15 * time.Minute
 
+// route is the account's route ID for the gate and the exit checks: its exit,
+// or the exit with the 前置 it chose (managedproxy.AccountRouteID).
+func (a claudeAccount) route() string {
+	return managedproxy.AccountRouteID(a.ProxyNodeID, a.ProxyViaID)
+}
+
 func validClaudeID(id string) bool {
 	_, err := hex.DecodeString(id)
 	return len(id) == 24 && err == nil && strings.ToLower(id) == id
@@ -189,7 +200,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		if a.Source == "" {
 			a.Source = "managed"
 		}
-		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
+		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || a.ProxyViaID != "" && (a.ProxyNodeID == "" || !validClaudeID(a.ProxyViaID)) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
 			return list, errors.New("Claude 账号文件含无效或重复的记录，请从备份恢复")
 		}
 		// Older quota probes could mark a Desktop-only identity as changed.
@@ -212,7 +223,8 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 			profiles[a.guestID()] = true
 		}
 	}
-	if list.PendingLogin != "" && (!validClaudeID(list.PendingLogin) || ids[list.PendingLogin] || profiles[list.PendingLogin]) {
+	if list.PendingLogin != "" && (!validClaudeID(list.PendingLogin) || ids[list.PendingLogin] || profiles[list.PendingLogin]) ||
+		list.PendingProxyVia != "" && (list.PendingProxyNode == "" || !validClaudeID(list.PendingProxyVia)) {
 		return list, errors.New("Claude 登录记录损坏，请恢复备份")
 	}
 	for _, subject := range list.DismissedDefaults {

@@ -30,6 +30,7 @@ var (
 type terminalRequest struct {
 	BackgroundLogin bool    `json:"background_login,omitempty"`
 	LoginProxyNode  *string `json:"login_proxy_node,omitempty"`
+	LoginProxyVia   string  `json:"login_proxy_via,omitempty"`
 	Workspace       string  `json:"workspace"`
 	Kind            string  `json:"kind"`
 	ClaudeAccountID string  `json:"claude_account_id"`
@@ -345,7 +346,8 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
-	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) {
+	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) ||
+		input.LoginProxyVia != "" && (input.LoginProxyNode == nil || *input.LoginProxyNode == "") {
 		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
 	}
 	var sharedRecord *mobileRecord
@@ -442,7 +444,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			return nil, err
 		}
 		if input.LoginProxyNode != nil {
-			if err = s.setLoginDraftNode(selection.ID, *input.LoginProxyNode); err != nil {
+			if err = s.setLoginDraftNode(selection.ID, *input.LoginProxyNode, input.LoginProxyVia); err != nil {
 				return nil, err
 			}
 		}

@@ -189,7 +189,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			scope = "dedicated"
 		}
 		if account.ProxyNodeID != "" {
-			if err = s.ensureAccountNetwork(parent, account.ID, account.ProxyNodeID); err != nil {
+			if err = s.ensureAccountNetwork(parent, account.ID, account.ProxyNodeID, account.ProxyViaID); err != nil {
 				return err
 			}
 			scope = "node-" + account.ID
@@ -220,7 +220,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	defer cancel()
 	envPrefix := ""
 	if action == "start" && account.ProxyNodeID != "" {
-		tz, lang := s.accountRegionOverrides(account.ProxyNodeID)
+		tz, lang := s.accountRegionOverrides(account.route())
 		if tz != "" {
 			envPrefix += "CAGE_ACCOUNT_TZ=" + shellescape.Quote(tz) + " "
 		}

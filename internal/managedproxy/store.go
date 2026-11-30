@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,13 @@ type Store struct {
 	// LocalRelays are the 127.0.0.1 ports the user allowed as the first hop
 	// of a chain (see local_relay.go). Empty by default.
 	LocalRelays []int `json:"local_relays,omitempty"`
+	// ViaRelaySources are the sources whose nodes, as account exits, go
+	// through the environment's 前置: Ferry's (account_route.go). The
+	// workbench sets them when it applies the store.
+	ViaRelaySources []string `json:"via_relay_sources,omitempty"`
+	// AccountVias are the exits accounts use through a 前置 they chose, each
+	// with its own credential (account_route.go). Also set at each apply.
+	AccountVias []AccountVia `json:"account_vias,omitempty"`
 }
 
 // NodeResolvers resolve proxy server names on the host network.
@@ -498,7 +506,8 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 	}
 	config := map[string]any{"mixed-port": s.Port, "bind-address": "127.0.0.1", "allow-lan": false, "skip-auth-prefixes": []string{}, "mode": "rule", "ipv6": resolvedRouteHasIPv6Server(hops, originals), "log-level": "warning", "find-process-mode": "off", "external-controller-unix": socketPath, "tun": map[string]any{"enable": false}, "dns": dns, "geo-auto-update": false, "profile": map[string]any{"store-selected": false}, "proxy-groups": s.relayProxyGroups(hops)}
 	// An explicit environment chain can override imported dialers. Named
-	// account routes retain the node's imported chain, including dependent hops.
+	// account routes retain the node's imported chain, including dependent
+	// hops, except a Ferry exit and a chosen 前置 (account_route.go).
 	targets := map[string]string{}
 	var accountTarget func(string) string
 	accountTarget = func(id string) string {
@@ -525,19 +534,52 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 		}
 		return targets[id]
 	}
+	// through is the exit's own config dialing through via instead of the
+	// dialer it was imported with.
+	through := func(id, via string) string {
+		if applied, overridden := dialers[id]; overridden && applied == via {
+			return id // the environment already dials it that way
+		}
+		name := "acct-" + id + "@" + via
+		if _, done := targets[name]; !done {
+			clone := maps.Clone(originals[id])
+			clone["name"] = name
+			clone["dialer-proxy"] = via
+			proxies = append(proxies, clone)
+			targets[name] = name
+		}
+		return name
+	}
+	envVia, inVia := environmentVia(hops)
 	auth := []string{"cage:" + s.Auth}
 	rules := []string{"IN-USER,cage," + Group}
 	relays := s.relays()
 	for _, src := range s.Sources {
+		relayed := slices.Contains(s.ViaRelaySources, src.ID)
 		for _, n := range src.Nodes {
 			// A local relay is never an exit, so it gets no account route.
 			if blocked[n.ID] != "" || relays.relay(n.Config) {
 				continue
 			}
 			user := nodeUser(n.ID)
+			target := accountTarget(n.ID)
+			if relayed && envVia != "" && !inVia[n.ID] {
+				target = through(n.ID, envVia)
+			}
 			auth = append(auth, user+":"+s.nodePassword(n.ID))
-			rules = append(rules, "IN-USER,"+user+","+accountTarget(n.ID))
+			rules = append(rules, "IN-USER,"+user+","+target)
 		}
+	}
+	for _, v := range s.AccountVias {
+		// A pair whose nodes went away gets no route; its account is told so
+		// by NodeEndpoint.
+		if s.CheckAccountRoute(v.Exit, v.Via) != nil {
+			continue
+		}
+		id := AccountRouteID(v.Exit, v.Via)
+		user := nodeUser(id)
+		auth = append(auth, user+":"+s.nodePassword(id))
+		rules = append(rules, "IN-USER,"+user+","+through(v.Exit, accountTarget(v.Via)))
 	}
 	config["proxies"] = proxies
 	config["authentication"] = auth

@@ -138,9 +138,9 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 	}
 	if list.PendingLogin == guest {
 		if dest.ProxyNodeID == "" {
-			dest.ProxyNodeID = list.PendingProxyNode
+			dest.ProxyNodeID, dest.ProxyViaID = list.PendingProxyNode, list.PendingProxyVia
 		}
-		list.PendingLogin, list.PendingProxyNode = "", ""
+		list.PendingLogin, list.PendingProxyNode, list.PendingProxyVia = "", "", ""
 	}
 	if ctx.Err() != nil {
 		return empty, ctx.Err()
