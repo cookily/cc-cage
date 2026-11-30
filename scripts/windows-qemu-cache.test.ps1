@@ -104,6 +104,53 @@ try {
     $archive = Get-VerifiedDependency $dependency $downloads
     if ([IO.File]::ReadAllText($archive) -ne $verifiedContent) { throw 'The verified download was not published on retry.' }
 
+    $gitHubUrl = 'https://github.com/qemu/qemu/releases/download/v1/qemu.tar.gz'
+    $mirrored = 'https://mirror.example.com/https://github.com/qemu/qemu/releases/download/v1/qemu.tar.gz'
+    if ((Resolve-GitHubMirrorUrl $gitHubUrl 'https://mirror.example.com/') -cne $mirrored -or
+        (Resolve-GitHubMirrorUrl $gitHubUrl ' ') -cne $gitHubUrl -or
+        (Resolve-GitHubMirrorUrl $dependency.url 'https://mirror.example.com') -cne $dependency.url) {
+        throw 'CAGE_GITHUB_MIRROR must prefix only GitHub HTTPS URLs.'
+    }
+    foreach ($mirror in @('http://insecure.example.com', 'https://user:pass@mirror.example.com', 'https://mirror.example.com/?q=1', 'https://mirror.example.com/#frag', 'mirror.example.com')) {
+        $rejected = $false
+        try { $null = Resolve-GitHubMirrorUrl $gitHubUrl $mirror }
+        catch { $rejected = $_.Exception.Message -like 'CAGE_GITHUB_MIRROR must be an HTTPS URL*' }
+        if (-not $rejected) { throw "An unsafe CAGE_GITHUB_MIRROR was accepted: $mirror" }
+    }
+
+    $previousMirror = $env:CAGE_GITHUB_MIRROR
+    $env:CAGE_GITHUB_MIRROR = 'https://mirror.example.com/'
+    try {
+        $script:requestedUris = @()
+        $sourceTar = [Text.Encoding]::UTF8.GetBytes('pinned qemu source tar')
+        $gzipped = [IO.MemoryStream]::new()
+        $compressor = [IO.Compression.GZipStream]::new($gzipped, [IO.Compression.CompressionMode]::Compress, $true)
+        $compressor.Write($sourceTar, 0, $sourceTar.Length)
+        $compressor.Dispose()
+        function Invoke-WebRequest {
+            param($Uri, $OutFile, $TimeoutSec, $MaximumRedirection)
+            $script:requestedUris += $Uri
+            if ($OutFile -like '*.tar.gz') { [IO.File]::WriteAllBytes($OutFile, $gzipped.ToArray()) }
+            else { [IO.File]::WriteAllText($OutFile, $verifiedContent) }
+        }
+        # Get-BuildCommand throws on a git lookup, so falling back to Git fails the test.
+        $source = [pscustomobject]@{
+            file = 'qemu-source.tar'
+            archiveUrl = $gitHubUrl
+            hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sourceTar)).ToLowerInvariant()
+        }
+        $sourceArchive = Get-VerifiedGitArchive $source (Join-Path $root 'source-mirror')
+        if (($script:requestedUris -join ' ') -cne $mirrored -or -not [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($sourceArchive), [byte[]]$sourceTar)) {
+            throw 'The QEMU release source archive did not download through CAGE_GITHUB_MIRROR.'
+        }
+        $script:requestedUris = @()
+        $gitHubDependency = $dependency.Clone()
+        $gitHubDependency.url = 'https://github.com/example/keymaps/releases/download/v1/keymaps.tar.gz'
+        $null = Get-VerifiedDependency $gitHubDependency (Join-Path $root 'downloads-mirror')
+        if (($script:requestedUris -join ' ') -cne ('https://mirror.example.com/' + $gitHubDependency.url)) {
+            throw 'The Invoke-WebRequest dependency download did not use CAGE_GITHUB_MIRROR.'
+        }
+    } finally { $env:CAGE_GITHUB_MIRROR = $previousMirror }
     if ($IsWindows) {
         # Verify Windows fallback to Invoke-WebRequest when the shared curl fetcher fails (e.g. Schannel revocation offline).
         $fallbackDir = Join-Path $root 'downloads-fallback'
@@ -123,5 +170,5 @@ try {
             throw 'Get-VerifiedDependency did not fall back to Invoke-WebRequest after shared downloader failure.'
         }
     }
-    Write-Output 'PASS: QEMU cache locking, rollback, interrupted rebuild recovery, custom output ownership, compiler preflight diagnosis, and dependency retry.'
+    Write-Output 'PASS: QEMU cache locking, rollback, interrupted rebuild recovery, custom output ownership, compiler preflight diagnosis, dependency retry, and GitHub mirror downloads.'
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
