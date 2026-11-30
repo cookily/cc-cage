@@ -20,6 +20,7 @@ import {
   Check,
   RotateCcw,
   ChevronLeft,
+  House,
   Settings,
   SlidersHorizontal,
   Palette,
@@ -414,6 +415,11 @@ export function SettingsPanel({
         aria-label={tr("工作台")} title={tr("工作台")} onClick={() => close(true)}>
         <CageLogo className="brand-logo" />
         <ProductName />
+      </button>
+      {/* Where the workbench has its sidebar toggle: the way back, in sight. */}
+      <button type="button" className="icon-button titlebar-sidebar-toggle titlebar-home"
+        aria-label={tr("返回工作台")} title={tr("返回工作台")} onClick={() => close(true)}>
+        <House size={16} />
       </button>
     </div>, titleSlot)}
     <h2>{tr("设置")}</h2>
