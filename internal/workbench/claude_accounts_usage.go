@@ -16,6 +16,8 @@ const (
 
 var errClaudeUsageBusy = errors.New("正在检查其他账号的额度，请稍后重试")
 
+var errClaudeHistorySwitching = errors.New("该账号正在切换历史保存方式，请稍后重试")
+
 func claudeUsageDue(checked int64) bool {
 	return checked == 0 || time.Since(time.Unix(checked, 0)) >= claudeUsageInterval
 }
@@ -185,6 +187,11 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 		case <-call.done:
 			return call.err
 		}
+	}
+	if m.historySwitch != "" && m.historySwitch == target.subject {
+		// The check would hold the folders being remounted.
+		m.mu.Unlock()
+		return errClaudeHistorySwitching
 	}
 	list, err := s.loadClaudeAccounts()
 	if err != nil {

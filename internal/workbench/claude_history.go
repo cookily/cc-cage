@@ -150,11 +150,36 @@ func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool
 	if *isolated {
 		mode, want = "history-isolate", "isolated"
 	}
+	// A quota check runs the CLI on the account's folders, which keeps them
+	// from being unmounted (2026-11-30: 4 of 24 switches failed beside one):
+	// none starts now, and a running one is waited for.
+	subject := claudeIdentityHash(a.Email, a.Organization)
+	m.mu.Lock()
+	m.historySwitch = subject
+	call := m.usageActive[subject]
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.historySwitch = ""
+		m.mu.Unlock()
+	}()
+	if call != nil {
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Second):
+		}
+	}
 	guest := a.guestID()
 	result, err := s.runHistoryCommand(ctx, mode, []string{guest})
 	if err != nil || result[guest] != want && result[guest] != "absent" {
 		diagnostics.Log("warn", "accounts", fmt.Sprintf("switch history of account %s to %s: %v %v", shortAccountID(id), want, result, err))
-		return errors.New("切换历史保存方式失败，原因是该账号的历史目录仍在使用。解决建议：关闭该账号的 Desktop 后重试")
+		if result[guest] == "busy" {
+			// The helper put the folders back as they were.
+			return errors.New("切换历史保存方式失败，原因是该账号的历史目录正被占用，例如额度查询或 CLI 任务。解决建议：稍后重试")
+		}
+		return errors.New("切换历史保存方式失败，原因是未能更改该账号的历史目录。解决建议：重启环境后重试")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -197,6 +222,33 @@ func preferDiscovered(items []terminalConversation, record *mobileRecord, list c
 		}
 	}
 	return best
+}
+
+// conversationRecords maps each conversation the workbench keeps a record
+// of to that record: the account directory it ran in picks among the copies
+// the shared history shows.
+func (s *Server) conversationRecords() (map[string]*mobileRecord, error) {
+	m := &s.mobileCLI
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return s.conversationRecordsLocked()
+}
+
+// conversationRecordsLocked is conversationRecords with s.mobileCLI.mu held.
+func (s *Server) conversationRecordsLocked() (map[string]*mobileRecord, error) {
+	m := &s.mobileCLI
+	known := map[string]*mobileRecord{}
+	for id := range m.catalog {
+		record, err := m.record(s.profile, id)
+		if err != nil {
+			return nil, err
+		}
+		known[record.CLIID] = record
+		for _, execution := range record.Executions {
+			known[execution.CLIID] = record
+		}
+	}
+	return known, nil
 }
 
 // dedupeDiscovered keeps one entry per conversation.

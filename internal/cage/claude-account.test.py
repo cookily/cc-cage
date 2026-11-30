@@ -2128,6 +2128,37 @@ class SharedHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.history_mode("history-share", ["default"])
 
+    def test_isolate_waits_for_a_busy_folder_then_puts_it_back(self):
+        # A quota check's CLI holds the folder for a moment (2026-11-30): the
+        # unmount is tried again, and if it stays busy the account is shared
+        # again as the host still has it, marker removed.
+        self.assertTrue(helper.share_history(self.base))
+        mount = helper.mount_command
+        busy = {"left": 2}
+
+        def sometimes_busy(*args):
+            if args[0] == "/usr/bin/umount" and busy["left"] > 0:
+                busy["left"] -= 1
+                raise OSError("umount: target is busy.")
+            mount(*args)
+
+        with patch.object(helper, "mount_command", sometimes_busy), patch.object(helper.time, "sleep", lambda _: None):
+            self.assertEqual(helper.history_mode("history-isolate", [FIRST]), {FIRST: "isolated"})
+        self.assertEqual(self.mounted, set())
+        self.assertEqual(helper.history_mode("history-join", [FIRST]), {FIRST: "shared"})
+
+        def always_busy(*args):
+            if args[0] == "/usr/bin/umount" and Path(args[1]).name == "file-history":
+                raise OSError("umount: target is busy.")
+            mount(*args)
+
+        clock = iter(range(0, 1000))
+        with patch.object(helper, "mount_command", always_busy), patch.object(helper.time, "sleep", lambda _: None), \
+                patch.object(helper.time, "monotonic", lambda: next(clock)):
+            self.assertEqual(helper.history_mode("history-isolate", [FIRST]), {FIRST: "busy"})
+        self.assertFalse((self.base / helper.HISTORY_ISOLATED).exists())
+        self.assertEqual(self.mounted, {self.config / "projects", self.config / "file-history"})
+
     def test_project_memory_keeps_its_own_merge(self):
         # The history merge must not apply "longer wins" to MEMORY.md: memory
         # is merged line by line, and a conflict keeps the account private.

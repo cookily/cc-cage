@@ -298,14 +298,22 @@ def share_history(base):
     return True
 
 
-def release_history(base):
-    """Unmount the shared history from the account; its own folders return."""
+def release_history(base, wait=2.5):
+    """Unmount the shared history from the account; its own folders return.
+    A folder still in use (a quota check's CLI holds it for a moment) is
+    tried again for a little while before this gives up."""
     config = config_directory(base)
     common = Path.home() / ".claude"
+    deadline = time.monotonic() + wait
     for name in HISTORY_DIRS:
         local = config / name
         while history_shared(local, common / name):
-            mount_command("/usr/bin/umount", str(local))
+            try:
+                mount_command("/usr/bin/umount", str(local))
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
 
 
 def history_mode(mode, accounts):
@@ -316,8 +324,21 @@ def history_mode(mode, accounts):
             raise ValueError("the shell login keeps the shared history itself")
         if mode == "history-isolate":
             base.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-            (base / HISTORY_ISOLATED).touch(mode=0o600)
-            release_history(base)
+            marker = base / HISTORY_ISOLATED
+            requested = not marker.exists()
+            marker.touch(mode=0o600)
+            try:
+                release_history(base)
+            except (OSError, subprocess.SubprocessError) as error:
+                # Still in use: put the account back as the host still has it
+                # (2026-11-30: the marker stayed with both mounts in, and the
+                # next start kept the account apart while the panel said 共用).
+                if requested:
+                    marker.unlink(missing_ok=True)
+                    share_history(base)
+                print(f"history busy: {error}", file=sys.stderr)
+                result[account_id] = "busy"
+                continue
             result[account_id] = "isolated"
             continue
         if mode == "history-join":

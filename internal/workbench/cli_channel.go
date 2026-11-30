@@ -360,19 +360,12 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	m := &s.mobileCLI
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	known := map[string]*mobileRecord{}
+	known, err := s.conversationRecordsLocked()
+	if err != nil {
+		return err
+	}
 	running := map[string]bool{}
 	desktop := map[string]bool{}
-	for id := range m.catalog {
-		record, err := m.record(s.profile, id)
-		if err != nil {
-			return err
-		}
-		known[record.CLIID] = record
-		for _, execution := range record.Executions {
-			known[execution.CLIID] = record
-		}
-	}
 	// The shared history shows a conversation under every account that
 	// mounts it; follow one copy per conversation.
 	found = dedupeDiscovered(found, known, list)

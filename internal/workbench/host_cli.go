@@ -204,6 +204,7 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		return claudeSelection{}, err
 	}
 	var latest *terminalConversation
+	var copies []terminalConversation
 	for i := range history {
 		h := &history[i]
 		if !explicit && h.Workspace != cwd || explicit && h.CLIID != value && h.Title != value {
@@ -221,14 +222,22 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		if latest == nil || latest.UpdatedAt < h.UpdatedAt {
 			latest = h
 		}
+		copies = append(copies, *h)
 	}
 	if latest != nil {
-		a, _ := matchDiscoveredAccount(list, latest.Config)
+		known, err := s.conversationRecords()
+		if err != nil {
+			return claudeSelection{}, err
+		}
+		pick := resumeCopy(copies, *latest, known[latest.CLIID], list)
+		a, _ := matchDiscoveredAccount(list, pick.Config)
 		if a.ID != "" {
 			return s.selectClaudeAccount(a.ID, false, project)
 		}
-		if strings.HasSuffix(strings.ReplaceAll(latest.Config, "\\", "/"), "/.claude") {
-			return claudeSelection{}, nil
+		if strings.HasSuffix(strings.ReplaceAll(pick.Config, "\\", "/"), "/.claude") {
+			// No shell login among the accounts: the conversation is shared,
+			// so the account a new one would use takes it.
+			return s.cliDefaultAccount(project)
 		}
 		return claudeSelection{}, errors.New("原会话的 Claude 账号不可用，请在工作台检查")
 	}
@@ -236,6 +245,24 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		return claudeSelection{}, errors.New("未能确认原会话的账号，请使用 cage account run 指定原账号")
 	}
 	return s.cliDefaultAccount(project)
+}
+
+// resumeCopy picks the copy of the latest matching conversation whose
+// account resumes it. The shared history shows one conversation under
+// ~/.claude and every account that mounts it, all equally recent; they are
+// told apart as the workbench does (preferDiscovered). 2026-11-30: the first
+// copy, ~/.claude, resumed on the shell login, which had none.
+func resumeCopy(copies []terminalConversation, latest terminalConversation, record *mobileRecord, list claudeAccountList) terminalConversation {
+	var same []terminalConversation
+	for _, h := range copies {
+		if h.CLIID == latest.CLIID && h.UpdatedAt == latest.UpdatedAt {
+			same = append(same, h)
+		}
+	}
+	if len(same) == 0 {
+		return latest
+	}
+	return preferDiscovered(same, record, list)
 }
 
 type hostCLIProcess struct {
@@ -285,28 +312,40 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		}
 	}
 	global := cliGlobal(in.Args)
+	resumeID, _ := cliOption(in.Args, "--resume", "-r")
+	if global || !validCLIUUID(resumeID) {
+		resumeID = ""
+	}
 	project, cwd, dir := "", "", ""
+	var folderErr error
 	if !global {
 		if !filepath.IsAbs(in.Directory) {
 			return nil, errors.New("请选择绝对项目路径")
 		}
 		dir, err = validateWorkspace(in.Directory, s.profile)
 		if err != nil {
-			return nil, err
+			// A conversation resumed by ID runs in its own folder; only that
+			// one must be shareable (2026-11-30: from a folder holding the
+			// app, `cage claude --resume` failed before it looked).
+			if resumeID == "" {
+				return nil, err
+			}
+			folderErr, dir = err, ""
+		} else {
+			cwd = guestPath(dir)
+			groups, err := s.projectGroups()
+			if err != nil {
+				return nil, err
+			}
+			_, project = sharedRoot(runProjects{Groups: groups}, dir)
 		}
-		cwd = guestPath(dir)
-		groups, err := s.projectGroups()
-		if err != nil {
-			return nil, err
-		}
-		_, project = sharedRoot(runProjects{Groups: groups}, dir)
 	}
 	// Claude Code finds a conversation only in the directory it ran in. A
 	// conversation resumed by ID from elsewhere runs there; the environment
 	// folder (`cage run`) is Cage's own and is not made a project.
 	transfer := false
-	if value, resume := cliOption(in.Args, "--resume", "-r"); resume && !global && validCLIUUID(value) {
-		if hostDir, guestDir, inTransfer := s.locateConversation(ctx, value); guestDir != "" && guestDir != cwd {
+	if resumeID != "" {
+		if hostDir, guestDir, inTransfer := s.locateConversation(ctx, resumeID); guestDir != "" && guestDir != cwd {
 			if inTransfer {
 				// The environment folder is no project: there is nothing to
 				// share a host path through, so such options can't follow.
@@ -334,8 +373,12 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 				}
 				_, project = sharedRoot(runProjects{Groups: groups}, dir)
 			}
+			folderErr = nil
 			fmt.Fprintf(hostCLIOutput{c, 'e'}, "此会话在 %s 中运行过，已在该目录接回。\n", hostDir)
 		}
+	}
+	if folderErr != nil {
+		return nil, folderErr
 	}
 	if !explicit && !cliInfo(in.Args) {
 		owner := project

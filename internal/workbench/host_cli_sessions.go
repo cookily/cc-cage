@@ -56,7 +56,13 @@ func (s *Server) discoverAllConversations(ctx context.Context, roots map[string]
 	if err := s.runCLIChannel(ctx, "discover", map[string]any{"accounts": accounts, "workspaces": roots, "fresh": true}, &found); err != nil {
 		return nil, list, err
 	}
-	return dedupeDiscovered(found, nil, list), list, nil
+	// The account shown follows the workbench's record of where each ran
+	// (2026-11-30: a conversation fake-b made showed as #01's).
+	known, err := s.conversationRecords()
+	if err != nil {
+		return nil, list, err
+	}
+	return dedupeDiscovered(found, known, list), list, nil
 }
 
 // hostDirectory maps a conversation's guest directory back to the host,

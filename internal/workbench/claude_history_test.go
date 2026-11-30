@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDedupeDiscoveredFollowsOneCopy(t *testing.T) {
@@ -57,12 +58,14 @@ func TestClaudeHistorySwitchAndSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls []string
-	fail := false
+	fail, busy := false, false
 	s.claudeAccounts.historyCommand = func(_ context.Context, mode string, guests []string) (map[string]string, error) {
 		calls = append(calls, mode+" "+strings.Join(guests, " "))
 		result := map[string]string{}
 		for _, guest := range guests {
 			switch {
+			case busy:
+				result[guest] = "busy"
 			case fail:
 				result[guest] = "failed"
 			case mode == "history-isolate":
@@ -85,10 +88,14 @@ func TestClaudeHistorySwitchAndSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail = true
-	if err := s.setClaudeHistory(context.Background(), separate, &off); err == nil || !strings.Contains(err.Error(), "仍在使用") {
+	if err := s.setClaudeHistory(context.Background(), separate, &off); err == nil || !strings.Contains(err.Error(), "未能更改") || strings.Contains(err.Error(), "Desktop") {
+		t.Fatalf("a failed switch: %v", err)
+	}
+	fail, busy = false, true
+	if err := s.setClaudeHistory(context.Background(), separate, &off); err == nil || !strings.Contains(err.Error(), "正被占用") {
 		t.Fatalf("a folder still in use: %v", err)
 	}
-	fail = false
+	busy = false
 	got, err := s.loadClaudeAccounts()
 	if err != nil || !got.find(shared).HistoryIsolated || !got.find(separate).HistoryIsolated {
 		t.Fatalf("switch state: %+v %v", got.Accounts, err)
@@ -105,4 +112,47 @@ func TestClaudeHistorySwitchAndSync(t *testing.T) {
 		return nil, errors.New("unknown operation")
 	}
 	s.syncSharedHistory() // an older guest component only logs
+}
+
+// A quota check runs the CLI on the account's folders: the switch waits for a
+// running one, and none starts meanwhile (2026-11-30: 4 of 24 isolates failed
+// beside a quota check and left the marker with both mounts in).
+func TestClaudeHistorySwitchWaitsForQuotaCheck(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	account := claudeAccount{ID: id, Source: "managed", Status: "ready", Email: "a@example.org"}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{account}}); err != nil {
+		t.Fatal(err)
+	}
+	s.ready = true
+	subject := claudeIdentityHash(account.Email, account.Organization)
+	running := &claudeUsageCall{done: make(chan struct{})}
+	s.claudeAccounts.usageActive = map[string]*claudeUsageCall{subject: running}
+	blocked := make(chan error, 1)
+	s.claudeAccounts.historyCommand = func(context.Context, string, []string) (map[string]string, error) {
+		select {
+		case <-running.done:
+		default:
+			t.Error("the switch ran while a quota check was still running")
+		}
+		blocked <- s.checkClaudeUsage(context.Background(), claudeUsageTarget{id: id, guest: id, subject: subject}, false)
+		return map[string]string{id: "isolated"}, nil
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		s.claudeAccounts.mu.Lock()
+		delete(s.claudeAccounts.usageActive, subject)
+		s.claudeAccounts.mu.Unlock()
+		close(running.done)
+	}()
+	on := true
+	if err := s.setClaudeHistory(context.Background(), id, &on); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-blocked; !errors.Is(err, errClaudeHistorySwitching) {
+		t.Fatalf("a quota check during the switch: %v", err)
+	}
+	if s.claudeAccounts.historySwitch != "" {
+		t.Fatal("the switch must release quota checks again")
+	}
 }

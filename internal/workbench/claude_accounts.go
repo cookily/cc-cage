@@ -114,6 +114,7 @@ type claudeAccountManager struct {
 	usageProbe      func(context.Context, string, string) (claudeGuestSnapshot, error)
 	historyCommand  func(context.Context, string, []string) (map[string]string, error)
 	historyMu       sync.Mutex // the history sync and a switch, each reading the list inside
+	historySwitch   string     // the identity whose history is being switched: no quota check starts
 	usageActive     map[string]*claudeUsageCall
 	panelRunning    bool
 	panelUntil      time.Time
