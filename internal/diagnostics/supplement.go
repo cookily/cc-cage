@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -22,6 +23,9 @@ type Supplement struct {
 // limaLogNames are an instance's own logs: the hostagent's events (its port
 // forwards among them) and messages, and the guest console of the last boot.
 var limaLogNames = []string{"ha.stdout.log", "ha.stderr.log", "serial.log"}
+
+// IsLimaLog reports whether name is one of the logs LimaLogs files.
+func IsLimaLog(name string) bool { return slices.Contains(limaLogNames, name) }
 
 // LimaLogs reads the newest part of each Lima log of the instance in dir and
 // files it under lima/<role>/. Only regular files are read; a missing

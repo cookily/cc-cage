@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
 	"github.com/sylvinus/agent-vm/internal/host"
@@ -173,6 +176,12 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 		}
 		defer response.Body.Close()
 		if response.StatusCode != 200 {
+			// The backend names what failed; a generic line hid a merge
+			// failure behind "reopen Cage lite", which could not help.
+			detail, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+			if reason, _, _ := strings.Cut(strings.TrimSpace(string(detail)), "\n"); reason != "" && utf8.ValidString(reason) {
+				return fmt.Errorf("导出诊断包失败：%s", strings.TrimSpace(reason))
+			}
 			return errors.New("诊断包导出未完成，请重新打开 Cage lite 后重试")
 		}
 		if response.Header.Get("Content-Type") != "application/zip" {

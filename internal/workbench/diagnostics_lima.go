@@ -16,6 +16,20 @@ import (
 	"github.com/sylvinus/agent-vm/internal/vm"
 )
 
+// A bundle files each instance under lima/<role>/.
+const (
+	limaRoleEnvironment = "environment"
+	limaRoleBase        = "base-building"
+)
+
+// limaBundleEntry reports whether name is a file limaDiagnostics adds, so
+// merging the desktop log keeps it.
+func limaBundleEntry(name string) bool {
+	parts := strings.Split(name, "/")
+	return len(parts) == 3 && parts[0] == "lima" && (parts[1] == limaRoleEnvironment || parts[1] == limaRoleBase) &&
+		(parts[2] == "state.json" || diagnostics.IsLimaLog(parts[2]))
+}
+
 // limaDiagnostics are the Lima logs of the work environment and of an
 // unfinished base build, each with a short state record. A display failure
 // needs the hostagent's forwards next to the port lima.yaml names.
@@ -24,9 +38,9 @@ func limaDiagnostics(profile string) []diagnostics.Supplement {
 		return nil
 	}
 	home, _ := limaHomeOf(profile)
-	instances := [][2]string{{"base-building", "base-building"}}
+	instances := [][2]string{{limaRoleBase, "base-building"}}
 	if workspace := environmentWorkspace(profile); workspace != "" {
-		instances = append([][2]string{{"environment", cage.InstanceName(profile, workspace)}}, instances...)
+		instances = append([][2]string{{limaRoleEnvironment, cage.InstanceName(profile, workspace)}}, instances...)
 	}
 	var out []diagnostics.Supplement
 	for _, instance := range instances {

@@ -16,6 +16,12 @@ import (
 	"github.com/sylvinus/agent-vm/internal/version"
 )
 
+// diagnosticMergeError keeps a failed merge apart from a lost connection in
+// the gateway, which otherwise reports every proxy error as a dropped link.
+type diagnosticMergeError struct{ error }
+
+func (e diagnosticMergeError) Unwrap() error { return e.error }
+
 // The desktop entry and selected workload have separate log ownership. Keep
 // their source names while exporting both through the normal download route.
 func diagnosticBundleWithDesktop(workload []byte, desktopProfile string) ([]byte, error) {
@@ -38,7 +44,8 @@ func diagnosticBundleWithDesktop(workload []byte, desktopProfile string) ([]byte
 		for _, file := range reader.File {
 			name := file.Name
 			allowed := name == "manifest.json" || name == "README.txt" || name == "guest/services.log" || name == "safety/latest-report.json" ||
-				strings.HasPrefix(name, "logs/") && path.Dir(name) == "logs" && strings.HasSuffix(name, ".jsonl")
+				strings.HasPrefix(name, "logs/") && path.Dir(name) == "logs" && strings.HasSuffix(name, ".jsonl") ||
+				limaBundleEntry(name)
 			if !allowed || strings.ContainsAny(name, "\\\x00") || seen[name] || file.FileInfo().IsDir() || file.UncompressedSize64 > uint64(remaining) {
 				return nil, errors.New("诊断包内容或大小不符合导出范围")
 			}

@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/sylvinus/agent-vm/internal/desktop"
+	"github.com/sylvinus/agent-vm/internal/diagnostics"
 	"github.com/sylvinus/agent-vm/internal/remotehost"
 )
 
@@ -353,7 +354,10 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 			response.Header.Del("Access-Control-Allow-Origin")
 			response.Header.Set("X-Content-Type-Options", "nosniff")
 			if response.StatusCode == http.StatusOK && response.Request.URL.Path == "/api/diagnostics/export" && strings.HasPrefix(response.Header.Get("Content-Type"), "application/zip") {
-				return s.addDesktopDiagnosticResponse(response)
+				if err := s.addDesktopDiagnosticResponse(response); err != nil {
+					return diagnosticMergeError{err}
+				}
+				return nil
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {
 				return errors.New("remote redirects are refused")
@@ -387,7 +391,13 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 			}
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			var merge diagnosticMergeError
+			if errors.As(err, &merge) {
+				_ = diagnostics.New(s.profile).Record("error", "diagnostics", "desktop log merge failed: "+merge.Error())
+				http.Error(w, merge.Error(), http.StatusInternalServerError)
+				return
+			}
 			http.Error(w, "远程连接已中断；已提交的操作请重连后核对", http.StatusBadGateway)
 		},
 	}

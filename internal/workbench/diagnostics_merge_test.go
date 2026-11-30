@@ -78,8 +78,60 @@ func TestDiagnosticExportsIncludeSeparateDesktopLog(t *testing.T) {
 	}
 }
 
+// An installed environment has a Lima instance folder. 0.2.4 put its logs in
+// the workload bundle, and merging the desktop log then refused the whole
+// bundle: every export failed, offline and through the desktop gateway.
+func TestDiagnosticExportKeepsLimaLogsWithDesktopLog(t *testing.T) {
+	profile := t.TempDir()
+	instance := filepath.Join(profile, "state", "lima", limaRoleBase)
+	if err := os.MkdirAll(instance, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instance, "ha.stderr.log"), []byte("lima-sentinel\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	desktop := filepath.Join(profile, "desktop-entry")
+	if err := diagnostics.New(desktop).Record("error", "frontend", "frontend-sentinel"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(contents map[string]string, path string) {
+		t.Helper()
+		if !strings.Contains(contents["lima/base-building/ha.stderr.log"], "lima-sentinel") || contents["lima/base-building/state.json"] == "" {
+			t.Fatalf("%s export dropped the Lima files: %v", path, contents)
+		}
+		if !strings.Contains(contents["desktop/logs/events.jsonl"], "frontend-sentinel") {
+			t.Fatalf("%s export dropped the desktop log", path)
+		}
+	}
+	output := filepath.Join(t.TempDir(), "offline.zip")
+	if err := ExportDiagnostics(filepath.Join(profile, "config.json"), output); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(diagnosticContents(t, data), "offline")
+
+	var workload bytes.Buffer
+	if err := diagnostics.New(profile).Export(&workload, "test", nil, "running", limaDiagnostics(profile)...); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{profile: desktop}
+	response := &http.Response{Body: io.NopCloser(bytes.NewReader(workload.Bytes())), Header: make(http.Header), Request: &http.Request{URL: &url.URL{Path: "/api/diagnostics/export"}}}
+	if err := s.addDesktopDiagnosticResponse(response); err != nil {
+		t.Fatal(err)
+	}
+	combined, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(diagnosticContents(t, combined), "gateway")
+}
+
 func TestDiagnosticMergeRejectsPathsOutsideFixedExport(t *testing.T) {
-	for _, name := range []string{"../outside", "logs/../../outside.jsonl", `logs/..\outside.jsonl`, "project.json"} {
+	for _, name := range []string{"../outside", "logs/../../outside.jsonl", `logs/..\outside.jsonl`, "project.json",
+		"lima/other/ha.stderr.log", "lima/environment/lima.yaml", "lima/environment/../serial.log", "lima/environment/sub/serial.log", "lima/state.json"} {
 		var input bytes.Buffer
 		writer := zip.NewWriter(&input)
 		file, err := writer.Create(name)
