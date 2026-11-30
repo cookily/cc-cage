@@ -124,6 +124,13 @@ const usageLabels = {
   identity_changed: "登录身份已改变，本次读数已丢弃", offline: "环境离线，无法查询",
   update_required: "需同步环境组件后才能查询", blocked: "暂时无法查询额度",
   signed_out: "登录后可查询额度", local: "已有会话读数", unknown: "尚未查询额度",
+  unverified: "核验失败",
+};
+
+// Why a check named no account; the account's state was left as it was.
+const usageReasons = {
+  not_logged_in: "读到未登录", missing_email: "未读到邮箱", unconfirmed: "复核未通过",
+  default_missing: "普通终端登录目录不存在", default_redirected: "普通终端登录指向其他配置",
 };
 
 function useUsageCheck(profile, environment, perform, change) {
@@ -192,7 +199,9 @@ function UsageNote({ profile, state }) {
   const tr = useTranslation();
   const now = useContext(QuotaTime);
   const updated = usageUpdatedAt(profile);
-  const statusText = usageLabels[state] ? tr(usageLabels[state]) : tr("暂无额度信息");
+  const label = usageLabels[state] ? tr(usageLabels[state]) : tr("暂无额度信息");
+  const reason = state === "unverified" && usageReasons[profile.usage_reason];
+  const statusText = reason ? label + " · " + tr(reason) : label;
   return <small className="claude-quota-age" title={updated > 0 ? `${statusText} · ${timeLabel(updated)}` : statusText}>
     {updated > 0 ? <time dateTime={new Date(updated * 1000).toISOString()}>{relativeTimeLabel(updated, now)}</time> : <span>{statusText}</span>}
   </small>;

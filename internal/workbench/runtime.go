@@ -215,7 +215,14 @@ func (s *Server) monitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	skipped := 0
+	var accountsChecked time.Time
 	for ctx.Err() == nil {
+		// One read misjudged as a sign-out or another account used to stay
+		// until the account panel was opened; recheck in the background.
+		if time.Since(accountsChecked) >= claudeBackgroundRecheck {
+			accountsChecked = time.Now()
+			s.recheckClaudeAccounts()
+		}
 		timing := s.startMonitorTiming()
 		if s.op.TryLock() {
 			skipped = 0

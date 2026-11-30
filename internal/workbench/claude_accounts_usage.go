@@ -3,7 +3,10 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/diagnostics"
 )
 
 const (
@@ -219,6 +222,10 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 		probe = s.readClaudeGuestUsage
 	}
 	reading, probeErr := probe(ctx, target.guest, target.subject)
+	otherAccount := reading.email() != "" && !reading.matches(target.subject) && reading.UsageStatus != "error" && reading.UsageStatus != "unverified"
+	if probeErr == nil && (reading.UsageStatus == "identity_changed" || otherAccount) {
+		reading = s.confirmAccountChange(ctx, target.guest, target.subject, reading)
+	}
 	if epoch.Err() != nil {
 		err = errClaudeAccessLost
 		return err
@@ -250,29 +257,39 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 		return err
 	}
 	now := time.Now()
-	status := reading.UsageStatus
+	status, reason := reading.UsageStatus, ""
 	switch {
 	case probeErr != nil || status == "error":
 		status = "error"
-	case status == "identity_changed" || reading.subject() != target.subject:
-		status = "identity_changed"
+	case status == "unverified":
+		// A read that named no account leaves the account as it was.
+		reason = reading.Reason
+	case status == "identity_changed":
+		// Confirmed by a second, complete read (confirmAccountChange).
+		reason = reading.Reason
 		owner.Status = "changed"
 		if target.guest == "default" {
 			m.defaultChecked = time.Time{}
 		}
+	case !reading.matches(target.subject):
+		status, reason = "unverified", "missing_email"
 	case status == "reported" || status == "partial" || status == "cached":
 		owner.mergeQuota(reading.Quota, now)
 	case status == "unavailable" || status == "not_applicable":
 	default:
 		status = "error"
 	}
-	if status != "error" && status != "identity_changed" {
+	if status == "unverified" || status == "identity_changed" {
+		diagnostics.Log("warn", "accounts", fmt.Sprintf("usage identity check for account %s: %s (reason %s, stage %s)",
+			shortAccountID(owner.ID), status, reason, reading.Stage))
+	}
+	if status != "error" && status != "identity_changed" && status != "unverified" {
 		owner.Status = "ready"
 		if reading.Plan != "" {
 			owner.Plan = reading.Plan
 		}
 	}
-	owner.UsageStatus, owner.UsageCheckedAt = status, now.Unix()
+	owner.UsageStatus, owner.UsageReason, owner.UsageCheckedAt = status, reason, now.Unix()
 	if target.id != "" || list.bySubject(target.subject) == owner {
 		err = s.saveClaudeAccounts(list)
 	}
@@ -289,4 +306,35 @@ func (s *Server) usageOwner(list claudeAccountList, target claudeUsageTarget) *c
 		return nil
 	}
 	return nil
+}
+
+// claudeChangeConfirmDelay separates the two reads that must both name
+// another account before Cage takes one out of allocation. A single read
+// can catch the CLI mid-refresh or without its profile (2026-11-30).
+var claudeChangeConfirmDelay = 3 * time.Second
+
+// confirmAccountChange reads the identity again after a usage check reported
+// another account. Only a second complete read of a different account is a
+// change; anything else leaves the account unverified and unchanged.
+func (s *Server) confirmAccountChange(ctx context.Context, guest, subject string, first claudeGuestSnapshot) claudeGuestSnapshot {
+	unverified := claudeGuestSnapshot{UsageStatus: "unverified", Reason: "unconfirmed", Stage: first.Stage}
+	select {
+	case <-ctx.Done():
+		return unverified
+	case <-time.After(claudeChangeConfirmDelay):
+	}
+	second, err := s.probeClaude(ctx, guest)
+	if err != nil || ctx.Err() != nil || second.matches(subject) {
+		return unverified
+	}
+	if second.email() == "" {
+		unverified.Reason = "not_logged_in"
+		return unverified
+	}
+	first.UsageStatus, first.Reason = "identity_changed", "other_account"
+	return first
+}
+
+func shortAccountID(id string) string {
+	return id[:min(6, len(id))]
 }

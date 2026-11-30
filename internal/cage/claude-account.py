@@ -130,7 +130,7 @@ def identity(binary, env, cwd, settings=(), timeout=10, pass_fds=()):
     if not ok:
         return {"logged_in": False}
     return {"logged_in": True, "email": data.get("email"), "organization": data.get("orgId") or data.get("orgName"),
-            "plan": data.get("subscriptionType")}
+            "org_id": data.get("orgId"), "org_name": data.get("orgName"), "plan": data.get("subscriptionType")}
 
 
 def subject(summary):
@@ -139,6 +139,40 @@ def subject(summary):
     email = summary["email"].strip().lower()
     organization = (summary.get("organization") or "").strip()
     return hashlib.sha256(f"{email}\n{organization}".encode()).hexdigest()
+
+
+def identity_matches(summary, expected):
+    """Whether a reading names the expected account. An account recorded from
+    a CLI that reported only the organization name, or only its ID, matches a
+    reading that carries the other form as well."""
+    if subject(summary) == expected:
+        return True
+    if subject(summary) is None:
+        return False
+    email = summary["email"].strip().lower()
+    for organization in (summary.get("org_id"), summary.get("org_name")):
+        if isinstance(organization, str) and hashlib.sha256(f"{email}\n{organization.strip()}".encode()).hexdigest() == expected:
+            return True
+    return False
+
+
+def unverified(reason, stage):
+    # A read that names no account says nothing about which account is
+    # signed in. The host keeps the account's state and records the reason.
+    return {"logged_in": False, "usage_status": "unverified", "reason": reason, "stage": stage,
+            "usage_checked_at": int(time.time())}
+
+
+def identity_result(summary, stage):
+    """The usage result for a reading that does not name the expected account.
+    Only a complete reading of another account is a change."""
+    if not summary.get("logged_in"):
+        return unverified("not_logged_in", stage)
+    if not summary.get("email"):
+        return unverified("missing_email", stage)
+    result = changed_identity()
+    result.update(reason="other_account", stage=stage)
+    return result
 
 
 def recover_login(binary, target, source_id, expected, *, archive=False):
@@ -457,8 +491,8 @@ def query_usage(binary, env, base, expected):
     with tempfile.TemporaryDirectory(prefix="claude-usage-") as cwd:
         try:
             summary = identity(binary, env, cwd, options, timeout=4)
-            if subject(summary) != expected:
-                return changed_identity()
+            if not identity_matches(summary, expected):
+                return identity_result(summary, "before")
             # Reserve time to recheck the actual identity after the command.
             timeout = min(8, deadline - time.monotonic() - 2)
             try:
@@ -466,8 +500,8 @@ def query_usage(binary, env, base, expected):
             except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
                 windows = None
             after = identity(binary, env, cwd, options, timeout=max(.1, min(4, deadline - time.monotonic())))
-            if subject(after) != expected:
-                return changed_identity()
+            if not identity_matches(after, expected):
+                return identity_result(after, "after")
             summary = after
             if windows:
                 base.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
@@ -478,7 +512,7 @@ def query_usage(binary, env, base, expected):
             # The CLI can print project/account data even on failure.
             # The host needs a reason category and only verified window data.
             pass
-    if subject(summary) == expected:
+    if identity_matches(summary, expected):
         previous = read_quota(base)
         if previous and previous["identity"] == expected:
             summary["quota"] = previous
@@ -2707,7 +2741,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
     if account_id == DEFAULT and mode == "login":
         raise ValueError("new logins require a private profile")
     if mode in ("usage", "snapshot") and account_id == DEFAULT and not config_directory(base).is_dir():
-        print(json.dumps(changed_identity() if mode == "usage" else {"logged_in": False}))
+        print(json.dumps(unverified("default_missing", "before") if mode == "usage" else {"logged_in": False}))
         return 0
     original_umask = os.umask(0o077)
     if account_id != DEFAULT:
@@ -2725,7 +2759,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         endpoint = env.get("ANTHROPIC_BASE_URL", "").rstrip("/")
         if Path(directory).resolve() != config_directory(base).resolve() or endpoint not in ("", "https://api.anthropic.com"):
             if mode in ("snapshot", "usage"):
-                print(json.dumps(changed_identity() if mode == "usage" else {"logged_in": False}))
+                print(json.dumps(unverified("default_redirected", "before") if mode == "usage" else {"logged_in": False}))
                 return 0
             raise ValueError("not the default subscription configuration")
     binary = os.environ.get("CAGE_CLI_BINARY") if os.name == "nt" else shutil.which("claude", path=env["PATH"])

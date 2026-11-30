@@ -410,7 +410,13 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 	var oldest time.Time
 	for _, a := range list.Accounts {
 		attempt := m.attempted[a.ID]
-		if m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && a.Source != "default" && !a.CodeUnlinked && a.Enabled && now.Sub(attempt) >= time.Minute && (id == "" || attempt.Before(oldest)) {
+		// Accounts outside allocation are read only to restore one that a
+		// misread took out (changed, signed out), and less often.
+		interval := time.Minute
+		if !a.Enabled {
+			interval = claudeIdleRecheck
+		}
+		if m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && a.Source != "default" && !a.CodeUnlinked && (a.Enabled || a.Status != "ready") && now.Sub(attempt) >= interval && (id == "" || attempt.Before(oldest)) {
 			id, oldest = a.ID, attempt
 		}
 	}
@@ -566,6 +572,30 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 		err = &accountProbeError{cause: probeErr, exitCode: -1}
 		return
 	}
+	// A ready account leaves allocation only when a second read, a few
+	// seconds later, still shows it signed out or as another account.
+	if !finished && s.refreshWouldDemote(id, reading) {
+		select {
+		case <-ctx.Done():
+		case <-time.After(claudeChangeConfirmDelay):
+		}
+		second, secondErr := s.probeClaude(ctx, guestID)
+		if secondErr != nil || epoch.Err() != nil || ctx.Err() != nil {
+			diagnostics.Log("warn", "accounts", fmt.Sprintf("account %s recheck not completed; state kept", shortAccountID(id)))
+			err = errors.New("账号状态未能复核，状态未改，请稍后再检查")
+			return
+		}
+		if s.refreshWouldDemote(id, second) {
+			found := "another account"
+			if second.email() == "" {
+				found = "signed out"
+			}
+			diagnostics.Log("warn", "accounts", fmt.Sprintf("account %s confirmed by recheck: %s", shortAccountID(id), found))
+		} else {
+			diagnostics.Log("warn", "accounts", fmt.Sprintf("account %s: first read did not name it, recheck did; state kept", shortAccountID(id)))
+		}
+		reading = second
+	}
 	// Runs after the account lock is released; the cleared pending ID is
 	// never handed to another login.
 	discard := false
@@ -675,4 +705,39 @@ func (s *Server) recoverClaudeLogin(ctx context.Context, accountID, target, sour
 		return claudeGuestSnapshot{}, errors.New("Claude 登录恢复参数无效")
 	}
 	return s.readClaudeGuestReport(ctx, target, "exec /usr/local/libexec/claude-account recover-login "+target+" "+source+" "+subject)
+}
+
+// refreshWouldDemote reports whether observing this reading would take a
+// ready account out of allocation (signed out, or another account).
+func (s *Server) refreshWouldDemote(id string, reading claudeGuestSnapshot) bool {
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return false
+	}
+	a := list.find(id)
+	if a == nil || a.Status != "ready" || a.Email == "" {
+		return false
+	}
+	email := reading.email()
+	return email == "" || !strings.EqualFold(a.Email, email) || !reading.sameOrganization(a.Organization)
+}
+
+const (
+	claudeBackgroundRecheck = 2 * time.Minute
+	claudeIdleRecheck       = 5 * time.Minute
+)
+
+// recheckClaudeAccounts runs one account poll while no account panel is
+// open; the panel keeps polling on its own requests.
+func (s *Server) recheckClaudeAccounts() {
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	m.mu.Unlock()
+	if err == nil {
+		s.pollClaudeAccounts(list)
+	}
 }

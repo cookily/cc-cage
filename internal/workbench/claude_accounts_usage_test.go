@@ -97,7 +97,10 @@ func TestClaudeUsagePanelAndManualRefreshUseOfficialProbe(t *testing.T) {
 		t.Fatal("reopen/read amplified upstream traffic")
 	}
 	body := `{"action":"refresh","id":"` + list.Accounts[0].ID + `"}`
-	for i, status := range []string{"partial", "error", "unavailable", "cached", "identity_changed", "not_applicable"} {
+	// The fifth reading names another account, but the identity read that
+	// confirms a change still shows this one: nothing changes (unverified).
+	fastChangeConfirm(t)
+	for i, status := range []string{"partial", "error", "unavailable", "cached", "unverified", "not_applicable"} {
 		mode.Store(int32(i + 1))
 		v := panel("POST", "/api/claude-accounts", body)
 		a := v.Accounts[0]
@@ -381,9 +384,14 @@ func TestClaudeDesktopOnlyUsageBeforeAndAfterCodeLogin(t *testing.T) {
 		t.Fatalf("lost genuine Code identity change: %+v", a)
 	}
 
-	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
-		t.Error("polled a Code profile before authorization")
-		return claudeGuestSnapshot{}, nil
+	desktopGuest := desktop.guestID()
+	s.claudeAccounts.probe = func(_ context.Context, guest string) (claudeGuestSnapshot, error) {
+		if guest == desktopGuest {
+			t.Error("polled a Code profile before authorization")
+		}
+		// The other account is rechecked although outside allocation, and
+		// still reads as another account.
+		return claudeGuestSnapshot{LoggedIn: true, Email: "other@example.org"}, nil
 	}
 	s.claudeAccounts.usageProbe = func(context.Context, string, string) (claudeGuestSnapshot, error) {
 		t.Error("queried usage before Code authorization")

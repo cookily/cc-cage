@@ -805,9 +805,17 @@ if args[-2:] == ['auth','status']:
     email = os.environ['TEST_EMAIL']
     if (home / 'swapped').exists():
         email = 'b@example.test'
-    print(json.dumps({'authMethod':'claude.ai','apiProvider':'firstParty','loggedIn':True,
-                      'configDirectory':os.environ.get('CLAUDE_CONFIG_DIR',str(home/'.claude')),
-                      'email':email,'orgId':'test-org','subscriptionType':'pro'}))
+    directory = os.environ.get('CLAUDE_CONFIG_DIR',str(home/'.claude'))
+    if os.environ.get('AUTH') == 'signed_out' or (home / 'signed-out').exists():
+        print(json.dumps({'loggedIn':False,'configDirectory':directory}))
+        sys.exit(1)
+    status = {'authMethod':'claude.ai','apiProvider':'firstParty','loggedIn':True,'configDirectory':directory,
+              'email':email,'orgId':os.environ.get('ORG_ID','test-org'),'subscriptionType':'pro'}
+    if os.environ.get('ORG_NAME'):
+        status['orgName'] = os.environ['ORG_NAME']
+    if os.environ.get('AUTH') == 'no_email':
+        del status['email']
+    print(json.dumps(status))
 elif '-p' in args:
     request = json.loads(sys.stdin.read())
     assert request == {'type':'control_request','request_id':'quota','request':{'subtype':'get_usage','skip_behaviors':True}}
@@ -820,6 +828,8 @@ elif '-p' in args:
     log('usage')
     if os.environ.get('SWAP') == '1':
         (home / 'swapped').touch()
+    if os.environ.get('SIGN_OUT') == '1':
+        (home / 'signed-out').touch()
     data = {'rate_limits_available':os.environ.get('AVAILABLE') != 'false',
             'rate_limits':{'limits':json.loads(os.environ['ROWS']), **json.loads(os.environ.get('LEGACY','{}'))},
             'session':{'total_cost_usd':0,'model_usage':{}}, 'private':'private-raw-output'}
@@ -880,6 +890,33 @@ else:
         calls.write_text("")
         self.assertEqual(query([weekly])["usage_status"], "identity_changed")
         self.assertEqual(calls.read_text().splitlines(), ["auth"])
+
+    def test_failed_identity_reads_are_not_account_changes(self):
+        # A read that names no account must not mark it changed (the
+        # customer's arien was demoted by one such read, 2026-11-30).
+        self.install_usage_fixture()
+        date = datetime.fromtimestamp(int(time.time()) + 3600, timezone.utc).isoformat()
+        weekly = {"kind": "weekly_all", "percent": 10, "resets_at": date}
+        (self.home / ".claude").mkdir()
+        def query(**extra):
+            env = {**self.env, "ROWS": json.dumps([weekly]), **extra}
+            return json.loads(self.run_helper("usage", "default", self.subject, env=env).stdout)
+        before = query(AUTH="signed_out")
+        self.assertEqual((before["usage_status"], before["reason"], before["stage"]), ("unverified", "not_logged_in", "before"))
+        missing = query(AUTH="no_email")
+        self.assertEqual((missing["usage_status"], missing["reason"]), ("unverified", "missing_email"))
+        after = query(SIGN_OUT="1")
+        self.assertEqual((after["usage_status"], after["reason"], after["stage"]), ("unverified", "not_logged_in", "after"))
+        (self.home / "signed-out").unlink()
+        changed = query(SWAP="1")
+        self.assertEqual((changed["usage_status"], changed["reason"], changed["stage"]), ("identity_changed", "other_account", "after"))
+        (self.home / "swapped").unlink()
+        # Recorded from an organization name, read back with an ID as well.
+        renamed = query(ORG_ID="org-uuid", ORG_NAME="test-org")
+        self.assertEqual(renamed["usage_status"], "partial")
+        self.assertEqual((renamed["org_id"], renamed["org_name"]), ("org-uuid", "test-org"))
+        other = query(ORG_ID="org-uuid", ORG_NAME="another-org")
+        self.assertEqual((other["usage_status"], other["reason"]), ("identity_changed", "other_account"))
 
     def test_legacy_control_windows_and_row_fallback(self):
         self.install_usage_fixture()

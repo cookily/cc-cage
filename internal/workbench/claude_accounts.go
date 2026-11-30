@@ -44,6 +44,7 @@ type claudeAccount struct {
 	Quota                   *claudeQuota `json:"quota,omitempty"`
 	CheckedAt               int64        `json:"checked_at,omitempty"`
 	UsageStatus             string       `json:"usage_status,omitempty"`
+	UsageReason             string       `json:"usage_reason,omitempty"`
 	UsageCheckedAt          int64        `json:"usage_checked_at,omitempty"`
 	UsageChecking           bool         `json:"usage_checking,omitempty"`
 }
@@ -66,8 +67,14 @@ type claudeGuestSnapshot struct {
 	LoggedIn       bool         `json:"logged_in"`
 	Email          string       `json:"email"`
 	Organization   string       `json:"organization"`
+	OrgID          string       `json:"org_id,omitempty"`
+	OrgName        string       `json:"org_name,omitempty"`
 	Plan           string       `json:"plan"`
 	Quota          *claudeQuota `json:"quota"`
+	// Why a usage check named no account ("unverified") or another one, and
+	// whether the read came before or after the quota query.
+	Reason string `json:"reason,omitempty"`
+	Stage  string `json:"stage,omitempty"`
 }
 
 type claudeAccountList struct {
@@ -336,6 +343,32 @@ func (r claudeGuestSnapshot) subject() string {
 	return ""
 }
 
+// matches reports whether the reading names the account with this subject.
+// An account recorded while the CLI reported only the organization name, or
+// only its ID, still matches a reading that carries both.
+func (r claudeGuestSnapshot) matches(subject string) bool {
+	email := r.email()
+	if email == "" || subject == "" {
+		return false
+	}
+	if r.subject() == subject {
+		return true
+	}
+	for _, organization := range []string{r.OrgID, r.OrgName} {
+		if organization != "" && claudeIdentityHash(email, organization) == subject {
+			return true
+		}
+	}
+	return false
+}
+
+// sameOrganization is the account-side form of matches: the recorded
+// organization equals the reading's ID or name.
+func (r claudeGuestSnapshot) sameOrganization(recorded string) bool {
+	organization := strings.TrimSpace(r.Organization)
+	return recorded == organization || recorded != "" && (recorded == strings.TrimSpace(r.OrgID) || recorded == strings.TrimSpace(r.OrgName))
+}
+
 func validClaudeWindow(w *claudeWindow) bool {
 	return w != nil && !math.IsNaN(w.UsedPercentage) && w.UsedPercentage >= 0 && w.UsedPercentage <= 100 && w.ResetsAt >= 0
 }
@@ -354,9 +387,13 @@ func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, n
 		return nil
 	}
 	organization := strings.TrimSpace(observed.Organization)
-	if a.Email != "" && (!strings.EqualFold(a.Email, email) || a.Organization != organization) {
+	if a.Email != "" && (!strings.EqualFold(a.Email, email) || !observed.sameOrganization(a.Organization)) {
 		a.Status = "changed"
 		return nil
+	}
+	if a.Email != "" {
+		// Keep the recorded form: sessions and quota store its subject.
+		organization = a.Organization
 	}
 	for _, other := range list.Accounts {
 		if other.ID != id && strings.EqualFold(other.Email, email) && other.Organization == organization {
