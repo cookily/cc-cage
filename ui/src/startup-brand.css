@@ -3,3 +3,10 @@
 .startup-brand strong { font-size: 18px; color: var(--strong); letter-spacing: -0.02em; }
 .startup-brand > span { margin-inline-start: 8px; color: var(--muted); font-size: 14px; }
 @media (max-width: 600px) { .startup-brand { padding: 18px 20px; } }
+/* Short windows (a 1080p laptop at 150 %): 界面语言 beside its menu, so the
+   page below keeps the room (first run, setup). */
+@media (max-height: 600px) {
+  .startup-brand { padding-block: 14px; }
+  .startup-brand .startup-language { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; inline-size: auto; }
+  .startup-brand .startup-language-slot { flex-basis: auto; }
+}

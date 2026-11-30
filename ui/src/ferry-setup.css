@@ -154,7 +154,6 @@
   display: grid;
   grid-template-rows: 22px 112px minmax(0, 1fr) 84px auto;
   height: 582px;
-  max-height: calc(100vh - 120px);
   padding: 20px 32px 24px;
   text-align: left;
 }
@@ -180,6 +179,31 @@
 .ferry-card-status { min-height: 0; overflow: auto; padding-top: 6px; }
 .ferry-card-actions { display: flex; flex-direction: column; gap: 6px; }
 .ferry-card-actions .account-submit { width: 100%; margin: 0; }
+/* Short windows keep the same rows, smaller, instead of squeezing the
+   fields into a scroll box (2026-11-30: a 1080p laptop at 150 % showed only
+   用户名 above 登录). When even that does not fit, the page scrolls. */
+@media (max-height: 760px) {
+  .account-entry.ferry-card { grid-template-rows: 22px 76px minmax(0, 1fr) 64px auto; height: 520px; padding: 16px 32px 18px; }
+  .ferry-card-head h1 { margin-top: 6px; font-size: 21px; }
+  .ferry-card-head .ferry-card-mark { width: 40px; height: 40px; }
+  .ferry-card-head .account-avatar.large { width: 40px; height: 40px; font-size: 17px; }
+}
+/* Shorter still (150 %): the heading moves into the top row between 返回
+   and the tools, without the mark. */
+@media (max-height: 600px) {
+  .account-entry.ferry-card { grid-template-rows: 32px 0 minmax(0, 1fr) 56px auto; height: 448px; padding: 12px 32px 14px; }
+  .ferry-card-top { grid-row: 1; grid-column: 1; }
+  .ferry-card-top .setup-back { top: 2px; }
+  .ferry-card-tools { top: 1px; }
+  .ferry-card-head { grid-row: 1; grid-column: 1; flex-direction: row; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 0 64px; }
+  .ferry-card-head .ferry-card-mark, .ferry-card-head .account-avatar { display: none; }
+  .ferry-card-head h1 { margin: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ferry-card-sub { flex: none; margin: 0; font-size: 12px; }
+  .ferry-card-body { grid-row: 3; padding-top: 10px; }
+  .ferry-card-status { grid-row: 4; }
+  .ferry-card-actions { grid-row: 5; }
+  .account-gate { padding-bottom: 16px; }
+}
 .ferry-card .account-field { margin: 0; }
 .ferry-card .ferry-password-note { margin: -4px 0 0; }
 /* 「记住我」 below the password note: 36px, not check-line's 44, so the sign-in

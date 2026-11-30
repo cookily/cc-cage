@@ -317,6 +317,14 @@
   font-size: 12px;
   line-height: 1.6;
 }
+/* Short windows (1080p laptops at 125 / 150 %): the first-run cards fit
+   without the page scrolling, as the Ferry card does (ferry-setup.css).
+   2026-11-30: 「仅存于本机」 was below the window. */
+@media (max-height: 760px) {
+  .account-entry:not(.ferry-card) { padding: 22px 32px; }
+  .account-entry:not(.ferry-card) > .account-welcome-logo { width: 40px; height: 40px; }
+  .account-entry:not(.ferry-card) h1 { margin: 10px 0 6px; font-size: 24px; }
+}
 @media (max-height: 650px) {
   .account-entry {
     padding: 22px 24px;
@@ -331,6 +339,10 @@
   .account-local-note {
     margin-top: 18px;
   }
+}
+@media (max-height: 600px) {
+  .account-entry:not(.ferry-card) > .account-welcome-logo { display: none; }
+  .account-entry:not(.ferry-card) h1 { margin-top: 0; padding-inline: 56px; }
 }
 @media (max-width: 480px) {
   .account-entry {
