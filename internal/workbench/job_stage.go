@@ -22,6 +22,8 @@ var jobStages = []struct{ prefix, stage string }{
 	// Proxy and exit.
 	{messagePrefix("正在验证新出口"), "验证出口"},
 	{messagePrefix("正在下载节点订阅"), "下载订阅"},
+	{messagePrefix("订阅已更新，节点没有变化"), "订阅已更新"},
+	{messagePrefix("订阅有更新，空闲时应用"), "等待空闲"},
 	{messagePrefix("正在验证节点配置"), "验证节点"},
 	{messagePrefix("正在应用内置代理节点"), "应用节点"},
 	{messagePrefix("节点已应用，正在重新检查环境出口"), "检查出口"},

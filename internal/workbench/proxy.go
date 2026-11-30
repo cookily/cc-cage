@@ -1,7 +1,9 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +58,67 @@ type proxyInput struct {
 	// ConfirmRefresh identifies the failed job whose subscription was
 	// reviewed: the update applies that download, dropping the route (#1136).
 	ConfirmRefresh string `json:"confirm_refresh"`
+	// scheduled marks the timed update (refreshProxySubscriptions): one that
+	// changes the nodes waits until nothing goes through the core.
+	scheduled bool
+	// deferred is the download a scheduled update put off, applied now.
+	deferred *deferredProxyRefresh
+}
+
+// A scheduled subscription update whose nodes changed while the network was
+// in use (user, 2026-12-01: an update must not cut off what is running). The
+// download waits in memory, like pendingProxyRefresh, and is applied once
+// the core carries no connection, or at once when the network is not open.
+type deferredProxyRefresh struct {
+	sourceID, sourceURL string
+	data                []byte
+	usage               string
+	fetched             time.Time
+}
+
+// proxyCarriesConnections says the running core has a connection open. An
+// unanswered question counts as in use: the health check deals with a core
+// that does not answer. Tests replace it.
+var proxyCarriesConnections = func(ctx context.Context, profile string) bool {
+	var reply struct {
+		Connections []json.RawMessage `json:"connections"`
+	}
+	if err := managedproxy.API(ctx, profile, "GET", "/connections", nil, &reply); err != nil {
+		return true
+	}
+	return len(reply.Connections) > 0
+}
+
+// proxyInUse says applying new nodes now would cut something off: the
+// environment runs, its network is open and the core carries a connection.
+func (s *Server) proxyInUse() bool {
+	if !s.vmRunning() {
+		return false
+	}
+	s.mu.Lock()
+	open := s.safety.Gate != nil && s.safety.Gate.Mode == cage.GateOpen
+	s.mu.Unlock()
+	if !open {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 3*time.Second)
+	defer cancel()
+	return proxyCarriesConnections(ctx, s.profile)
+}
+
+// runtimeUnchanged says p renders the same core configuration as the store
+// on disk, the one the running core was started from.
+func (s *Server) runtimeUnchanged(p managedproxy.Store) bool {
+	saved, err := managedproxy.Load(s.profile)
+	if err != nil {
+		return false
+	}
+	before, err := saved.Runtime(s.profile)
+	if err != nil {
+		return false
+	}
+	after, err := p.Runtime(s.profile)
+	return err == nil && bytes.Equal(before, after)
 }
 
 // Keep only the last manually requested conflicting refresh in memory. Its
@@ -430,6 +494,9 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		}
 	}
 	prunedRelayNodes := 0
+	// What a refresh downloaded, kept for putting a scheduled update off.
+	var refreshData []byte
+	refreshUsage := ""
 	if action == "delete" {
 		if index < 0 {
 			return errors.New("订阅来源不存在")
@@ -519,6 +586,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 						s.pendingProxyRefresh = nil
 					}
 				}()
+			} else if in.deferred != nil {
+				if in.deferred.sourceID != src.ID || in.deferred.sourceURL != src.URL {
+					return errors.New("订阅来源已变更，请重新更新")
+				}
+				data, usage = in.deferred.data, in.deferred.usage
 			} else if src.URL == "" {
 				// A local source is updated from new YAML in place. The source ID
 				// and node names keep node IDs, selection and exit bindings (#507).
@@ -536,7 +608,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				in.ID = ""
 			}
 		}
-		if in.URL != "" && action != "import-local" && in.ConfirmRefresh == "" {
+		if in.URL != "" && action != "import-local" && in.ConfirmRefresh == "" && in.deferred == nil {
 			s.setMessage("正在下载节点订阅…")
 			// The Ferry source goes through the relay hop; every other
 			// subscription over this computer's network unless the user chose
@@ -578,6 +650,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 		}
+		refreshData, refreshUsage = data, usage
 		importSource := p.ImportWithPruned
 		if action == "refresh" && in.ConfirmRefresh != "" {
 			// The subscription is already downloaded through the current route;
@@ -657,6 +730,24 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 			return p.Save(s.profile)
+		}
+		if action == "refresh" && in.ConfirmRefresh == "" {
+			// An update that changes nothing the core runs keeps the core,
+			// and every connection through it, as they are.
+			if s.runtimeUnchanged(p) {
+				if err = p.Save(s.profile); err != nil {
+					return err
+				}
+				s.setMessage("订阅已更新，节点没有变化")
+				return nil
+			}
+			if in.scheduled && s.proxyInUse() {
+				src := p.Sources[index]
+				s.deferredProxyRefresh = &deferredProxyRefresh{sourceID: src.ID, sourceURL: src.URL, data: refreshData, usage: refreshUsage, fetched: time.Now()}
+				s.setMessage("订阅有更新，空闲时应用")
+				diagnostics.Log("info", "proxy", "subscription update deferred until the core is idle")
+				return nil
+			}
 		}
 		if err = s.applyProxy(p, cfg, resumeVersion, false); err != nil {
 			return err
@@ -1047,6 +1138,25 @@ func (s *Server) refreshProxySubscriptions() {
 	if err != nil {
 		return
 	}
+	// A put-off update goes in once nothing would be cut off. Until then no
+	// other subscription is downloaded; a newer download replaces it.
+	if d := s.deferredProxyRefresh; d != nil {
+		index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool { return src.ID == d.sourceID && src.URL == d.sourceURL })
+		if index < 0 {
+			s.deferredProxyRefresh = nil
+		} else if time.Since(d.fetched) < time.Duration(max(p.Sources[index].Interval, 1))*time.Hour {
+			if s.proxyInUse() {
+				return
+			}
+			s.deferredProxyRefresh = nil
+			_, _ = s.submitJob("proxy-update", func() error {
+				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: d.sourceID, deferred: d}, nil))
+			})
+			return
+		} else {
+			s.deferredProxyRefresh = nil
+		}
+	}
 	for _, src := range p.Sources {
 		if src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
 			if _, err := p.Route(); errors.Is(err, managedproxy.ErrLocalProxyNode) {
@@ -1054,7 +1164,7 @@ func (s *Server) refreshProxySubscriptions() {
 			}
 			// Downloads the way a manual update does (subscriptionsViaNode).
 			_, _ = s.submitJob("proxy-update", func() error {
-				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: src.ID}, nil))
+				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: src.ID, scheduled: true}, nil))
 			})
 			return
 		}

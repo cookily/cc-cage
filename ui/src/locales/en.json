@@ -6653,5 +6653,9 @@
   "检查于 {0}": "Checked at {0}",
   "含未提交修改": "Uncommitted changes",
   "发行说明": "Release notes",
-  "第三方许可": "Third-party licenses"
+  "第三方许可": "Third-party licenses",
+  "订阅已更新": "Subscription updated",
+  "等待空闲": "Waiting for idle",
+  "订阅已更新，节点没有变化": "Subscription updated, nodes unchanged",
+  "订阅有更新，空闲时应用": "Subscription changed, applies when idle"
 }
