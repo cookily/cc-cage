@@ -332,15 +332,16 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       } },
       fontFamily: theme.fonts.code || systemCodeFont,
       fontSize: appearance.codeFontSize,
-      lineHeight: 1.3,
+      lineHeight: 1,
       cursorBlink: true,
       macOptionClickForcesSelection: true,
       minimumContrastRatio: 4.5,
       scrollback: 6000,
       theme: terminalTheme(theme, variant),
       // Block elements and box drawing (Claude Code's logo, borders, quote
-      // bars) are drawn to fill the cell, not taken from the font. Consolas
-      // has no ▘▛▝▜▎, and line height 1.3 leaves a gap between rows.
+      // bars) are drawn to fill the cell, not taken from the font: Consolas
+      // has no ▘▛▝▜▎. Line height 1 keeps the cell shape of other terminals,
+      // which that art is drawn for; 1.3 stretched it vertically.
       customGlyphs: true,
       // terminal.unicode, for the Unicode 11 widths below.
       allowProposedApi: true,
