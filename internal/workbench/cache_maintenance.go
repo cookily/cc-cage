@@ -179,6 +179,12 @@ func (s *Server) runCacheMaintenance(ctx context.Context, request map[string]any
 	if err != nil {
 		return nil, err
 	}
-	python := []string{"sudo", "-n", "/usr/bin/python3", "-I", "-c", script}
-	return s.guest(ctx, "exec "+shellescape.QuoteCommand(python)+" <<'MAINTENANCE_INPUT'\n"+string(input)+"\nMAINTENANCE_INPUT\n")
+	return s.guest(ctx, cacheMaintenanceCommand(script, input))
+}
+
+// cacheMaintenanceCommand runs the cache helper for one request, which it
+// reads from standard input.
+func cacheMaintenanceCommand(script string, input []byte) string {
+	python := []string{"sudo", "-n", "/usr/bin/python3", "-I", "-c", inlinePython("cache_maintenance.py", script)}
+	return "exec " + shellescape.QuoteCommand(python) + " <<'MAINTENANCE_INPUT'\n" + string(input) + "\nMAINTENANCE_INPUT\n"
 }

@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -279,8 +280,16 @@ func (s *Server) runGuestDeviceReset(ctx context.Context, request map[string]any
 	if err != nil {
 		return nil, err
 	}
-	python := []string{"sudo", "-n", "/usr/bin/python3", "-I", "-c", deviceResetScript, p.WorkHomePath(), p.BrowserHomePath()}
-	return s.guest(ctx, "exec "+shellescape.QuoteCommand(python)+" <<'DEVICE_RESET_INPUT'\n"+string(input)+"\nDEVICE_RESET_INPUT\n")
+	return s.guest(ctx, deviceResetCommand(p.WorkHomePath(), p.BrowserHomePath(), input))
+}
+
+var deviceResetProgram = sync.OnceValue(func() string { return inlinePython("device_reset.py", deviceResetScript) })
+
+// deviceResetCommand runs the reset helper for one request, which it reads
+// from standard input.
+func deviceResetCommand(workHome, browserHome string, input []byte) string {
+	python := []string{"sudo", "-n", "/usr/bin/python3", "-I", "-c", deviceResetProgram(), workHome, browserHome}
+	return "exec " + shellescape.QuoteCommand(python) + " <<'DEVICE_RESET_INPUT'\n" + string(input) + "\nDEVICE_RESET_INPUT\n"
 }
 
 func macSuffix(mac string) string {
