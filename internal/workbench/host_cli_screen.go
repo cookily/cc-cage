@@ -32,6 +32,9 @@ type cliScreen struct {
 
 const cliOSCLimit = 512
 
+// A status can include a base64-encoded 2048-byte message and other fields.
+const cliStatusLimit = 4096
+
 func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 	if len(p.pending) > 0 {
 		chunk = append(p.pending, chunk...)
@@ -175,7 +178,11 @@ func (p *cliScreen) startOSC() {
 }
 
 func (p *cliScreen) appendOSC(b []byte) {
-	if len(p.osc)+len(b) > cliOSCLimit {
+	if p.oscDrop {
+		return
+	}
+	size := len(p.osc) + len(b)
+	if size > cliStatusLimit || (size > cliOSCLimit && !bytes.HasPrefix(p.osc, []byte("7501;"))) {
 		p.oscDrop = true
 		return
 	}

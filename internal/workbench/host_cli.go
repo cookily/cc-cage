@@ -607,7 +607,9 @@ func serveHostCLITerminal(ctx context.Context, c *hostCLIConn, t *terminalSessio
 		return err
 	}
 	if len(sub.History) > 0 {
-		if _, err := (hostCLIOutput{c, 'h'}).Write(sub.History); err != nil {
+		// hostCLIRun created this PTY for this connection. Bytes read before
+		// subscribe are the start of its live stream, including status reports.
+		if _, err := (hostCLIOutput{c, 'o'}).Write(sub.History); err != nil {
 			return err
 		}
 	}

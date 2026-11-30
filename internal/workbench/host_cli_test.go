@@ -3,6 +3,7 @@ package workbench
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
@@ -336,6 +339,8 @@ func TestHostCLIConsoleKeepsUTF8InsideControlStrings(t *testing.T) {
 
 func TestHostCLIConsoleForwardsStatusAndTitles(t *testing.T) {
 	status := "\x1b]7501;state=idle:app=claude-code\x1b\\"
+	message := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("a"), 2048))
+	blocked := "\x1b]7501;state=blocked:kind=permission:app=claude-code:msg=" + message + "\x07"
 	full := "\x1b]2;" + strings.Repeat("长", (cliOSCLimit-2)/3) + "\x07"
 	long := "\x1b]2;" + strings.Repeat("长", (cliOSCLimit-2)/3+1) + "\x07"
 	for _, test := range []struct {
@@ -347,6 +352,9 @@ func TestHostCLIConsoleForwardsStatusAndTitles(t *testing.T) {
 		{"status", []string{"a" + status + "b"}, false, "a" + status + "b"},
 		{"split status", []string{"\x1b]75", "01;state=working:app=claude-code\x1b", "\\"}, false, "\x1b]7501;state=working:app=claude-code\x1b\\"},
 		{"status in history", []string{status + "b"}, true, "b"},
+		{"maximum message", []string{blocked[:500], blocked[500:]}, false, blocked},
+		{"maximum message in history", []string{blocked}, true, ""},
+		{"oversized status", []string{"\x1b]7501;state=working:msg=" + strings.Repeat("A", 8192) + "\x07ok"}, false, "ok"},
 		{"status with UTF-8", []string{"\x1b]7501;state=idle:app=题\x07b"}, false, "b"},
 		{"title in history", []string{"\x1b]2;Claude Code\x07"}, true, "\x1b]2;Claude Code\x07"},
 		{"empty title", []string{"\x1b]0;\x07"}, false, "\x1b]0;\x07"},
@@ -369,6 +377,45 @@ func TestHostCLIConsoleForwardsStatusAndTitles(t *testing.T) {
 		if string(got) != test.want {
 			t.Errorf("%s: %q, want %q", test.name, got, test.want)
 		}
+	}
+}
+
+func TestHostCLIInitialBufferedStatusIsLive(t *testing.T) {
+	// Finish the PTY before attaching so its first status is already buffered.
+	const status = "\x1b]7501;state=idle:app=claude-code\x07"
+	session := newTerminalSession(nil)
+	session.recordOutputLocked([]byte(status))
+	session.closed = true
+	close(session.done)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var upgrade websocket.Upgrader
+		conn, err := upgrade.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	var event hostCLIEvent
+	if err := ws.ReadJSON(&event); err != nil || event.Type != "terminal" {
+		t.Fatalf("initial event %q, error %v", event.Type, err)
+	}
+	kind, frame, err := ws.ReadMessage()
+	if err != nil || kind != websocket.BinaryMessage || string(frame) != "o"+status {
+		t.Fatalf("buffered startup frame %q, error %v", frame, err)
+	}
+	if err := ws.ReadJSON(&event); err != nil || event.Type != "exit" {
+		t.Fatalf("final event %q, error %v", event.Type, err)
 	}
 }
 

@@ -426,6 +426,19 @@ func (t *terminalSession) run() {
 	close(t.done)
 }
 
+// recordOutputLocked keeps output for replay, except a login terminal's,
+// as read() always did. Named as upstream's (terminal_replay.go).
+func (t *terminalSession) recordOutputLocked(chunk []byte) {
+	if t.kind == "claude-login" {
+		return
+	}
+	t.history = append(t.history, chunk...)
+	t.written += uint64(len(chunk))
+	if len(t.history) > terminalHistoryLimit {
+		t.history = t.history[len(t.history)-terminalHistoryLimit:]
+	}
+}
+
 func (t *terminalSession) read() {
 	buffer := make([]byte, 16<<10)
 	for {
@@ -433,13 +446,7 @@ func (t *terminalSession) read() {
 		if n > 0 {
 			chunk := append([]byte(nil), buffer[:n]...)
 			t.mu.Lock()
-			if t.kind != "claude-login" {
-				t.history = append(t.history, chunk...)
-				t.written += uint64(len(chunk))
-				if len(t.history) > terminalHistoryLimit {
-					t.history = t.history[len(t.history)-terminalHistoryLimit:]
-				}
-			}
+			t.recordOutputLocked(chunk)
 			for viewer := range t.clients {
 				viewer.push(chunk)
 			}
