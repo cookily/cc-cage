@@ -815,7 +815,13 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
 		if !strings.Contains(string(features.NetdevHelp), "stream") {
 			return "", nil, errors.New("QEMU 7.2 or later is needed (its stream netdev)")
 		}
-		args = append(args, "-netdev", fmt.Sprintf("stream,id=net0,server=off,addr.type=unix,addr.path=%s", cfg.UsernetQEMUSock))
+		netdev := fmt.Sprintf("stream,id=net0,server=off,addr.type=unix,addr.path=%s", cfg.UsernetQEMUSock)
+		if !version.LessThan(*semver.New("9.2.0")) {
+			netdev += ",reconnect-ms=500"
+		} else if !version.LessThan(*semver.New("8.0.0")) {
+			netdev += ",reconnect=1"
+		}
+		args = append(args, "-netdev", netdev)
 	case firstUsernetIndex == -1 && cfg.UsernetDgram != nil && strings.Contains(string(features.NetdevHelp), "dgram"):
 		// Not the socket netdev below: it reads a length-prefixed stream, and
 		// QEMU (10.2.4 at least) aborts with `net_fill_rstate: Assertion
