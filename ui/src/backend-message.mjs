@@ -101,6 +101,7 @@ export const backendMessageKeys = [
   "代理链存在循环",
   "代理链依赖的中转节点不可用或存在循环",
   "没有可导入的节点，已跳过 {0} 个；{1}",
+  "分配 Claude 账号失败，原因是 {0}。解决建议：{1}。",
   "第 {0} 个节点 {1}：{2}",
   "第 {0} 个节点：{1}",
   "inline provider 设置了 override 或过滤规则，暂不支持；请展开为顶层 proxies 后再导入",
@@ -489,6 +490,11 @@ function localizeComposed(trimmed, localize) {
   }
   if ((m = trimmed.match(/^节点 ("(?:[^"\\]|\\.)*")：([\s\S]+)$/))) {
     return translateTemplate(localize, "节点 {0}：{1}", unquoteGo(m[1]), localizeBackendMessage(m[2], localize)) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^分配 Claude 账号失败，原因是 ([\s\S]+)。解决建议：([\s\S]+)。$/))) {
+    // One reason per account, joined with "；" (claude_allocation.go).
+    const reasons = m[1].split("；").map((part) => localizeBackendMessage(part, localize)).join("; ");
+    return translateTemplate(localize, "分配 Claude 账号失败，原因是 {0}。解决建议：{1}。", reasons, localizeBackendMessage(m[2], localize)) ?? trimmed;
   }
   if ((m = trimmed.match(/^没有可导入的节点，已跳过 (\d+) 个；([\s\S]+)$/))) {
     const details = m[2].split("；").map((part) => localizeSkippedDetail(part, localize)).join("; ");

@@ -105,7 +105,7 @@ func noClaudeAllocation(list claudeAccountList, logins map[string]bool, defaultS
 		case !a.Enabled && a.Source == "default":
 			note(fmt.Sprintf("%s 未加入调度", name), fmt.Sprintf("在账号面板为 %s 点「加入调度」", name))
 		case !a.Enabled:
-			note(fmt.Sprintf("%s 未参与分配", name), "在账号面板为要使用的账号打开「参与自动分配」")
+			note(fmt.Sprintf("%s 未参与分配", name), "在账号面板为要使用的账号打开「参与分配」")
 		}
 	}
 	if len(reasons) == 0 {

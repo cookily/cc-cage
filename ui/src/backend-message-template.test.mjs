@@ -70,3 +70,15 @@ test("English names the system proxy when a host subscription download failed bo
     setMessages({});
   }
 });
+
+test("an allocation failure lists each account's reason in English", () => {
+  setMessages(english);
+  try {
+    assert.equal(localizeBackendMessage("分配 Claude 账号失败，原因是 #01 需要登录；#02 工作号 登录身份已改变；#03 未参与分配；另有 1 个账号不可用。解决建议：在账号面板为 #01 授权 Code。", translate),
+      "Couldn't assign a Claude account: #01 needs to sign in; #02 工作号's sign-in identity changed; #03 isn't in rotation; 1 more accounts unavailable. Suggestion: authorize Code for #01 in the accounts panel.");
+    assert.equal(localizeBackendMessage("分配 Claude 账号失败，原因是 #01 额度用完，12-01 09:30 重置。解决建议：等待额度重置，或在账号面板添加账号。", translate),
+      "Couldn't assign a Claude account: #01 is out of quota until 12-01 09:30. Suggestion: wait for the quota to reset, or add an account in the accounts panel.");
+  } finally {
+    setMessages({});
+  }
+});
