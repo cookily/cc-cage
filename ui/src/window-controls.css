@@ -18,20 +18,6 @@
   app-region: drag;
 }
 .titlebar button { app-region: no-drag; }
-.titlebar-start {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  box-sizing: border-box;
-  width: var(--sidebar-width);
-  padding: 0 6px 0 12px;
-}
-.titlebar-start.collapsed { width: auto; justify-content: flex-start; }
-.titlebar .titlebar-brand { min-height: 26px; padding-block: 2px; }
-.titlebar .titlebar-brand.selected { background: transparent; }
-.titlebar-sidebar-toggle { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 .titlebar-drag { flex: 1; min-width: 24px; }
 
 .window-controls { display: flex; flex: none; }
@@ -65,12 +51,11 @@
 }
 .window-controls .window-close svg { shape-rendering: geometricPrecision; }
 
-/* One frame: the sidebar's brand row moved up into the title bar, and the
-   sidebar loses its edge line so it runs straight into the title bar. */
+/* One frame: the sidebar loses its edge line so it runs straight into the
+   title bar; the page is the sheet. */
 :root[data-window-frame="custom"] .app { background: var(--chrome); }
 :root[data-window-frame="custom"] .workbench-shell { flex: 1 1 auto; height: auto; min-height: 0; }
-:root[data-window-frame="custom"] .sidebar-top { display: none; }
-:root[data-window-frame="custom"] .workspace-sidebar { border-right: 0; padding-top: 4px; }
+:root[data-window-frame="custom"] .workspace-sidebar { border-right: 0; }
 :root[data-window-frame="custom"] .workbench-main {
   overflow: clip;
   border-top: 1px solid var(--line);
@@ -82,6 +67,4 @@
   border-left: 0;
   border-top-left-radius: 0;
 }
-/* The title bar has the sidebar toggle; the pages' own expand buttons go. */
-:root[data-window-frame="custom"] .sidebar-expand { display: none; }
 :root[data-window-frame="custom"] .settings-page { top: var(--titlebar-height); }

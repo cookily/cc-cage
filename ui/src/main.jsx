@@ -2012,9 +2012,7 @@ function App() {
   return (
     <SafetyChecklistContext.Provider value={() => setSafetyOpen(true)}>
     <div className={`app ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-      <TitleBar home={!managementPage && showHome} sidebarWidth={sidebarCollapsed ? 0 : shownSidebarWidth}
-        onHome={() => { setManagementPage(""); setDesktopOpen(false); setHome(true); }}
-        collapsed={sidebarCollapsed} onToggleSidebar={() => persist("cage-sidebar-collapsed", !sidebarCollapsed, setSidebarCollapsed)} />
+      <TitleBar />
       <div
         className={`workbench-shell ${sidebarResizing ? "sidebar-resizing" : ""}`}
         style={sidebarWidth === DEFAULT_SIDEBAR_WIDTH ? undefined : { "--sidebar-width": `${shownSidebarWidth}px` }}
