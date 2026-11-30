@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
 // DNSCheckHost is the name the first installation resolves before anything
@@ -116,6 +117,28 @@ func (e *Egress) checkDNSEndpoint(ctx context.Context, endpoint, host string) DN
 	}
 	check.Result = "no_address"
 	return check
+}
+
+// DNSNodeFailure: no endpoint answered, and the core logged since the check
+// started that it could not reach the node. Every endpoint then failed for
+// that reason, whatever each appears to say (upstream #1189): the failure
+// says so above the list instead of sending people to change endpoints.
+// The hop is not named: the settings checked may not be applied yet.
+func DNSNodeFailure(since time.Time, checks []DNSEndpointCheck) *usererror.Failure {
+	for _, check := range checks {
+		if check.Result == "ok" {
+			return nil
+		}
+	}
+	failure, _ := coreDialFailure(since, false)
+	if failure.Stage == "" {
+		return nil
+	}
+	failure.Hop = ""
+	f := probeDialFailure(failure)
+	f.Lead = usererror.LeadOf("检查加密 DNS")
+	f.Tools = nil
+	return f
 }
 
 // CheckDNS runs CheckDNSEndpoints for a configuration's endpoints and proxy.

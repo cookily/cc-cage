@@ -1,6 +1,7 @@
 package cage
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -114,22 +115,97 @@ func probeMixed(failures []probeFailure, cause error) *usererror.Failure {
 		"换一个节点", cause, usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 }
 
+// probeNode names the node a failure belongs to: the hop of the applied
+// route when the core's records agree on one, else any node.
+func probeNode(hop string) string {
+	switch hop {
+	case managedproxy.RouteHopSingle:
+		return "所选节点"
+	case managedproxy.RouteHopRelay:
+		return "代理链前置节点"
+	case managedproxy.RouteHopExit:
+		return "代理链出口节点"
+	}
+	return "代理节点"
+}
+
 // P6: the core logged a failed REALITY handshake with a node while the probe
 // ran (#809). The tunnel never came up, so the services' timeouts follow from
 // it and ClientHello splitting would not help. The hop is named only when the
 // probe went through the applied route and the core's records agree.
 func probeReality(hop string, cause error) *usererror.Failure {
-	reason := "原因是代理节点的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）"
-	switch hop {
-	case managedproxy.RealityHopSingle:
-		reason = "原因是所选节点的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）"
-	case managedproxy.RealityHopRelay:
-		reason = "原因是代理链前置节点的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）"
-	case managedproxy.RealityHopExit:
-		reason = "原因是代理链出口节点的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）"
-	}
-	return usererror.Because(reason, "核对节点的 public-key、short-id 和 servername 后重新导入", cause,
+	return usererror.Because(fmt.Sprintf("原因是%s的 REALITY 认证没有通过（代理核心日志：REALITY authentication failed）", probeNode(hop)),
+		"核对节点的 public-key、short-id 和 servername 后重新导入", cause,
 		usererror.ToolSettingsNetwork, usererror.ToolDiagnostics).OnRoute()
+}
+
+// probeDialFailure: the core logged at which step it could not reach a node
+// (upstream #1189): leaving through the bound interface, resolving the node,
+// reaching its port, or being accepted by it. Each step has its own check;
+// none is helped by what a failed handshake with the target site suggests.
+func probeDialFailure(failure managedproxy.DialFailure) *usererror.Failure {
+	node := probeNode(failure.Hop)
+	switch failure.Stage {
+	case managedproxy.DialStageBind:
+		// This computer's side: another node or DNS endpoint would not help.
+		switch failure.Cause {
+		case "interface-missing":
+			return usererror.Because("原因是代理核心绑定的本机网卡已不存在，连接没有发出本机", "确认本机网络已连接后重新检测",
+				ErrProxyBindFailed, usererror.ToolRecheck, usererror.ToolDiagnostics)
+		case "address-unavailable":
+			return usererror.Because("原因是系统拒绝从代理核心绑定的本机网卡发出连接（地址不可用，Windows 错误 10049），请求没有发出本机",
+				"关闭其他代理软件的 TUN 模式，或重新连接当前网络后重试", errors.Join(ErrProxyBindFailed, ErrInterfaceDialRefused),
+				usererror.ToolReapply, usererror.ToolDiagnostics)
+		}
+		return usererror.Because("原因是系统不允许代理核心经本机网卡发出连接", "检查安全软件或防火墙是否拦截了代理核心",
+			ErrProxyBindFailed, usererror.ToolDiagnostics)
+	case managedproxy.DialStageResolve:
+		if failure.Cause == "not-found" {
+			return usererror.Because(fmt.Sprintf("原因是%s的域名没有解析到地址", node), "更新订阅，或核对节点的服务器域名",
+				ErrProxyResolveFailed, usererror.ToolSettingsNetwork, usererror.ToolDiagnostics).OnRoute()
+		}
+		return usererror.Because(fmt.Sprintf("原因是解析%s域名的 DNS 都没有应答", node), "确认本机网络已连接，或核对节点 DNS",
+			ErrProxyResolveFailed, usererror.ToolSettingsNetwork, usererror.ToolDiagnostics)
+	case managedproxy.DialStageConnect:
+		reason, next := fmt.Sprintf("原因是连接%s超时（端口没有应答）", node), "检查本机网络，或换一个节点"
+		switch failure.Cause {
+		case "refused":
+			reason, next = fmt.Sprintf("原因是%s拒绝了连接（端口没有开放）", node), "更新订阅，或换一个节点"
+		case "unreachable":
+			reason, next = fmt.Sprintf("原因是本机网络没有到%s的路由", node), "确认本机网络已连接，或换一个节点"
+		case "reset":
+			reason, next = fmt.Sprintf("原因是到%s的连接被重置", node), "稍后重试，或换一个节点"
+		}
+		return usererror.Because(reason, next, ErrProxyConnectFailed,
+			usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
+	}
+	reason, next := fmt.Sprintf("原因是与%s的 TLS 握手失败", node), "核对节点的 servername、alpn 和 client-fingerprint 后重新导入"
+	switch failure.Cause {
+	case "reality":
+		return probeReality(failure.Hop, errors.Join(ErrProxyHandshakeFailed, ErrRealityAuthFailed))
+	case "certificate":
+		reason, next = fmt.Sprintf("原因是%s的证书没有通过验证", node), "核对节点的 servername 和证书设置后重新导入"
+	case "not-tls":
+		reason, next = fmt.Sprintf("原因是%s的端口没有按 TLS 应答", node), "核对节点的端口、协议和 tls 设置后重新导入"
+	case "rejected":
+		reason, next = fmt.Sprintf("原因是%s拒绝了认证（密码、UUID 或用户名不对）", node), "更新订阅，或核对节点的密码后重新导入"
+	case "timeout":
+		reason, next = fmt.Sprintf("原因是已向%s发出握手，但没有等到应答", node), "UDP 节点确认端口放行 UDP，或换一个节点"
+	case "closed":
+		reason, next = fmt.Sprintf("原因是%s在握手完成前关闭了连接", node), "核对节点的协议、传输方式和密码后重新导入"
+	}
+	return usererror.Because(reason, next, ErrProxyHandshakeFailed,
+		usererror.ToolSettingsNetwork, usererror.ToolDiagnostics).OnRoute()
+}
+
+// probeNotForwarded: nothing reached the services nor the plain connectivity
+// address, and the core, which logs every node it cannot reach, logged none:
+// the node took the connection and closed it, as servers do for a wrong
+// password or UUID (upstream #1189), or the exit reaches no IPv4 (#1146).
+func probeNotForwarded(cause error) *usererror.Failure {
+	return usererror.Because("原因是节点接受了连接，却没有转发数据",
+		"更新订阅或核对节点的密码和 UUID，或向服务商确认节点有 IPv4 出口", cause,
+		usererror.ToolSettingsNetwork, usererror.ToolReapply, usererror.ToolDiagnostics).OnRoute()
 }
 
 // splitAlreadyOn: with ClientHello splitting on already, a TLS failure is

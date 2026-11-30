@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { api } from "./api";
 import { SafetyMessage } from "./safety-message";
+import { FailureCard } from "./failure-card.jsx";
 import { useTranslation } from "./interface-language.mjs";
 
 const endpointHost = (endpoint) => {
@@ -93,6 +94,9 @@ export function InitializationDNS({ status, disabled, open }) {
         {jobId && <LoaderCircle size={15} className="spin" />}{tr("保存")}
       </button>
     </div>
+    {/* The core could not reach the node: every endpoint failed for that
+        reason, not its own (upstream #1189). */}
+    {result?.node_failure && <FailureCard compact failure={result.node_failure} />}
     {result && <ul className="dns-check-results" aria-label={tr("解析 {0}", result.host)}>
       {result.endpoints.map((check) => <li key={check.endpoint} data-result={check.result} title={check.detail || undefined}>
         <span>{endpointHost(check.endpoint)}</span>

@@ -1035,12 +1035,17 @@ func (s *Server) dnsCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
+	started := time.Now()
 	checks, err := cage.CheckDNS(ctx, v.Config, cage.DNSCheckHost)
 	if err != nil {
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, map[string]any{"host": cage.DNSCheckHost, "endpoints": checks})
+	reply := map[string]any{"host": cage.DNSCheckHost, "endpoints": checks}
+	if f := cage.DNSNodeFailure(started, checks); f != nil {
+		reply["node_failure"] = f
+	}
+	jsonReply(w, reply)
 }
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request) {
 	v, saveStaticDraft, ok := s.proposedWithOptions(w, r)

@@ -128,6 +128,12 @@ var (
 	// ErrRealityAuthFailed reports that the managed proxy core logged a failed
 	// REALITY handshake with a proxy server while the exit probe ran.
 	ErrRealityAuthFailed = errors.New("proxy REALITY authentication failed")
+	// The remaining steps at which the managed proxy core logged that it
+	// could not reach a node while the exit probe ran (upstream #1189);
+	// reaching the node's port is ErrProxyConnectFailed.
+	ErrProxyBindFailed      = errors.New("proxy could not leave through its network interface")
+	ErrProxyResolveFailed   = errors.New("proxy node address not resolved")
+	ErrProxyHandshakeFailed = errors.New("proxy node did not accept the handshake")
 	// ErrInterfaceDialRefused reports that Windows refused the managed proxy
 	// core's own connection to a proxy server (WSAEADDRNOTAVAIL) while the
 	// exit probe ran, so no request left the host.
@@ -228,16 +234,17 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	}
 	selected, _ := ctx.Value(selectedRouteProbe{}).(bool)
 	// Through the applied route only a failure at one of its hops counts: the
-	// core dials other nodes meanwhile (speed tests, other accounts' exits),
-	// and their REALITY failures are not this probe's.
-	if failed, onRoute, hop := coreRealityAuthFailure(probeStarted); failed && (onRoute || !selected) {
-		// The core failed to authenticate with the proxy server itself, so
-		// the tunnel never reached a target site; any timeout or EOF seen by
-		// the services is a consequence, and ClientHello hints would not help.
+	// core dials other nodes meanwhile (speed tests, other accounts' exits,
+	// an auto 前置's health checks), and their failures are not this probe's.
+	failure, dialLogged := coreDialFailure(probeStarted, selected)
+	if failure.Stage != "" {
+		// The core never reached the node, so the tunnel carried nothing to a
+		// target site: any timeout or EOF seen by the services is a
+		// consequence, and what they suggest would not help (#1189).
 		if !selected {
-			hop = ""
+			failure.Hop = ""
 		}
-		return "", probeReality(hop, ErrRealityAuthFailed)
+		return "", probeDialFailure(failure)
 	}
 	if allSchemeMismatch {
 		// A plain HTTP answer proves the node is reachable, so the
@@ -259,6 +266,12 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// connectivity address has a handshake problem.
 		if reachability != "" && ctx.Err() == nil {
 			if reached, _ := proxyReaches(ctx, client, reachability); !reached {
+				if diagnostics.Default() != nil && !dialLogged {
+					// The core logs every node it cannot reach, and it logged
+					// none during this probe: the node most likely took the
+					// connection and closed it without carrying anything.
+					return "", probeNotForwarded(ErrProxyConnectFailed)
+				}
 				// An exit without IPv4 also ends here (#1146).
 				f := probeUnreachable(failures, ErrProxyConnectFailed)
 				f.Next = probeIPv4Next
@@ -293,33 +306,52 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	return "", probeMixed(failures, nil)
 }
 
-// coreRealityAuthFailure reports whether the managed proxy core logged a
-// REALITY authentication failure since the probe started, whether a failed
-// endpoint was a hop of the applied route (a hop record), and the hop role
-// when every hop record in that window names the same one.
-func coreRealityAuthFailure(since time.Time) (failed, onRoute bool, hop string) {
+// coreDialFailure returns why the managed proxy core could not reach a node
+// since the probe started: the failure it logged most often, the earliest one
+// among equals, and its hop when every record of it names the same one. With
+// onRoute only failures at a hop of the applied route count. logged reports
+// whether the core logged any failed dial at all.
+func coreDialFailure(since time.Time, onRoute bool) (failure managedproxy.DialFailure, logged bool) {
 	store := diagnostics.Default()
 	if store == nil {
-		return false, false, ""
+		return failure, false
 	}
 	events, err := store.EventsSince(since, "proxy")
 	if err != nil {
-		return false, false, ""
+		return failure, false
 	}
-	hops := map[string]bool{}
+	type kind struct{ stage, cause string }
+	counts, hops := map[kind]int{}, map[kind]map[string]bool{}
+	var most kind
 	for _, event := range events {
-		if role, ok := strings.CutPrefix(event.Message, managedproxy.RealityHopMarker); ok {
-			hops[role] = true
-		} else if managedproxy.RealityAuthFailed(event.Message) {
-			failed = true
+		record, ok := managedproxy.ParseDialFailure(event.Message)
+		if !ok {
+			continue
+		}
+		logged = true
+		if onRoute && record.Hop == "" {
+			continue
+		}
+		k := kind{record.Stage, record.Cause}
+		if hops[k] == nil {
+			hops[k] = map[string]bool{}
+		}
+		counts[k]++
+		hops[k][record.Hop] = true
+		if counts[k] > counts[most] {
+			most = k
 		}
 	}
-	if failed && len(hops) == 1 {
-		for role := range hops {
-			hop = role
+	if counts[most] == 0 {
+		return failure, logged
+	}
+	failure = managedproxy.DialFailure{Stage: most.stage, Cause: most.cause}
+	if len(hops[most]) == 1 {
+		for hop := range hops[most] {
+			failure.Hop = hop
 		}
 	}
-	return failed, len(hops) > 0, hop
+	return failure, logged
 }
 
 func connectionInterrupted(err error) bool {
@@ -651,6 +683,12 @@ func diagnosticProbeReason(err error) string {
 	switch {
 	case errors.Is(err, ErrRealityAuthFailed):
 		return "reality_auth"
+	case errors.Is(err, ErrProxyBindFailed):
+		return "proxy_bind"
+	case errors.Is(err, ErrProxyResolveFailed):
+		return "proxy_resolve"
+	case errors.Is(err, ErrProxyHandshakeFailed):
+		return "proxy_handshake"
 	case errors.Is(err, ErrInterfaceDialRefused):
 		return "interface_dial"
 	case errors.Is(err, ErrTLSHandshakeFailed) && errors.Is(err, ErrExitProbeTimeout):

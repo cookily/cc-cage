@@ -59,18 +59,18 @@ func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
 		want     string
 		unwanted []string
 	}{
-		{"relay on applied route", true, []string{managedproxy.RealityHopRelay}, "原因是代理链前置节点的", []string{"出口节点"}},
-		{"exit on applied route", true, []string{managedproxy.RealityHopExit}, "原因是代理链出口节点的", []string{"前置节点"}},
-		{"single node", true, []string{managedproxy.RealityHopSingle}, "原因是所选节点的", []string{"前置节点", "出口节点"}},
-		{"conflicting hops", true, []string{managedproxy.RealityHopRelay, managedproxy.RealityHopExit}, "原因是代理节点的", []string{"前置节点", "出口节点"}},
-		{"other route", false, []string{managedproxy.RealityHopRelay}, "原因是代理节点的", []string{"前置节点", "出口节点"}},
+		{"relay on applied route", true, []string{managedproxy.RouteHopRelay}, "原因是代理链前置节点的", []string{"出口节点"}},
+		{"exit on applied route", true, []string{managedproxy.RouteHopExit}, "原因是代理链出口节点的", []string{"前置节点"}},
+		{"single node", true, []string{managedproxy.RouteHopSingle}, "原因是所选节点的", []string{"前置节点", "出口节点"}},
+		{"conflicting hops", true, []string{managedproxy.RouteHopRelay, managedproxy.RouteHopExit}, "原因是代理节点的", []string{"前置节点", "出口节点"}},
+		{"other route", false, []string{managedproxy.RouteHopRelay}, "原因是代理节点的", []string{"前置节点", "出口节点"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := useDiagnosticStore(t)
 			services := stallingTLSServices(t, func() {
-				_ = store.Record("warn", "proxy", "[TCP] dial CAGE --> ipv4.icanhazip.com:443 error: 203.0.113.5:443 connect error: REALITY authentication failed")
+				// CoreLogStream records each classified dial with its hop.
 				for _, hop := range tc.markers {
-					_ = store.Record("warn", "proxy", managedproxy.RealityHopMarker+hop)
+					_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"handshake/reality hop="+hop)
 				}
 			})
 			var checks atomic.Int32
@@ -114,7 +114,8 @@ func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
 func TestExitProbeIgnoresRealityFailureOffTheRoute(t *testing.T) {
 	store := useDiagnosticStore(t)
 	services := stallingTLSServices(t, func() {
-		_ = store.Record("warn", "proxy", "[TCP] dial other --> www.gstatic.com:443 error: 198.51.100.9:443 connect error: REALITY authentication failed")
+		// No hop: the failed endpoint is no hop of the applied route.
+		_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"handshake/reality")
 	})
 	ip, err := probeExitIPServices(context.WithValue(context.Background(), selectedRouteProbe{}, true), &http.Client{Timeout: 150 * time.Millisecond}, services, time.Minute, "")
 	if ip != "" || errors.Is(err, ErrRealityAuthFailed) || !errors.Is(err, ErrTLSHandshakeFailed) {
@@ -124,8 +125,7 @@ func TestExitProbeIgnoresRealityFailureOffTheRoute(t *testing.T) {
 
 func TestExitProbeIgnoresRealityFailureBeforeTheProbe(t *testing.T) {
 	store := useDiagnosticStore(t)
-	_ = store.Record("warn", "proxy", "[ip] connect error: REALITY authentication failed")
-	_ = store.Record("warn", "proxy", managedproxy.RealityHopMarker+managedproxy.RealityHopRelay)
+	_ = store.Record("warn", "proxy", managedproxy.DialFailureMarker+"handshake/reality hop=single")
 	_ = store.Record("warn", "exit-probe", "REALITY authentication failed")
 	time.Sleep(20 * time.Millisecond)
 	services := stallingTLSServices(t, func() {
