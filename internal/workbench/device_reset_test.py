@@ -190,6 +190,7 @@ class DeviceResetTest(unittest.TestCase):
         with mock.patch.object(MOD.shutil, "move", side_effect=move):
             restored = self.resetter.restore(res["batch_id"])
         self.assertEqual(restored["status"], "partial")
+        self.assertEqual([o["reason"] for o in restored["outcomes"] if o["status"] == "error"], ["exists"])
         self.assertEqual(list(claude.iterdir()), [])
         kept = {b["id"] for b in self.resetter.list_batches()}
         self.assertIn(res["batch_id"], kept)

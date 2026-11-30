@@ -244,6 +244,19 @@ def claude_pids(work_home: Path, own=(), proc_root: Path = Path("/proc")):
     return pids
 
 
+def _restore_reason(exc: OSError) -> str:
+    """A code the workbench words in the interface language."""
+    if isinstance(exc, FileExistsError) or exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+        return "exists"
+    if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return "permission"
+    if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+        return "no_space"
+    if exc.errno == errno.EBUSY:
+        return "busy"
+    return "io"
+
+
 def _item_ids(entries):
     return list(dict.fromkeys(entry["item_id"] for entry in entries))
 
@@ -723,7 +736,7 @@ class DeviceResetter:
                         pass
                 had_partial = True
                 remaining.append(entry)
-                outcomes.append({"id": entry["item_id"], "path": shown, "status": "error", "reason": exc.strerror or str(exc)})
+                outcomes.append({"id": entry["item_id"], "path": shown, "status": "error", "reason": _restore_reason(exc)})
 
         if aside_dir is not None and not aside_entries:
             shutil.rmtree(aside_dir, ignore_errors=True)

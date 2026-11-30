@@ -6613,9 +6613,6 @@
   "共用历史仍在使用": "shared history still in use",
   "路径不安全": "unsafe path",
   "{0}（{1}）": "{0} ({1})",
-  "未恢复": "not restored",
-  "未恢复：{0}。恢复副本已保留。": "Not restored: {0}. The restore copy was kept.",
-  "部分资料未恢复，恢复副本已保留。": "Some data was not restored. The restore copy was kept.",
   "已恢复；原位置的数据另存为一批恢复前资料。": "Restored. The data that was in those places is kept as a batch of pre-restore data.",
   "正在换机或恢复 Claude 资料，请稍后重试": "Claude data is being reset or restored. Try again shortly.",
   "ech-opts.config 不是有效的 Base64": "ech-opts.config isn't valid Base64",
@@ -6625,5 +6622,15 @@
   "向服务商要有效的 ECH 配置后重新导入，或关闭节点的 ech-opts": "Get a valid ECH config from the provider and import again, or turn off the node's ech-opts",
   "节点字段 ech-opts 必须是映射": "The node field ech-opts must be a mapping",
   "画面连接校验失败": "Display connection failed verification",
-  "画面连接失败": "Display connection failed"
+  "画面连接失败": "Display connection failed",
+  "原位置又写入了新数据": "new data was written there again",
+  "没有权限": "no permission",
+  "磁盘空间不足": "not enough disk space",
+  "读写出错": "read or write error",
+  "清理磁盘空间后，再点恢复此批资料": "Free up disk space, then restore this batch again",
+  "关闭 Claude 终端和 Desktop 后，再点恢复此批资料": "Close Claude terminals and Desktop, then restore this batch again",
+  "稍后再点恢复此批资料；仍未恢复时导出诊断包": "Restore this batch again later; if it still fails, export a diagnostics bundle",
+  "解决建议：{0}。": " Next: {0}.",
+  "部分资料未恢复。": "Some data was not restored.",
+  "部分资料未恢复，原因是 {0}。": "Some data was not restored: {0}."
 }
