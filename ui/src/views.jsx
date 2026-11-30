@@ -286,6 +286,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
   const box = useRef(),
     instance = useRef(),
     resizeTerminal = useRef(),
+    restoreRenderer = useRef(),
     socket = useRef();
   const [connected, setConnected] = useState(false),
     [preparing, setPreparing] = useState(Boolean(session.cli_session_id && !session.closed));
@@ -357,12 +358,25 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
     terminal.open(box.current);
     // customGlyphs needs the WebGL renderer; the DOM renderer draws those
     // characters from the font. Without WebGL, or after the browser drops
-    // the context (it keeps a limited number), xterm returns to the DOM.
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => webgl.dispose());
-      terminal.loadAddon(webgl);
-    } catch {}
+    // the context (it keeps about 16 and drops the oldest), xterm returns to
+    // the DOM, whose cells are wider: refit at once so the right edge and the
+    // PTY width stay right, and take WebGL back when the tab is shown again.
+    let webgl = null;
+    const attachWebgl = () => {
+      if (webgl || disposed) return;
+      try {
+        const addon = new WebglAddon();
+        addon.onContextLoss(() => {
+          addon.dispose();
+          if (webgl === addon) webgl = null;
+          resizeTerminal.current?.();
+        });
+        terminal.loadAddon(addon);
+        webgl = addon;
+      } catch {}
+    };
+    attachWebgl();
+    restoreRenderer.current = attachWebgl;
     instance.current = terminal;
     // The stream is replaced on every reconnect; the terminal and its screen
     // stay. offset is the absolute position of the next byte expected.
@@ -758,6 +772,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       window.removeEventListener("online", resume);
       reconnectNow.current = null;
       resizeTerminal.current = null;
+      restoreRenderer.current = null;
       const current = ws;
       ws = null;
       socket.current = null;
@@ -768,6 +783,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
   }, [session.id, session.cli_session_id]);
   useEffect(() => {
     if (visible) {
+      restoreRenderer.current?.();
       resizeTerminal.current?.();
       if (focused && !preparing) instance.current?.focus();
     }
