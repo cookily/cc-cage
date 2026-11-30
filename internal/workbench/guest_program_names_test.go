@@ -20,12 +20,21 @@ func TestWorkbenchCallsGuestProgramsByCurrentNames(t *testing.T) {
 	if len(former) < 10 {
 		t.Fatalf("former program list not found: %d", len(former))
 	}
-	sources, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
+	// The workbench with its test fakes (2026-11-30: three fakes still
+	// matched a former name and so no longer stood in for the call), and the
+	// guest scripts and Go of internal/cage. Their tests and the cleanup
+	// itself name the former programs on purpose, as migration inputs.
+	var sources []string
+	for _, pattern := range []string{"*.go", "*.sh", "*.py", "../cage/*.go", "../cage/*.sh", "../cage/*.py"} {
+		found, err := filepath.Glob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, found...)
 	}
 	for _, name := range sources {
-		if strings.HasSuffix(name, "_test.go") {
+		if name == "guest_program_names_test.go" || strings.HasPrefix(name, ".."+string(filepath.Separator)) &&
+			(strings.HasSuffix(name, "_test.go") || filepath.Base(name) == "guest-legacy-cleanup.sh") {
 			continue
 		}
 		text, err := os.ReadFile(name)

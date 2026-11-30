@@ -56,8 +56,8 @@ func TestAccountTimezoneEnvironmentReplacesOnlyTimezone(t *testing.T) {
 	cases := []struct {
 		name, mount, want string
 	}{
-		{"mounted", `cp "$2" "$3"`, "LANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/cage-open\nTZ=America/New_York\n"},
-		{"mount fails", "exit 32", "TZ=Asia/Shanghai\nLANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/cage-open"},
+		{"mounted", `cp "$2" "$3"`, "LANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/xdg-open\nTZ=America/New_York\n"},
+		{"mount fails", "exit 32", "TZ=Asia/Shanghai\nLANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/xdg-open"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestAccountTimezoneEnvironmentReplacesOnlyTimezone(t *testing.T) {
 			}
 			environment := filepath.Join(dir, "environment")
 			// Existing guests have the file without a final newline.
-			if err := os.WriteFile(environment, []byte("TZ=Asia/Shanghai\nLANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/cage-open"), 0644); err != nil {
+			if err := os.WriteFile(environment, []byte("TZ=Asia/Shanghai\nLANG=zh_CN.UTF-8\nLC_ALL=zh_CN.UTF-8\nBROWSER=/usr/local/bin/xdg-open"), 0644); err != nil {
 				t.Fatal(err)
 			}
 			script := strings.NewReplacer("/etc/workbench/environment", environment, "/run/", run+"/").Replace(accountTimezoneEnvironment("America/New_York"))

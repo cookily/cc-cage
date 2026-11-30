@@ -114,7 +114,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 				return claudeGuestSnapshot{LoggedIn: true, Email: "first@example.test"}, nil
 			}
 			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
-				if strings.Contains(command, "cage-claude-account") && strings.Contains(command, "login") {
+				if strings.Contains(command, "/usr/local/libexec/claude-account") && strings.Contains(command, "login") {
 					return "exit 0"
 				}
 				return "exit 1"
@@ -280,7 +280,7 @@ func TestHostCLIOfficialExecutable(t *testing.T) {
 	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "config"),
 		"ANTHROPIC_API_KEY=sk-ant-local-fixture", "ANTHROPIC_BASE_URL=" + model.URL, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1",
 		"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1,localhost", "LANG=en_US.UTF-8"}, func(command string) string {
-		return strings.ReplaceAll(command, "/usr/local/bin/cage-claude-account", "fixture-account")
+		return strings.ReplaceAll(command, "/usr/local/libexec/claude-account", "fixture-account")
 	})
 	call := func(stdin string, args ...string) string {
 		t.Helper()
