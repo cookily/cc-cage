@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "./api";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { InlineSelect } from "./inline-select";
-import { compactTokens, heatLevel, localToday, metricValue, summarizeUsage, tokenFields, tokenMetrics, usageBreakdown, usageClient, usageClients, usageSeries, yearCalendar } from "./token-usage.mjs";
+import { compactTokens, heatLevel, heatmapTooltipPosition, localToday, metricValue, summarizeUsage, tokenFields, tokenMetrics, usageBreakdown, usageClient, usageClients, usageSeries, yearCalendar } from "./token-usage.mjs";
 import "./token-usage.css";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -49,7 +49,7 @@ function UsageCurve({ series, mode, metric }) {
   const point = hover === null ? null : series[hover];
   const label = tr(tokenMetrics.find(([key])=>key===metric)?.[1]);
   return <>
-    <div className="token-curve-scroll"><svg className="token-curve" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={mode === "weekly" ? tr("每周{0}曲线", label) : mode === "cumulative" ? tr("累计{0}曲线", label) : tr("每日{0}曲线", label)}>
+    <div className="token-curve-scroll"><svg className="token-curve" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={mode === "weekly" ? tr("每周{0}曲线", label) : mode === "cumulative" ? tr("累计{0}曲线", label) : tr("每日{0}曲线", label)} onMouseLeave={()=>setHover(null)}>
       <defs>
         <linearGradient id="token-curve-fill" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="var(--success)" stopOpacity="0.18" />
@@ -61,11 +61,14 @@ function UsageCurve({ series, mode, metric }) {
         <text x={left-12} y={y(max*fraction)+4} textAnchor="end">{compactTokens(max*fraction)}</text>
       </g>)}
       {areaPath && <path d={areaPath} fill="url(#token-curve-fill)" />}
+      {point && <line x1={x(hover)} x2={x(hover)} y1={top} y2={height-bottom} className="token-curve-guide" />}
       <path d={path} className="token-curve-line" />
-      {series.map((point,index) => point.value === null ? null : <circle key={point.date}
-        cx={x(index)} cy={y(point.value)} r={hover===index ? 5 : 2.5} tabIndex={0}
-        className="token-curve-dot" role="img" aria-label={tr("{0}，{1} Token", point.date, point.value.toLocaleString())}
-        onMouseEnter={()=>setHover(index)} onFocus={()=>setHover(index)} onBlur={()=>setHover(null)} />)}
+      {series.map((point,index) => point.value === null ? null : <g key={point.date} onMouseEnter={()=>setHover(index)}>
+        <circle cx={x(index)} cy={y(point.value)} r={10} className="token-curve-hit" />
+        <circle cx={x(index)} cy={y(point.value)} r={hover===index ? 5 : 2.5} tabIndex={0}
+          className="token-curve-dot" role="img" aria-label={tr("{0}，{1} Token", point.date, point.value.toLocaleString())}
+          onFocus={()=>setHover(index)} onBlur={()=>setHover(null)} />
+      </g>)}
       {[0,Math.floor((series.length-1)/2),series.length-1].filter((n,index,items)=>n>=0&&items.indexOf(n)===index)
         .map(index=><text key={index} x={x(index)} y={height-8} textAnchor={index===0 ? "start" : index===series.length-1 ? "end" : "middle"}>{series[index]?.date.slice(5).replace("-","/")}</text>)}
     </svg></div>
@@ -80,9 +83,26 @@ export function TokenUsagePanel({ onConfirm }) {
   const [model,setModel] = useState("all"), [source,setSource] = useState("all");
   const [client,setClient] = useState("all");
   const [mode,setMode] = useState("daily"), [selected,setSelected] = useState("");
+  const [hoveredDate,setHoveredDate] = useState("");
   const generation = useRef(0), pending = useRef(false), mounted = useRef(false);
   const mutationError = useRef(false);
-  const heatScroll = useRef(null);
+  const heatScroll = useRef(null), activityRef = useRef(null), tooltipRef = useRef(null);
+  const hoverTimer = useRef(null);
+  const clearHoverSoon = useCallback((date) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => {
+      setHoveredDate((prev) => (prev === date ? "" : prev));
+    }, 60);
+  }, []);
+  const clearHoverNow = useCallback(() => {
+    clearTimeout(hoverTimer.current);
+    setHoveredDate("");
+  }, []);
+  const showHover = useCallback((date) => {
+    clearTimeout(hoverTimer.current);
+    setHoveredDate(date);
+  }, []);
+  useEffect(() => () => clearTimeout(hoverTimer.current), []);
   const load = useCallback(async (body) => {
     if (pending.current) return;
     pending.current = true;
@@ -129,6 +149,41 @@ export function TokenUsagePanel({ onConfirm }) {
   const series=usageSeries(calendar,days,metric,mode,today);
   const chosen=selected && selected.startsWith(activeYear) ? selected : (yearDays.at(-1)?.date || (activeYear===today.slice(0,4)?today:activeYear+"-01-01"));
   const chosenDay=days.get(chosen);
+  const activeMetricLabel=tr(tokenMetrics.find(([key])=>key===metric)?.[1]);
+  const activeHoverDate=hoveredDate && hoveredDate.startsWith(activeYear) && hoveredDate<=today ? hoveredDate : "";
+  const tipDay=activeHoverDate ? days.get(activeHoverDate) : null;
+  const tipValue=activeHoverDate ? metricValue(tipDay,metric) : null;
+  const tipLevel=activeHoverDate ? heatLevel(tipValue,maximum) : -1;
+  useLayoutEffect(()=>{
+    const tooltip=tooltipRef.current, activity=activityRef.current;
+    if (!activeHoverDate || !tooltip || !activity) return;
+    const cell=document.getElementById("token-day-"+activeHoverDate);
+    if (!cell) return;
+    const activityRect=activity.getBoundingClientRect();
+    const cellRect=cell.getBoundingClientRect();
+    const scale=activity.offsetWidth>0 ? activityRect.width/activity.offsetWidth : 1;
+    const {left,top,arrowLeft,placement}=heatmapTooltipPosition({
+      anchor:cellRect,
+      container:activityRect,
+      tooltip:{width:tooltip.offsetWidth,height:tooltip.offsetHeight},
+      viewport:{width:window.innerWidth,height:window.innerHeight},
+      scale,
+    });
+    tooltip.dataset.placement=placement;
+    tooltip.style.left=`${left}px`;
+    tooltip.style.top=`${top}px`;
+    tooltip.style.setProperty("--token-arrow-x",`${arrowLeft}px`);
+  },[activeHoverDate,metric,activeYear,model,source,client,tipValue,tipDay?.requests]);
+  useEffect(()=>{
+    if (!activeHoverDate) return;
+    const onKey=(event)=>{ if (event.key==="Escape") clearHoverNow(); };
+    window.addEventListener("keydown",onKey);
+    window.addEventListener("resize",clearHoverNow);
+    return ()=>{
+      window.removeEventListener("keydown",onKey);
+      window.removeEventListener("resize",clearHoverNow);
+    };
+  },[activeHoverDate,clearHoverNow]);
   const chartKey=[activeYear,model,source,client,metric,mode].join(":");
   const moveCell=(event,index)=>{
     const delta={ArrowLeft:-7,ArrowRight:7,ArrowUp:-1,ArrowDown:1}[event.key];
@@ -150,16 +205,40 @@ export function TokenUsagePanel({ onConfirm }) {
         <div><dd>{sums.requests.toLocaleString()}</dd><dt>{tr("已记录请求")}</dt></div>
         <div><dd>{activeDays}<small>{" " + tr("天")}</small></dd><dt>{tr("活跃天数")}</dt></div>
       </dl>
-      <section className="token-activity" aria-labelledby="token-heatmap-title">
-        <div className="token-section-heading"><h3 id="token-heatmap-title">{tr("{0} 年活动", activeYear)}</h3><span>{tr(tokenMetrics.find(([key])=>key===metric)?.[1])}</span></div>
-        <div className="token-heat-scroll" ref={heatScroll}><div className="token-heatmap" style={{"--token-weeks":calendar.at(-1).column+1}}>
+      <section className="token-activity" ref={activityRef} aria-labelledby="token-heatmap-title">
+        <div className="token-section-heading"><h3 id="token-heatmap-title">{tr("{0} 年活动", activeYear)}</h3><span>{activeMetricLabel}</span></div>
+        <div className="token-heat-scroll" ref={heatScroll} onScroll={clearHoverNow}><div className="token-heatmap" style={{"--token-weeks":calendar.at(-1).column+1}} onPointerLeave={clearHoverNow}>
           {calendar.filter(item=>item.date.endsWith("-01")).map(item=><span className="token-month" key={item.date} style={{gridColumn:item.column+1}}>{new Date(2000, Number(item.date.slice(5,7))-1, 1).toLocaleDateString(document.documentElement.lang || undefined, {month:"short"})}</span>)}
-          {calendar.map((item,index)=>{const value=metricValue(days.get(item.date),metric);return <button key={item.date} id={"token-day-"+item.date}
-            className={`token-cell level-${heatLevel(value,maximum)}${item.date>today?" token-future":""}`} style={{gridColumn:item.column+1,gridRow:item.row+2}}
-            aria-label={item.date>today ? tr("{0}，尚未到来", item.date) : value===null ? tr("{0}，无记录", item.date) : tr("{0}，{1} Token", item.date, value.toLocaleString())}
-            aria-pressed={chosen===item.date} disabled={item.date>today} tabIndex={chosen===item.date || !calendar.some(day=>day.date===chosen)&&index===0?0:-1}
-            onClick={()=>setSelected(item.date)} onFocus={()=>setSelected(item.date)} onKeyDown={event=>moveCell(event,index)}/>;})}
+          {calendar.map((item,index)=>{const value=metricValue(days.get(item.date),metric);const future=item.date>today;return <button key={item.date} id={"token-day-"+item.date}
+            className={`token-cell level-${heatLevel(value,maximum)}${future?" token-future":""}`} style={{gridColumn:item.column+1,gridRow:item.row+2}}
+            aria-label={future ? tr("{0}，尚未到来", item.date) : value===null ? tr("{0}，无记录", item.date) : tr("{0}，{1} Token", item.date, value.toLocaleString())}
+            aria-describedby={activeHoverDate===item.date?"token-heat-tooltip":undefined}
+            aria-pressed={chosen===item.date} disabled={future} tabIndex={chosen===item.date || !calendar.some(day=>day.date===chosen)&&index===0?0:-1}
+            onPointerEnter={event=>{if(!future && event.pointerType!=="touch")showHover(item.date);}}
+            onPointerLeave={event=>{if(event.pointerType!=="touch")clearHoverSoon(item.date);}}
+            onClick={()=>setSelected(item.date)}
+            onFocus={event=>{setSelected(item.date);if(!future && event.currentTarget.matches(":focus-visible"))showHover(item.date);}}
+            onBlur={()=>clearHoverSoon(item.date)}
+            onKeyDown={event=>moveCell(event,index)}/>;})}
         </div></div>
+        {activeHoverDate && <div id="token-heat-tooltip" ref={tooltipRef} className="token-heat-tooltip" role="tooltip" data-placement="top">
+          {tipValue!==null ? <>
+            <div className="token-heat-tooltip-main">
+              <i className={`token-heat-tooltip-dot level-${tipLevel}`} aria-hidden="true"/>
+              <strong>{tipValue.toLocaleString()} Token</strong>
+              {metric!=="total" && <span className="token-heat-tooltip-metric">{activeMetricLabel}</span>}
+            </div>
+            <div className="token-heat-tooltip-meta">
+              <span>{activeHoverDate}</span>
+              <span aria-hidden="true">·</span>
+              <span>{tr("{0} 次请求", tipDay.requests.toLocaleString())}</span>
+            </div>
+          </> : <div className="token-heat-tooltip-empty">
+            <i className="token-heat-tooltip-dot level--1" aria-hidden="true"/>
+            <strong>{activeHoverDate}</strong>
+            <span>{tr("无记录")}</span>
+          </div>}
+        </div>}
         <div className="token-activity-footer">
           <div className="token-day-detail" aria-live="polite"><strong>{chosen}</strong>{chosenDay ? <><span>{metricValue(chosenDay,metric).toLocaleString()} Token</span><span>{tr("{0} 次请求", chosenDay.requests.toLocaleString())}</span></> : <span>{tr("无记录")}</span>}</div>
           <div className="token-heat-legend"><span><i className="token-cell level--1"/>{tr("无记录")}</span><span>{tr("少")}{[0,1,2,3,4].map(level=><i key={level} className={`token-cell level-${level}`}/>)}{tr("多")}</span></div>

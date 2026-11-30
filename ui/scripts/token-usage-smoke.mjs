@@ -64,6 +64,25 @@ try {
   const classificationRows=main.getByRole("table",{name:"运行入口用量"}).locator("tbody tr");
   assert.equal(await classificationRows.count(),6);
   const day=main.getByRole("button",{name:/^2026-11-16，/});
+  const dayRow=rows.find(row=>row.date==="2026-11-16");
+  const dayTokens=dayRow.input_tokens+dayRow.output_tokens+dayRow.cache_read_input_tokens+dayRow.cache_creation_input_tokens;
+  const dayBgBefore=await day.evaluate(el=>getComputedStyle(el).backgroundColor);
+  await day.hover();
+  const tooltip=main.locator("#token-heat-tooltip");
+  await tooltip.waitFor({state:"visible"});
+  const tipText=await tooltip.textContent();
+  assert.ok(tipText.includes(`${dayTokens.toLocaleString()} Token`),`tooltip should include exact tokens: ${tipText}`);
+  assert.ok(tipText.includes("2026-11-16"),`tooltip should include hovered date: ${tipText}`);
+  assert.ok(tipText.includes(`${dayRow.requests} 次请求`),`tooltip should include request count: ${tipText}`);
+  const dayBgHover=await day.evaluate(el=>getComputedStyle(el).backgroundColor);
+  assert.equal(dayBgHover,dayBgBefore,"hovering a heatmap cell must preserve its heat color");
+  const tipBox=await tooltip.boundingBox(), dayBox=await day.boundingBox();
+  assert.ok(tipBox.y+tipBox.height<=dayBox.y+1,"tooltip should appear above the hovered cell");
+  const emptyDay=main.locator("#token-day-2026-04-15");
+  await emptyDay.hover();
+  assert.ok((await tooltip.textContent()).includes("2026-04-15") && (await tooltip.textContent()).includes("无记录"));
+  await totals.hover();
+  await tooltip.waitFor({state:"hidden"});
   await day.click();
   await page.keyboard.press("ArrowUp");
   assert.equal(await page.locator(":focus").getAttribute("id"),"token-day-2026-11-15");
@@ -73,14 +92,22 @@ try {
   }
   if(output) {
     await page.locator(".settings-content").evaluate(el=>el.scrollTop=0);
+    const activeCell=main.locator("#token-day-2026-10-15");
+    await activeCell.hover();
+    await tooltip.waitFor({state:"visible"});
     await page.screenshot({path:output+"/desktop.png",animations:"disabled"});
+    await totals.hover();
+    await tooltip.waitFor({state:"hidden"});
   }
   if(output)await main.locator(".token-trend").screenshot({path:output+"/curve.png",animations:"disabled"});
   if(output)await main.locator(".token-breakdown").screenshot({path:output+"/clients.png",animations:"disabled"});
   await page.setViewportSize({width:375,height:812});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.ok(await main.locator(".token-curve-scroll").evaluate(el=>el.scrollWidth>el.clientWidth));
-  assert.ok(await main.getByRole("table",{name:"运行入口用量"}).evaluate(el=>el.getBoundingClientRect().width<=innerWidth));
+  assert.ok(await main.getByRole("table",{name:"运行入口用量"}).evaluate(el=>el.getBoundingClientRect().right<=innerWidth+1));
+  const filtersBox=await main.locator(".token-filters").boundingBox();
+  const refreshBox=await main.locator(".token-refresh").boundingBox();
+  assert.ok(refreshBox.y>=filtersBox.y+filtersBox.height-1,"refresh button must not overlap filters on narrow screens");
   if(output)await page.screenshot({path:output+"/narrow.png",animations:"disabled"});
   if(output)await main.locator(".token-breakdown").screenshot({path:output+"/clients-narrow.png",animations:"disabled"});
   await page.setViewportSize({width:1280,height:850});
