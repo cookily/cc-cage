@@ -212,6 +212,7 @@ func (s *Server) attach() error {
 	s.browserViews.background(s.changeBrowserVisibility)
 	return nil
 }
+
 const monitorHealthFailureThreshold = 2
 
 func (s *Server) checkEnvironmentHealth(token string) error {
