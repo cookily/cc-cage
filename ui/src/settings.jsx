@@ -450,7 +450,7 @@ export function SettingsPanel({
                   aria-current={section === id ? "page" : undefined}
                   onClick={() => goToSection(id)}
                 >
-                  <Icon size={16} />
+                  <Icon size={17} />
                   {tr(label)}
                 </button>
               ))}

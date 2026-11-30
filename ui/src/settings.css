@@ -27,9 +27,12 @@
 }
 
 /* ── Sidebar ─────────────────────────────────────────────── */
+/* Icons, labels and the heading sit on the workbench sidebar's lines
+   (12px sidebar padding + 10px row padding), so nothing shifts sideways
+   when settings opens. */
 .settings-page .settings-sidebar {
   width: max(var(--sidebar-width), 248px);
-  padding: 20px 14px;
+  padding: 20px 12px;
 }
 /* Leaving settings: an icon-only ← at the top left (agreed 2026-11-28). */
 .settings-page .back-to-workspace {
@@ -38,7 +41,6 @@
   width: 34px;
   min-height: 34px;
   padding: 0;
-  margin-left: -2px;
   border-radius: 8px;
   color: var(--muted);
 }
@@ -47,7 +49,7 @@
   color: var(--strong);
 }
 .settings-page .settings-sidebar h2 {
-  margin: 22px 12px 14px;
+  margin: 22px 10px 14px;
   font-size: 1.5rem;
   font-weight: 650;
   letter-spacing: -0.01em;
@@ -71,7 +73,7 @@
 .settings-page .settings-sidebar nav button {
   position: relative;
   min-height: 36px;
-  padding: 7px 12px;
+  padding: 7px 10px;
   gap: 10px;
   border-radius: 8px;
   font-size: var(--s-sm);

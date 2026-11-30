@@ -27,7 +27,7 @@
   box-sizing: border-box;
   width: var(--sidebar-width);
   /* The logo lines up with the sidebar's icons below. */
-  padding: 0 6px 0 20px;
+  padding: 0 11px 0 19px;
 }
 .titlebar-start.collapsed { width: auto; justify-content: flex-start; }
 .titlebar .titlebar-brand { min-height: 26px; padding-block: 2px; }
@@ -113,7 +113,7 @@
 }
 .titlebar-slot { display: contents; }
 :root[data-window-frame="custom"] .settings-page .settings-sidebar h2 {
-  margin: 6px 12px 12px;
+  margin: 6px 10px 12px;
   font-size: 1.1429rem;
 }
 :root[data-window-frame="custom"] .settings-main {
