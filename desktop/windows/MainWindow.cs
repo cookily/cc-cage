@@ -795,6 +795,8 @@ internal sealed class MainWindow : Form
                     var appReference = request.Text("kind") switch {
                         "source" => "https://github.com/gege-tlph/Claude-Cage/commits/main",
                         "releases" => "https://github.com/gege-tlph/Claude-Cage/releases",
+                        "license" => "https://github.com/gege-tlph/Claude-Cage/blob/main/LICENSE",
+                        "third-party" => "https://github.com/gege-tlph/Claude-Cage/blob/main/THIRD_PARTY_LICENSES",
                         _ => throw new InvalidDataException("未知的项目页面")
                     };
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(appReference) { UseShellExecute = true });

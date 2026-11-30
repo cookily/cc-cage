@@ -1,12 +1,20 @@
-.about-build { margin: 24px 0; }
-.about-build > div { display: flex; align-items: baseline; gap: 20px; padding: 12px 0; border-bottom: 1px solid var(--line); }
-.about-build dt { min-width: 6em; color: var(--muted); }
-.about-build dd { margin: 0; color: var(--strong); overflow-wrap: anywhere; }
+/* 设置 → 关于: one card (logo, name, version, commit; then the update row),
+   the links below it (user, 2026-12-01: design A). */
 .about-settings code { user-select: text; }
-.about-check-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 24px; }
-.about-results { margin-top: 28px; }
-.about-result { padding: 20px 0; border-top: 1px solid var(--line); }
-.about-result h4 { margin: 0 0 12px; font-size: 1rem; font-weight: 550; }
-.about-result-status { color: var(--strong); }
-.about-result-detail { color: var(--muted); overflow-wrap: anywhere; }
-.about-result a { display: inline-flex; align-items: center; gap: 6px; color: var(--accent); margin-top: 4px; }
+.about-identity { display: flex; align-items: center; gap: 18px; padding: 22px 18px; border-bottom: 1px solid var(--line-subtle); }
+.about-logo { width: 64px; height: 64px; flex: none; }
+.about-identity-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.about-identity-copy > strong { font-size: 1.2857rem; font-weight: 650; color: var(--strong); line-height: 1.3; }
+.about-identity-copy > span { color: var(--muted); font-size: var(--s-sm); }
+.about-commit { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.about-commit code { font-size: var(--s-xs); color: var(--muted); }
+.about-tag { display: inline-flex; align-items: center; margin-inline-start: 8px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--s-xs); font-weight: 500; color: var(--muted); }
+.about-commit .about-tag { margin-inline-start: 0; }
+.settings-page .settings-content .settings-row.about-update-row { gap: 14px; }
+.about-update-row .status-icon { flex: none; }
+.about-progress { display: block; height: 4px; margin-top: 6px; max-width: 280px; border-radius: 999px; background: var(--line-subtle); overflow: hidden; }
+.about-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--duration-fast) var(--ease-out); }
+.about-links { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 4px; padding: 0 4px; }
+.about-links a { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); font-size: var(--s-sm); text-decoration: none; }
+.about-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.about-settings .failure-card { margin-top: 16px; }

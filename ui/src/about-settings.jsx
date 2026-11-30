@@ -1,20 +1,22 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ExternalLink, LoaderCircle, RefreshCw } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import "./about-settings.css";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { FailureCard } from "./failure-card";
 import { updateFailure } from "./update-failure.mjs";
+import { StatusIcon } from "./status-icon";
+import { ActionButton } from "./action-button";
+import { CageLogo } from "./cage-logo.jsx";
+import { ProductName } from "./product-name.jsx";
 
 const repository = "https://github.com/gege-tlph/Claude-Cage";
-const releaseMessages = {
-  current: "已是最新版本",
-  available: "发现新发行版",
-  ahead: "当前版本高于最新发行版",
-  unknown: "当前版本无法比较，请核对发行说明",
-  missing: "暂无可比较的公开发行版",
-};
+const links = [
+  ["releases", "发行说明", `${repository}/releases`],
+  ["license", "许可证", `${repository}/blob/main/LICENSE`],
+  ["third-party", "第三方许可", `${repository}/blob/main/THIRD_PARTY_LICENSES`],
+];
 const activePhases = new Set(["checking", "downloading", "downloaded", "verifying", "installing"]);
 
 // The App's own updater, the one behind the sidebar's update button, read as
@@ -29,50 +31,33 @@ function updaterResult(state) {
   return null;
 }
 
-function ReleasesLink({ onError }) {
-  const tr = useTranslation();
-  return <a href={`${repository}/releases`} target="_blank" rel="noopener noreferrer" onClick={async event => {
-    if (!nativeAvailable()) return;
-    event.preventDefault();
-    try { await native("appReference", { kind: "releases" }); }
-    catch (error) { onError(error.message); }
-  }}>{tr("查看发行说明与下载")}<ExternalLink size={13} aria-hidden="true" /></a>;
-}
+const clockTime = (value) => new Date(value).toLocaleTimeString(activeInterfaceLanguage(), { hour: "2-digit", minute: "2-digit" });
 
-// What the sidebar's button does next, as text.
-function UpdaterAction({ updates }) {
-  const tr = useTranslation();
-  const { state, run } = updates;
-  if (state.phase === "downloading") {
-    const percent = state.totalBytes > 0 ? Math.max(0, Math.min(100, Math.floor((state.receivedBytes || 0) / state.totalBytes * 100))) : null;
-    return <p className="about-result-detail" role="status">{percent === null ? tr("正在下载更新") : tr("正在下载更新 {0}%", percent)}</p>;
+// The update state as one row: a status circle, its name, and the one action
+// that comes next (user, 2026-12-01: design A).
+function updateRow(item, own, checking, tr) {
+  const phase = own?.state.phase;
+  const next = own?.state.latestVersion || item?.version || "";
+  if (checking) return { icon: "busy", title: tr("正在检查更新") };
+  if (phase === "downloading") {
+    const percent = own.state.totalBytes > 0 ? Math.max(0, Math.min(100, Math.floor((own.state.receivedBytes || 0) / own.state.totalBytes * 100))) : null;
+    return { icon: "busy", title: tr("正在下载 {0}", next), detail: percent === null ? "" : percent + "%", percent };
   }
-  if (state.phase === "verifying" || state.phase === "downloaded") return <p className="about-result-detail" role="status">{tr("正在验证更新")}</p>;
-  if (state.phase === "installing") return <p className="about-result-detail" role="status">{tr("正在安装更新，完成后自动重启")}</p>;
-  if (state.phase === "available" || state.phase === "ready")
-    return <button className="secondary-button" onClick={() => void run("install")}>{state.phase === "ready" ? tr("安装已下载的更新") : tr("下载更新")}</button>;
-  return null;
-}
-
-function ReleaseResult({ item, updates, onError }) {
-  const tr = useTranslation();
-  return <section className="about-result" aria-label={tr("发行版更新")}>
-    <h4>{tr("发行版更新")}</h4>
-    {!item ? <p className="footnote">{tr("尚未检查")}</p> : <>
-      {item.error && updates && updateFailure(item.error, updates.state.phase)
-        ? <FailureCard compact failure={updateFailure(item.error, updates.state.phase)} onTool={async (name) => {
-          if (name === "retry-update") return updates.run("install");
-          if (name === "releases") return native("appReference", { kind: "releases" });
-        }} />
-        : <p className={item.error ? "error-message" : "about-result-status"}>
-          {item.error ? localizeBackendMessage(item.error, tr) : tr(releaseMessages[item.status])}
-        </p>}
-      {item.retryAt && <p className="footnote">{tr("可于") + " "}{new Date(item.retryAt).toLocaleString(activeInterfaceLanguage())}{" " + tr("后重试")}</p>}
-      {item.version && <p className="about-result-detail">{item.version} · {item.prerelease ? tr("预发行版") : tr("正式版")}</p>}
-      {updates && <UpdaterAction updates={updates} />}
-    </>}
-    <ReleasesLink onError={onError} />
-  </section>;
+  if (phase === "downloaded" || phase === "verifying") return { icon: "busy", title: tr("正在验证 {0}", next) };
+  if (phase === "installing") return { icon: "busy", title: tr("正在安装 {0}", next) };
+  if (phase === "ready") return { icon: "selected", title: tr("{0} 已下载", next), action: "install" };
+  if (phase === "manual") return { icon: "info", title: tr("有新版本 {0}", next), action: "releases" };
+  if (!item) return { icon: "idle", title: tr("尚未检查"), action: "check" };
+  if (item.error) {
+    const retry = Date.parse(item.retryAt || "");
+    return { icon: "fail", title: localizeBackendMessage(item.error, tr), action: "check", detail: retry ? tr("{0} 后可重试", clockTime(retry)) : "" };
+  }
+  if (item.status === "available")
+    return { icon: "info", title: tr("有新版本 {0}", item.version), tag: item.prerelease ? tr("预发行版") : "", action: own ? "download" : "check" };
+  if (item.status === "current") return { icon: "done", title: tr("已是最新版本"), action: "check" };
+  if (item.status === "ahead") return { icon: "info", title: tr("高于最新发行版"), action: "check" };
+  if (item.status === "unknown") return { icon: "warn", title: tr("无法比较版本"), action: "check" };
+  return { icon: "idle", title: tr("暂无公开发行版"), action: "check" };
 }
 
 // updates: the App's updater when this page runs in the App; a browser or
@@ -125,23 +110,55 @@ export function AboutSettings({ updates }) {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
+  // In the App the links open in the system browser; elsewhere they are plain links.
+  const reference = (kind) => async (event) => {
+    if (!nativeAvailable()) return;
+    event.preventDefault();
+    try { await native("appReference", { kind }); } catch (failure) { setError(failure.message); }
+  };
+
+  const row = updateRow(item, own, checking, tr);
+  const version = loading ? tr("正在读取…") : build?.version || tr("未知");
+  const channel = build?.version?.includes("-") ? tr("预发行版") : tr("正式版");
+  const commit = build?.commit ? <code title={build.commit}>{build.commit.slice(0, 12)}</code> : <span>{loading ? tr("正在读取…") : tr("未记录")}</span>;
+  const action = row.action === "download" ? <button className="primary" onClick={() => void own.run("install")}>{tr("下载更新")}</button>
+    : row.action === "install" ? <button className="primary" onClick={() => void own.run("install")}>{tr("安装并重启")}</button>
+      : row.action === "releases" ? <button onClick={reference("releases")}>{tr("查看新版本")}</button>
+        : row.action === "check" ? <ActionButton phase={checking ? "busy" : "idle"} busyLabel={tr("正在检查")} disabled={coolingDown} onClick={check}>
+          {coolingDown ? tr("等待重试") : tr("检查更新")}</ActionButton>
+          : null;
+  const detail = row.detail || (checkedAt && row.percent == null && row.icon !== "busy" ? tr("检查于 {0}", clockTime(checkedAt)) : "");
+  const failure = item?.error && own && updateFailure(item.error, own.state.phase);
   return <section className="about-settings" aria-label={tr("关于 Cage lite")}>
-    <div className="section-title"><h3>{tr("关于")}</h3><p>{tr("Cage lite 的版本与更新信息")}</p></div>
-    <dl className="about-build">
-      <div><dt>{tr("软件版本")}</dt><dd>{loading ? tr("正在读取…") : build?.version || tr("未知")}</dd></div>
-      <div><dt>{tr("构建提交")}</dt><dd>{build?.commit ? <code title={build.commit}>{build.commit.slice(0, 12)}</code> : loading ? tr("正在读取…") : tr("未记录")}</dd></div>
-    </dl>
-    {build?.modified && <p className="footnote">{tr("此构建包含未提交的修改")}</p>}
-    <div className="about-check-actions">
-      <button className="secondary-button" onClick={check} disabled={checking || coolingDown || (own && activePhases.has(own.state.phase))}>
-        {checking ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
-        {checking ? tr("正在检查…") : coolingDown ? tr("等待重试") : tr("检测更新")}
-      </button>
-      {checkedAt && <span className="footnote">{tr("检查时间：")}{new Date(checkedAt).toLocaleString(activeInterfaceLanguage())}</span>}
+    <div className="section-title"><h3>{tr("关于")}</h3></div>
+    <div className="settings-card">
+      <div className="about-identity">
+        <CageLogo className="about-logo" />
+        <div className="about-identity-copy">
+          <strong><ProductName /></strong>
+          <span>{version} · {channel}</span>
+          <span className="about-commit">{commit}{build?.modified && <span className="about-tag">{tr("含未提交修改")}</span>}</span>
+        </div>
+      </div>
+      <div className="settings-row about-update-row" aria-live="polite" aria-busy={row.icon === "busy"}>
+        <StatusIcon state={row.icon} size={18} />
+        <div className="settings-row-copy">
+          <strong>{row.title}{row.tag && <span className="about-tag">{row.tag}</span>}</strong>
+          {row.percent != null && <span className="about-progress" role="progressbar" aria-label={tr("更新下载进度")} aria-valuenow={row.percent} aria-valuemin={0} aria-valuemax={100}>
+            <span style={{ width: row.percent + "%" }} /></span>}
+          {detail && <small>{detail}</small>}
+        </div>
+        {action && <div className="settings-row-control">{action}</div>}
+      </div>
     </div>
+    <nav className="about-links" aria-label={tr("链接")}>
+      {links.map(([kind, label, href]) => <a key={kind} href={href} target="_blank" rel="noopener noreferrer" onClick={reference(kind)}>
+        {tr(label)}<ExternalLink size={13} aria-hidden="true" /></a>)}
+    </nav>
+    {failure && <FailureCard compact failure={failure} onTool={async (name) => {
+      if (name === "retry-update") return own.run("install");
+      if (name === "releases") return native("appReference", { kind: "releases" });
+    }} />}
     {error && <p className="error-message" role="alert">{localizeBackendMessage(error, tr)}</p>}
-    <div className="about-results" aria-live="polite" aria-busy={checking}>
-      <ReleaseResult item={item} updates={own} onError={setError} />
-    </div>
   </section>;
 }

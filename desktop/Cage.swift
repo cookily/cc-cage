@@ -579,6 +579,8 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             switch body["kind"] as? String {
             case "source": path = "commits/main"
             case "releases": path = "releases"
+            case "license": path = "blob/main/LICENSE"
+            case "third-party": path = "blob/main/THIRD_PARTY_LICENSES"
             default: replyHandler(nil,"未知的项目页面"); return
             }
             let opened = NSWorkspace.shared.open(URL(string: "https://github.com/gege-tlph/Claude-Cage/" + path)!)

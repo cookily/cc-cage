@@ -37,28 +37,31 @@ for (const platform of ["darwin", "windows"]) {
     await page.getByRole("button", { name: "设置", exact: true }).click();
     await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "关于", exact: true }).click();
     const about = page.getByRole("region", { name: "关于 Cage lite", exact: true });
-    await about.getByText("0.2.3", { exact: true }).first().waitFor();
+    await about.getByText("0.2.3 · 正式版", { exact: true }).waitFor();
     await about.getByText("aaaaaaaaaaaa", { exact: true }).waitFor();
-    assert.ok(await about.getByText(/包含未提交的修改/).isVisible());
+    assert.ok(await about.getByText("含未提交修改", { exact: true }).isVisible());
     await about.getByText("已是最新版本", { exact: true }).waitFor();
     assert.equal(await about.getByText(/源码|主分支/).count(), 0, "the main-branch comparison is gone");
 
     next = { phase: "available", currentVersion: "0.2.3", latestVersion: "0.2.4", retryAt: "" };
-    await about.getByRole("button", { name: "检测更新", exact: true }).click();
-    await about.getByText("发现新发行版", { exact: true }).waitFor();
-    await about.getByText("0.2.4 · 正式版", { exact: true }).waitFor();
+    await about.getByRole("button", { name: "检查更新", exact: true }).click();
+    await about.getByText("有新版本 0.2.4", { exact: true }).waitFor();
+    await about.getByText(/^检查于 /).waitFor();
     await about.getByRole("button", { name: "下载更新", exact: true }).click();
     assert.ok(calls.includes("install"), "About's button runs the App's own update");
-    await about.getByRole("link", { name: "查看发行说明与下载" }).click();
-    assert.ok(calls.includes("reference:releases"));
+    await about.getByRole("link", { name: "发行说明" }).click();
+    await about.getByRole("link", { name: "许可证" }).click();
+    await about.getByRole("link", { name: "第三方许可" }).click();
+    assert.ok(["reference:releases", "reference:license", "reference:third-party"].every((call) => calls.includes(call)), "the links open through the App");
     await page.screenshot({ path: fileURLToPath(new URL(`${platform}-available.png`, output)), fullPage: true });
 
     next = { phase: "failed", currentVersion: "0.2.3", message: "更新源请求受限，请稍后重试", retryable: true, retryAt: new Date(+epoch + 30 * 60 * 1000).toISOString() };
     update = { phase: "current", currentVersion: "0.2.3", retryAt: "" };
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("cage-app-update", { detail: { phase: "current", currentVersion: "0.2.3", retryAt: "" } })));
     await about.getByText("已是最新版本", { exact: true }).waitFor();
-    await about.getByRole("button", { name: "检测更新", exact: true }).click();
+    await about.getByRole("button", { name: "检查更新", exact: true }).click();
     await about.getByText("更新源请求受限，请稍后重试", { exact: true }).waitFor();
+    await about.getByText(/ 后可重试$/).waitFor();
     await about.getByRole("button", { name: "等待重试", exact: true }).waitFor();
     assert.ok(await about.getByRole("button", { name: "等待重试", exact: true }).isDisabled());
 

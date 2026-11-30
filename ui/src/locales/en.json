@@ -6638,5 +6638,20 @@
   "窗口": "Window",
   "最小化": "Minimize",
   "最大化": "Maximize",
-  "还原": "Restore"
+  "还原": "Restore",
+  "正在下载 {0}": "Downloading {0}",
+  "正在验证 {0}": "Verifying {0}",
+  "正在安装 {0}": "Installing {0}",
+  "{0} 已下载": "{0} downloaded",
+  "有新版本 {0}": "New version {0}",
+  "{0} 后可重试": "Retry after {0}",
+  "高于最新发行版": "Newer than the latest release",
+  "无法比较版本": "Can't compare versions",
+  "暂无公开发行版": "No public release yet",
+  "安装并重启": "Install and restart",
+  "检查更新": "Check for updates",
+  "检查于 {0}": "Checked at {0}",
+  "含未提交修改": "Uncommitted changes",
+  "发行说明": "Release notes",
+  "第三方许可": "Third-party licenses"
 }

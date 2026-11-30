@@ -1101,7 +1101,9 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
     } else if (!strcmp(name, "appReference")) {
         const char *kind = text_member(request, "kind");
         const char *uri = !strcmp(kind, "source") ? "https://github.com/Lee-xeo/Claude-Cage/commits/main"
-            : !strcmp(kind, "releases") ? "https://github.com/Lee-xeo/Claude-Cage/releases" : NULL;
+            : !strcmp(kind, "releases") ? "https://github.com/Lee-xeo/Claude-Cage/releases"
+            : !strcmp(kind, "license") ? "https://github.com/Lee-xeo/Claude-Cage/blob/main/LICENSE"
+            : !strcmp(kind, "third-party") ? "https://github.com/Lee-xeo/Claude-Cage/blob/main/THIRD_PARTY_LICENSES" : NULL;
         if (!uri) reply_error(reply, "未知的项目页面");
         else {
             GError *error = NULL;
