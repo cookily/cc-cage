@@ -26,16 +26,22 @@
   gap: 6px;
   box-sizing: border-box;
   width: var(--sidebar-width);
-  padding: 0 6px 0 12px;
+  /* The logo lines up with the sidebar's icons below. */
+  padding: 0 6px 0 20px;
 }
 .titlebar-start.collapsed { width: auto; justify-content: flex-start; }
 .titlebar .titlebar-brand { min-height: 26px; padding-block: 2px; }
 .titlebar-sidebar-toggle { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 .titlebar-drag { flex: 1; min-width: 24px; }
 
+/* Window buttons drawn as small rounded tiles (34 × 24), like the app's icon
+   buttons. Each button is still the full row high, and the close button runs
+   to the window's right edge, so with the window maximized a throw of the
+   mouse into the top-right corner still lands on close. */
 .window-controls { display: flex; flex: none; }
 .window-controls button {
-  width: 46px;
+  position: relative;
+  width: 36px;
   height: 100%;
   min-height: 0;
   padding: 0;
@@ -44,17 +50,27 @@
   background: transparent;
   color: var(--ink);
   box-shadow: none;
-  transition: background-color 90ms linear, color 90ms linear;
 }
-.window-controls button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ink) 9%, transparent);
-  border-color: transparent;
+.window-controls button::before {
+  content: "";
+  position: absolute;
+  inset: 4px 1px;
+  border-radius: 6px;
+  background: transparent;
+  transition: background-color 90ms linear;
 }
-.window-controls button:active { background: color-mix(in srgb, var(--ink) 15%, transparent); }
-.window-controls .window-close:hover:not(:disabled) { background: #c42b1c; color: #fff; }
-.window-controls .window-close:active { background: #b22a1b; color: #fff; }
-.window-controls button:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
+.window-controls .window-close { width: 42px; }
+.window-controls .window-close::before { inset: 4px 7px 4px 1px; }
+.window-controls button:hover:not(:disabled) { background: transparent; border-color: transparent; }
+.window-controls button:hover:not(:disabled)::before { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.window-controls button:active::before { background: color-mix(in srgb, var(--ink) 15%, transparent); }
+.window-controls .window-close:hover:not(:disabled) { color: #fff; }
+.window-controls .window-close:hover:not(:disabled)::before { background: #c42b1c; }
+.window-controls .window-close:active::before { background: #b22a1b; }
+.window-controls button:focus-visible { outline: none; }
+.window-controls button:focus-visible::before { box-shadow: inset 0 0 0 2px var(--focus); }
 .window-controls svg {
+  position: relative;
   width: 10px;
   height: 10px;
   fill: none;
@@ -62,7 +78,8 @@
   stroke-width: 1;
   shape-rendering: crispEdges;
 }
-.window-controls .window-close svg { shape-rendering: geometricPrecision; }
+.window-controls .window-close svg { shape-rendering: geometricPrecision; margin-right: 6px; }
+@media (prefers-reduced-motion: reduce) { .window-controls button::before { transition: none; } }
 
 /* One frame: the sidebar's brand row moved up into the title bar, and the
    sidebar loses its edge line so it runs straight into the title bar. */
