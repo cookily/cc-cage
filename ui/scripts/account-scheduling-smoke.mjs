@@ -37,7 +37,8 @@ try{
   const policy=page.getByRole("combobox",{name:"新会话切换授权",exact:true});
   // The list floats over the card: opening it moves no other control
   // (2026-11-30: an in-flow list stretched the card and centered its neighbour).
-  const settled=()=>page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished)));
+  // allSettled: an animation cancelled meanwhile rejects its finished promise.
+  const settled=()=>page.evaluate(()=>Promise.allSettled(document.getAnimations().map(a=>a.finished)));
   await settled();
   const before=await policy.boundingBox();
   const own=await select.boundingBox();

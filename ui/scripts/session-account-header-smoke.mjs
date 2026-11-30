@@ -75,6 +75,10 @@ try {
   await panel.getByRole("button", { name: "换账号继续", exact: true }).click();
   const confirm = page.getByRole("dialog", { name: "把这段对话交给 账号 B 继续？" });
   await confirm.waitFor();
+  await page.evaluate(() => Promise.allSettled(document.getAnimations().map((a) => a.finished)));
+  // The dialog's scrim covers the options, not the other way round.
+  assert.ok(await panel.evaluate((node) => { const r = node.getBoundingClientRect(); return !node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + 10)); }),
+    "the dialog is above the options");
   await page.screenshot({ path: fileURLToPath(new URL("header-confirm-light.png", out)) });
   await confirm.getByRole("button", { name: "取消", exact: true }).click();
   await page.waitForTimeout(200);
