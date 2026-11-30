@@ -57,6 +57,18 @@ func (s *Server) runHistoryCommand(ctx context.Context, mode string, guests []st
 	return result, nil
 }
 
+// startHistorySync runs syncSharedHistory in the background, one at a time:
+// a first merge can take a while and must not hold up the monitor loop.
+func (s *Server) startHistorySync() {
+	if !s.historySyncing.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.historySyncing.Store(false)
+		s.syncSharedHistory()
+	}()
+}
+
 // syncSharedHistory mounts the shared history for every account that uses
 // it and keeps the others separate. Failures leave folders as they were.
 func (s *Server) syncSharedHistory() {
@@ -99,14 +111,16 @@ func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool
 	if !ready {
 		return errors.New("请先启动环境，再切换历史保存方式")
 	}
+	// op keeps terminals from starting meanwhile. The account lock is not
+	// held across the guest command: joining can merge a large history.
 	if !s.op.TryLock() {
 		return errors.New("环境正在处理其他操作，请稍后重试")
 	}
 	defer s.op.Unlock()
 	m := &s.claudeAccounts
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	list, err := s.loadClaudeAccounts()
+	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -132,10 +146,20 @@ func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool
 	if *isolated {
 		mode, want = "history-isolate", "isolated"
 	}
-	result, err := s.runHistoryCommand(ctx, mode, []string{a.guestID()})
-	if err != nil || result[a.guestID()] != want && result[a.guestID()] != "absent" {
+	guest := a.guestID()
+	result, err := s.runHistoryCommand(ctx, mode, []string{guest})
+	if err != nil || result[guest] != want && result[guest] != "absent" {
 		diagnostics.Log("warn", "accounts", fmt.Sprintf("switch history of account %s to %s: %v %v", shortAccountID(id), want, result, err))
 		return errors.New("切换历史保存方式失败，原因是该账号的历史目录仍在使用。解决建议：关闭该账号的 Desktop 后重试")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err = s.loadClaudeAccounts()
+	if err != nil {
+		return err
+	}
+	if a = list.find(id); a == nil || a.guestID() != guest {
+		return errors.New("账号已变化，请刷新面板后重试")
 	}
 	a.HistoryIsolated = *isolated
 	return s.saveClaudeAccounts(list)
@@ -151,13 +175,16 @@ func preferDiscovered(items []terminalConversation, record *mobileRecord, list c
 		score := 0
 		switch {
 		case item.Connection != "" || item.Running:
-			score = 3
+			score = 4
 		case record != nil && record.GuestConfig != "" && item.Config == record.GuestConfig:
-			score = 2
+			score = 3
 		default:
 			if selection, _ := matchDiscoveredAccount(list, item.Config); selection.ID != "" {
 				if a := list.find(selection.ID); a != nil && a.Status == "ready" {
 					score = 1
+					if a.Enabled {
+						score = 2 // in rotation, as the allocator would pick
+					}
 				}
 			}
 		}

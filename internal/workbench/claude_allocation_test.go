@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -31,6 +32,25 @@ func TestOnlyUsableAccountIsUsedOutsideAllocation(t *testing.T) {
 	_, err := s.selectClaudeAccount("", false, "")
 	if !errors.Is(err, errNoClaudeAllocation) || !strings.Contains(err.Error(), "#01 额度用完，"+time.Unix(reset, 0).Format("01-02 15:04")+" 重置") {
 		t.Fatalf("exhausted: %v", err)
+	}
+}
+
+// A verified shell login not added to scheduling is a choice the user may
+// mean: the one account outside rotation is not picked silently (user,
+// 2026-11-30); both are named instead.
+func TestShellLoginNotAddedStillCountsAsAChoice(t *testing.T) {
+	shell := claudeGuestSnapshot{LoggedIn: true, Email: "d@example.org", Organization: "home"}
+	s := allocationServer(t,
+		claudeAccount{ID: strings.Repeat("d", 24), Source: "default", Status: "ready", Email: shell.Email, Organization: "home"},
+		claudeAccount{ID: strings.Repeat("f", 24), Source: "managed", Status: "ready", Email: "f@example.org"},
+	)
+	s.ready = true
+	s.claudeAccounts.probe = func(_ context.Context, guest string) (claudeGuestSnapshot, error) {
+		return shell, nil
+	}
+	_, err := s.selectClaudeAccount("", false, "")
+	if !errors.Is(err, errNoClaudeAllocation) || !strings.Contains(err.Error(), "#01 未加入调度") || !strings.Contains(err.Error(), "#02 未参与分配") {
+		t.Fatalf("both candidates must be named: %v", err)
 	}
 }
 

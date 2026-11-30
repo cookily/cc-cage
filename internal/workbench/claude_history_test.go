@@ -30,6 +30,15 @@ func TestDedupeDiscoveredFollowsOneCopy(t *testing.T) {
 	if got = dedupeDiscovered(running, map[string]*mobileRecord{id: {GuestConfig: account}}, list); got[0].Config != home {
 		t.Fatalf("the running copy wins: %+v", got)
 	}
+	// Among accounts, the one in rotation is followed, as the allocator would.
+	enabled := strings.Repeat("e", 24)
+	inRotation := list
+	inRotation.Accounts = append([]claudeAccount{}, list.Accounts...)
+	inRotation.Accounts = append(inRotation.Accounts, claudeAccount{ID: enabled, Source: "managed", Status: "ready", Email: "e@example.org", Enabled: true})
+	both := []terminalConversation{copies[1], {CLIID: id, Config: "/home/u/.local/share/workbench/claude-accounts/" + enabled + "/config"}}
+	if got = dedupeDiscovered(both, nil, inRotation); !strings.Contains(got[0].Config, enabled) {
+		t.Fatalf("the account in rotation is followed: %+v", got)
+	}
 	single := []terminalConversation{other}
 	if got = dedupeDiscovered(single, nil, list); len(got) != 1 {
 		t.Fatal(got)

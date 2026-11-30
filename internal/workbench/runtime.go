@@ -230,7 +230,7 @@ func (s *Server) monitor(ctx context.Context) {
 			historySynced = time.Time{} // a restarted environment mounts again
 		} else if time.Since(historySynced) >= claudeHistorySync {
 			historySynced = time.Now()
-			s.syncSharedHistory()
+			s.startHistorySync()
 		}
 		timing := s.startMonitorTiming()
 		if s.op.TryLock() {

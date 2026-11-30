@@ -541,6 +541,24 @@ def running_sessions_cached(config, fresh=False):
     return [row for row in rows if isinstance(row, dict) and live(row.get("pid"))]
 
 
+def locate(request):
+    """Where one conversation ran: its file is projects/*/<id>.jsonl in some
+    account's history. One glob per account, no summary of the others."""
+    session_id = identifier(request["cli_id"])
+    for account in request["accounts"]:
+        config = config_directory(account)
+        for path in (config / "projects").glob("*/" + session_id + ".jsonl"):
+            if path.is_symlink():
+                continue
+            try:
+                workspace, _ = history_summary(path)
+            except (OSError, ValueError):
+                continue
+            if workspace:
+                return {"workspace": workspace, "config": str(config)}
+    return {}
+
+
 def discover(request):
     allowed = request["workspaces"]
     sessions = []
@@ -1332,6 +1350,8 @@ def main():
             return start_terminal(request, shell_umask) if os.name == "posix" else launch(request)
         if mode == "discover":
             result = discover(request)
+        elif mode == "locate":
+            result = locate(request)
         elif mode == "view":
             config = Path(request["config"]) if request.get("config") else config_directory(request.get("account") or "default")
             state = read_json(ROOT / identifier(request.get("connection") or request["cli_id"]) / "state.json", {})

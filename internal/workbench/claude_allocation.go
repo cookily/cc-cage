@@ -22,8 +22,13 @@ func usableClaudeAccount(a claudeAccount, logins map[string]bool, defaultSubject
 func onlyUsableClaudeAccount(list claudeAccountList, logins map[string]bool, defaultSubject string, now time.Time) string {
 	only := -1
 	for i, a := range list.Accounts {
-		// A shell login Cage only detected joins through 「加入调度」.
-		if !usableClaudeAccount(a, logins, defaultSubject) || a.Source == "default" && !a.Enabled {
+		// A shell login Cage only detected joins through 「加入调度」; until
+		// then it is never picked, but it is a choice the user may mean, so
+		// the other account isn't picked silently either (user, 2026-11-30).
+		if a.Source == "default" && !a.Enabled && a.Status == "ready" && !a.CodeUnlinked {
+			return ""
+		}
+		if !usableClaudeAccount(a, logins, defaultSubject) {
 			continue
 		}
 		if only >= 0 {
@@ -98,12 +103,12 @@ func noClaudeAllocation(list claudeAccountList, logins map[string]bool, defaultS
 			note(fmt.Sprintf("%s 与其他账号重复", name), fmt.Sprintf("在账号面板为 %s 登录另一个账号", name))
 		case a.Status != "ready":
 			note(fmt.Sprintf("%s 需要登录", name), fmt.Sprintf("在账号面板为 %s 授权 Code", name))
+		case !a.Enabled && a.Source == "default":
+			note(fmt.Sprintf("%s 未加入调度", name), fmt.Sprintf("在账号面板为 %s 点「加入调度」", name))
 		case a.Source == "default" && !usableClaudeAccount(a, logins, defaultSubject):
 			note(fmt.Sprintf("%s 的普通终端登录未核验", name), fmt.Sprintf("在账号面板对 %s 点「检查状态」", name))
 		case a.exhaustedUntil(now) > 0:
 			note(fmt.Sprintf("%s 额度用完，%s 重置", name, time.Unix(a.exhaustedUntil(now), 0).Format("01-02 15:04")), "等待额度重置，或在账号面板添加账号")
-		case !a.Enabled && a.Source == "default":
-			note(fmt.Sprintf("%s 未加入调度", name), fmt.Sprintf("在账号面板为 %s 点「加入调度」", name))
 		case !a.Enabled:
 			note(fmt.Sprintf("%s 未参与分配", name), "在账号面板为要使用的账号打开「参与分配」")
 		}

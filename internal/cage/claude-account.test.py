@@ -2128,6 +2128,34 @@ class SharedHistoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.history_mode("history-share", ["default"])
 
+    def test_project_memory_keeps_its_own_merge(self):
+        # The history merge must not apply "longer wins" to MEMORY.md: memory
+        # is merged line by line, and a conflict keeps the account private.
+        own = self.config / "projects" / "-p" / "memory"
+        self.write(own / "MEMORY.md", "- [a](a.md) own note\n")
+        self.write(own / "a.md", "own\n")
+        self.write(self.shared / "projects" / "-p" / "memory" / "MEMORY.md", "- [b](b.md) shared note that is longer\n")
+        self.write(self.shared / "projects" / "-p" / "memory" / "b.md", "shared\n")
+        self.assertTrue(helper.share_history(self.base))
+        index = (self.shared / "projects" / "-p" / "memory" / "MEMORY.md").read_text()
+        self.assertIn("own note", index)
+        self.assertIn("shared note", index)
+        self.assertFalse((self.base / "history-merge-backup" / "projects" / "-p" / "memory").exists())
+
+    def test_unmergeable_memory_keeps_history_private_this_time(self):
+        self.write(self.config / "projects" / "-p" / "memory" / "MEMORY.md", "own\n")
+        with patch.object(helper, "link_known_project_memory", lambda base, record=None: None):
+            self.assertFalse(helper.share_history(self.base))
+        self.assertEqual(self.calls, [])
+
+    def test_a_merge_error_never_blocks_the_launch(self):
+        self.write(self.config / "projects" / "-p" / "own.jsonl", "own\n")
+        def refuse(source, target):
+            raise PermissionError(13, "Permission denied")
+        with patch.object(helper, "link_or_copy", refuse):
+            self.assertFalse(helper.share_history(self.base))
+        self.assertEqual(self.calls, [])
+
     def test_failed_mount_leaves_history_private(self):
         def refuse(*args):
             raise OSError("sudo: a password is required")

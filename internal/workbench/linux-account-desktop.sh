@@ -329,6 +329,12 @@ if [[ -f "$XDG_RUNTIME_DIR/stopping" ]]; then
 fi
 exit 1
 SESSION
+# The unit gets its own mount namespace (PrivateTmp): a bind mount made inside
+# it would not reach the host, and the host could not undo it. Mount the shared
+# conversation history here; it propagates into the unit.
+if [[ $code != default ]]; then
+  /usr/local/libexec/claude-account history-share "$code" >/dev/null 2>&1 || :
+fi
 user=$(id -un)
 sudo systemd-run --quiet --no-block --collect --unit="$unit" --service-type=notify \
   --property="User=$user" --property="RuntimeDirectory=$unit" --property=RuntimeDirectoryMode=0700 \

@@ -212,14 +212,14 @@ def same_content(first, second):
         return False
 
 
-def merge_history(local, shared, backup):
+def merge_history(local, shared, backup, skip=(), only=None):
     """Link an account's own history into the shared folder. Nothing is moved
     out of the account folder, so a Cage without the mounts still finds it.
     Two different files under one name (a session continued in two places)
     keep the longer one in the shared folder and the other in the backup."""
     for entry in sorted(local.iterdir()):
         target = shared / entry.name
-        if entry.is_symlink():
+        if entry.is_symlink() or entry.name in skip or only is not None and entry.name not in only:
             continue
         if entry.is_dir():
             if target.is_symlink() or (os.path.lexists(target) and not target.is_dir()):
@@ -234,10 +234,13 @@ def merge_history(local, shared, backup):
                 kept = backup / entry.name
                 if entry.stat().st_size > target.stat().st_size:
                     if not os.path.lexists(kept):
-                        os.replace(target, kept)
-                    else:
-                        target.unlink()
-                    link_or_copy(entry, target)
+                        link_or_copy(target, kept)
+                    # The shared name never goes missing, even if this stops.
+                    staged = target.with_name("." + target.name + ".cage-merge")
+                    if os.path.lexists(staged):
+                        staged.unlink()
+                    link_or_copy(entry, staged)
+                    os.replace(staged, target)
                 elif not os.path.lexists(kept):
                     link_or_copy(entry, kept)
 
@@ -258,21 +261,40 @@ def share_history(base):
     common = Path.home() / ".claude"
     lock_dir = shared_root()
     lock_dir.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-    with (lock_dir / "history.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        for name in HISTORY_DIRS:
-            local, shared = config / name, common / name
-            shared.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-            if history_shared(local, shared):
-                continue
-            if local.is_symlink() or (os.path.lexists(local) and not local.is_dir()):
+    try:
+        if not history_shared(config / "projects", common / "projects"):
+            # Project memory has its own line-by-line merge (link_project_memory);
+            # the history merge skips it. A memory that cannot be merged keeps
+            # the account private this time, as the memory notice says.
+            with (lock_dir / "resources.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                link_known_project_memory(base, read_record(base) if base.is_dir() else None)
+            if any(path.is_dir() and not linked(path) for path in (config / "projects").glob("*/memory")):
                 return False
-            local.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
-            merge_history(local, shared, base / "history-merge-backup" / name)
-            try:
+        with (lock_dir / "history.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for name in HISTORY_DIRS:
+                local, shared = config / name, common / name
+                shared.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+                if history_shared(local, shared):
+                    continue
+                if local.is_symlink() or (os.path.lexists(local) and not local.is_dir()):
+                    return False
+                local.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+                backup = base / "history-merge-backup" / name
+                if name == "projects":
+                    for project in sorted(local.iterdir()):
+                        if project.is_dir() and not project.is_symlink():
+                            (shared / project.name).mkdir(mode=PRIVATE_MODE, exist_ok=True)
+                            merge_history(project, shared / project.name, backup / project.name, skip=("memory",))
+                        elif project.is_file() and not project.is_symlink():
+                            merge_history(local, shared, backup, only=(project.name,))
+                else:
+                    merge_history(local, shared, backup)
                 mount_command("/usr/bin/mount", "--bind", str(shared), str(local))
-            except (OSError, subprocess.SubprocessError):
-                return False
+    except (OSError, subprocess.SubprocessError, SharedResourceConflict):
+        # A launch never fails over the shared history; it stays private.
+        return False
     return True
 
 
@@ -2890,7 +2912,6 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         # Desktop starts its own CLI without arguments; prepare the profile.
         if account_id != DEFAULT:
             shared_profile_resources(base, desktop=True)
-            share_history(base)
         return 0
     elif mode == "statusline":
         base.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)

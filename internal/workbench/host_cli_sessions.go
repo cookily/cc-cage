@@ -79,27 +79,36 @@ func hostDirectory(roots map[string]string, guest string) string {
 }
 
 // locateConversation finds where a conversation ran, for `cage claude
-// --resume <id>` started in another directory.
+// --resume <id>` started in another directory. Only a folder Cage can open
+// (an authorized project or the environment folder) is returned.
 func (s *Server) locateConversation(ctx context.Context, id string) (hostDir, guestDir string, inTransfer bool) {
 	roots, transfer, err := s.conversationRoots()
 	if err != nil {
 		return "", "", false
 	}
-	found, _, err := s.discoverAllConversations(ctx, roots)
+	s.claudeAccounts.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	s.claudeAccounts.mu.Unlock()
 	if err != nil {
 		return "", "", false
 	}
-	for _, item := range found {
-		if item.CLIID != id {
-			continue
+	accounts := []string{"default"}
+	for _, a := range list.Accounts {
+		if a.guestID() != "default" {
+			accounts = append(accounts, a.guestID())
 		}
-		hostDir = hostDirectory(roots, item.Workspace)
-		if hostDir == "" {
-			return "", "", false
-		}
-		return hostDir, item.Workspace, transfer != "" && cage.StorageContains(transfer, hostDir)
 	}
-	return "", "", false
+	var found struct {
+		Workspace string `json:"workspace"`
+	}
+	if err := s.runCLIChannel(ctx, "locate", map[string]any{"cli_id": id, "accounts": accounts}, &found); err != nil || found.Workspace == "" {
+		return "", "", false
+	}
+	hostDir = hostDirectory(roots, found.Workspace)
+	if hostDir == "" {
+		return "", "", false
+	}
+	return hostDir, found.Workspace, transfer != "" && cage.StorageContains(transfer, hostDir)
 }
 
 // cliSessionsCommand prints the recent conversations of every folder and

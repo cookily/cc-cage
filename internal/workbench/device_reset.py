@@ -172,24 +172,35 @@ def _shares_history(local: Path, common: Path) -> bool:
         return False
 
 
-def release_history_mounts(accounts: Path, common: Path) -> bool:
-    """Account folders mount the shared history in ~/.claude (2026-11-30).
-    Unmount them before an account folder is moved or deleted, so neither
-    reaches through a mount into the shared history. False if one stays."""
-    if not accounts.is_dir() or accounts.is_symlink():
-        return True
-    released = True
-    for account in accounts.iterdir():
-        for name in HISTORY_DIRS:
-            local = account / "config" / name
-            for _ in range(4):
-                if not _shares_history(local, common / name):
-                    break
-                subprocess.run(["umount", str(local)], check=False,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if _shares_history(local, common / name):
-                released = False
-    return released
+def _mount_points_under(folder: Path):
+    """Mount points at or below folder, deepest first (/proc/self/mountinfo)."""
+    try:
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except OSError:
+        return []
+    base = str(folder).rstrip("/")
+    points = []
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) > 4:
+            point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+            if point == base or point.startswith(base + "/"):
+                points.append(point)
+    return sorted(set(points), key=len, reverse=True)
+
+
+def release_account_mounts(work_home: Path) -> bool:
+    """Account folders mount the shared history in ~/.claude (2026-11-30),
+    and a deleted account keeps its folder. Unmount everything under the
+    account folders before any Claude Code data is moved or deleted, so
+    nothing reaches through a mount. False if a mount stays."""
+    folders = [work_home / ".local" / "share" / "workbench" / "claude-accounts",
+               work_home / ".local" / "share" / "cage" / "claude-accounts",
+               work_home / ".claude-accounts"]
+    for folder in folders:
+        for point in _mount_points_under(folder):
+            subprocess.run(["umount", point], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return not any(_mount_points_under(folder) for folder in folders)
 
 
 def _rmtree_readonly(path: Path):
@@ -465,9 +476,17 @@ class DeviceResetter:
             except OSError:
                 pass
 
+        # Before ~/.claude or an account folder moves, while the mounts can
+        # still be found: otherwise a reset reaches through them, or stops
+        # half way on a busy mount point.
+        accounts_released = "claude_code" not in selected or release_account_mounts(self.work_home)
         for item_id in selected:
             item_changed = False
             item_error = ""
+            if item_id == "claude_code" and not accounts_released:
+                had_failure = True
+                outcomes.append({"id": item_id, "status": "error", "reason": "账号的共用历史仍在使用，已跳过 Claude Code 数据"})
+                continue
             for idx, (root, path) in enumerate(mapping[item_id]):
                 try:
                     check_safe_path(path, root)
@@ -476,10 +495,6 @@ class DeviceResetter:
                     had_failure = True
                     continue
                 if not path.exists():
-                    continue
-                if path.name == "claude-accounts" and not release_history_mounts(path, self.work_home / ".claude"):
-                    item_error = "账号的共用历史仍在使用，已跳过账号目录"
-                    had_failure = True
                     continue
                 try:
                     st = path.lstat()

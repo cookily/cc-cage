@@ -116,6 +116,7 @@ type Server struct {
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
 	conversationViews                                map[string]conversationView // guarded by conversationMu
 	conversationGeneration                           atomic.Uint64
+	historySyncing                                   atomic.Bool              // one background shared-history sync at a time
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses
 	monitorTimingMu                                  sync.Mutex
 	monitorTimingLogs                                map[string]monitorTimingLog
