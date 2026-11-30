@@ -376,11 +376,22 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
     )}
     {configOpen && (
       <div className="claude-profile-config">
+        {/* 「单独保存历史」 at the top right, beside what identifies the account (user, 2026-11-30). */}
+        <div className="claude-profile-config-head">
         <dl className="claude-account-details">
           {!!profile.number && <div><dt>{tr("Cage lite 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
           <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>
           <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>
         </dl>
+        {profile.source === "managed" && !profile.code_unlinked && (
+          <label className="check-line claude-history-separate"
+            title={active > 0 ? tr("请先结束该账号的终端，再切换历史保存方式") : profile.history_isolated ? tr("单独保存历史") : tr("共用历史")}>
+            <input type="checkbox" checked={Boolean(profile.history_isolated)} disabled={busy || !!environment || active > 0}
+              onChange={(e) => { const isolated = e.target.checked; perform(() => change({ action: "history", id: profile.id, history_isolated: isolated })); }} />
+            <span>{tr("单独保存历史")}</span>
+          </label>
+        )}
+        </div>
         <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />
         {desktopNetwork && <label className="claude-config-field"><span>{tr("账号出口")}</span>
           <InlineSelect aria-label={displayName + " " + tr("的代理节点")}
@@ -399,14 +410,6 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
           <label><span>{tr("接续分组")}</span><input aria-label={tr("{0} 的接续分组", (displayName))} value={group} maxLength={32} placeholder={tr("未分组，不跨账号接续")} onChange={event => setGroup(event.target.value)} /></label>
           <button disabled={busy || group === (profile.handoff_group || "")}>{tr("保存")}</button>
         </form>
-        {profile.source === "managed" && !profile.code_unlinked && (
-          <label className="check-line claude-history-separate"
-            title={active > 0 ? tr("请先结束该账号的终端，再切换历史保存方式") : profile.history_isolated ? tr("单独保存历史") : tr("共用历史")}>
-            <input type="checkbox" checked={Boolean(profile.history_isolated)} disabled={busy || !!environment || active > 0}
-              onChange={(e) => { const isolated = e.target.checked; perform(() => change({ action: "history", id: profile.id, history_isolated: isolated })); }} />
-            <span>{tr("单独保存历史")}</span>
-          </label>
-        )}
       </div>
     )}
     {!fromTerminal && defaultActive > 0 && <p className="field-help">
