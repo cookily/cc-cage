@@ -6,17 +6,21 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
 )
 
-// Application maintenance follows host proxy settings first. The managed route
-// is opened only after a host connection failure; HTTP errors retain their
-// original meaning, including release absence and update-source rate limits.
+// Application maintenance goes through the environment's 前置 first when its
+// route has one (user, 2026-12-01: in China the update source is reached the
+// way Ferry is), then host proxy settings, and opens the whole route only
+// after both failed to connect. HTTP errors retain their original meaning,
+// including release absence and update-source rate limits.
 func updateClient(configPath string) *http.Client {
 	return updateHTTPClient(&updateTransport{
 		host: hostproxy.NewTransport(), hostTimeout: 12 * time.Second,
+		openRelay:   func(ctx context.Context) (*http.Client, error) { return relayClient(ctx, configPath) },
 		openManaged: func(ctx context.Context) (*http.Client, error) { return managedClient(ctx, configPath) },
 	})
 }
@@ -35,29 +39,44 @@ func updateHTTPClient(transport http.RoundTripper) *http.Client {
 type updateTransport struct {
 	host        http.RoundTripper
 	hostTimeout time.Duration
+	// openRelay is the route's 前置 alone; errNoRelay when it has none.
+	openRelay   func(context.Context) (*http.Client, error)
+	relayOnce   sync.Once
+	relay       *http.Client
+	relayFailed atomic.Bool
 	openManaged func(context.Context) (*http.Client, error)
 	once        sync.Once
 	managed     *http.Client
 	managedErr  error
 }
 
+// errNoRelay: the environment's route has no 前置 (one node, or no proxy
+// applied); the update goes over this computer's network as before.
+var errNoRelay = errors.New("no relay hop")
+
 func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := req.Context().Err(); err != nil {
 		return nil, err
 	}
-	// Bound connection and response-header time without limiting a healthy
-	// archive transfer. Cancelling the caller must never start a second route.
-	ctx, cancel := context.WithCancel(req.Context())
-	timer := time.AfterFunc(t.hostTimeout, cancel)
-	resp, err := t.host.RoundTrip(req.Clone(ctx))
-	stopped := timer.Stop()
-	if err == nil && stopped && ctx.Err() == nil {
-		resp.Body = &routeBody{ReadCloser: resp.Body, cancel: cancel}
-		return resp, nil
+	if t.openRelay != nil && !t.relayFailed.Load() {
+		t.relayOnce.Do(func() {
+			if t.relay, _ = t.openRelay(req.Context()); t.relay == nil {
+				t.relayFailed.Store(true)
+			}
+		})
+		if !t.relayFailed.Load() {
+			if resp, err := t.bounded(req, t.relay.Transport); err == nil {
+				return resp, nil
+			}
+			if err := req.Context().Err(); err != nil {
+				return nil, err
+			}
+			// Later requests of this operation go straight to the next route.
+			t.relayFailed.Store(true)
+		}
 	}
-	cancel()
-	if resp != nil && resp.Body != nil {
-		resp.Body.Close()
+	if resp, err := t.bounded(req, t.host); err == nil {
+		return resp, nil
 	}
 	if err := req.Context().Err(); err != nil {
 		return nil, err
@@ -69,9 +88,34 @@ func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.managed.Transport.RoundTrip(req)
 }
 
+// bounded sends req on route, bounding connection and response-header time
+// without limiting a healthy archive transfer. Cancelling the caller must
+// never start a second route.
+func (t *updateTransport) bounded(req *http.Request, route http.RoundTripper) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	timer := time.AfterFunc(t.hostTimeout, cancel)
+	resp, err := route.RoundTrip(req.Clone(ctx))
+	stopped := timer.Stop()
+	if err == nil && stopped && ctx.Err() == nil {
+		resp.Body = &routeBody{ReadCloser: resp.Body, cancel: cancel}
+		return resp, nil
+	}
+	cancel()
+	if resp != nil && resp.Body != nil {
+		resp.Body.Close()
+	}
+	if err == nil {
+		err = context.DeadlineExceeded
+	}
+	return nil, err
+}
+
 func (t *updateTransport) CloseIdleConnections() {
 	if closer, ok := t.host.(interface{ CloseIdleConnections() }); ok {
 		closer.CloseIdleConnections()
+	}
+	if t.relay != nil {
+		t.relay.CloseIdleConnections()
 	}
 	if t.managed != nil {
 		t.managed.CloseIdleConnections()

@@ -26,15 +26,7 @@ var (
 	startProxyCore       = managedproxy.Start
 	fetchProxySource     = managedproxy.Fetch
 	proxyCorePath        = managedproxy.CorePath
-	readRelayGroupActive = func(ctx context.Context, profile, groupName string) string {
-		var pg struct {
-			Now string `json:"now"`
-		}
-		if err := managedproxy.API(ctx, profile, "GET", "/proxies/"+url.PathEscape(groupName), nil, &pg); err != nil {
-			return ""
-		}
-		return pg.Now
-	}
+	readRelayGroupActive = managedproxy.ActiveMember
 )
 
 type proxyInput struct {

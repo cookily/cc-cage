@@ -212,6 +212,36 @@ func managedClient(ctx context.Context, configPath string) (*http.Client, error)
 	return updateHTTPClient(&http.Transport{Proxy: nil, DialContext: egress.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 10 * time.Second}), nil
 }
 
+// relayClient goes through the 前置 of the applied route alone, as Cage's
+// Ferry sign-in does: the hop before the exit, reached from this computer.
+// errNoRelay when the route has no 前置 or no proxy is applied and running.
+func relayClient(ctx context.Context, configPath string) (*http.Client, error) {
+	cfg, err := cage.Load(configPath)
+	if err != nil {
+		return nil, errNoRelay
+	}
+	profile := filepath.Dir(configPath)
+	p, err := managedproxy.Applied(profile, cfg.ProxyURL, cfg.ProxyRevision)
+	if err != nil || !managedproxy.Running(ctx, profile, p) {
+		return nil, errNoRelay
+	}
+	active := func(group string) string {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		return managedproxy.ActiveMember(ctx, profile, group)
+	}
+	endpoint, ok, err := p.RelayEndpoint(active)
+	if err != nil || !ok {
+		return nil, errNoRelay
+	}
+	cfg.ProxyURL = endpoint
+	egress, err := cage.NewEgress(cfg)
+	if err != nil {
+		return nil, errNoRelay
+	}
+	return updateHTTPClient(&http.Transport{Proxy: nil, DialContext: egress.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 10 * time.Second}), nil
+}
+
 func allowedURL(u *url.URL, redirect bool) bool {
 	if u == nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || (u.Port() != "" && u.Port() != "443") {
 		return false

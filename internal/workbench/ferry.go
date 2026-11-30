@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -769,29 +768,14 @@ func (s *Server) ferryHopClient() (*http.Client, error) {
 	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext}, Timeout: 30 * time.Second, CheckRedirect: managedproxy.SubscriptionRedirect}, nil
 }
 
-// ferryHopEndpoint is the core endpoint of the route without its exit: the
-// credentials of the hop before the exit, or the route's own for one node.
-// For an auto 前置 there that is the node it uses now (active names it from
-// the core's group), or its first candidate while the core does not say.
+// ferryHopEndpoint is the core endpoint of the route without its exit
+// (managedproxy.RelayEndpoint), or the route's own for one node.
 func ferryHopEndpoint(p managedproxy.Store, route string, active func(group string) string) (string, error) {
-	if len(p.RouteHops) >= 2 {
-		hops, err := p.ResolveRoute()
-		if err != nil {
-			return "", err
-		}
-		hop := hops[len(hops)-2]
-		if hop.Relay == nil {
-			return p.NodeEndpoint(hop.NodeID)
-		}
-		if id := active(hop.GroupName); slices.Contains(hop.Candidates, id) {
-			return p.NodeEndpoint(id)
-		}
-		return p.NodeEndpoint(hop.Candidates[0]) // ResolveRoute leaves a group one at least
+	endpoint, ok, err := p.RelayEndpoint(active)
+	if err != nil || !ok {
+		return route, err
 	}
-	if len(p.Chain) < 2 {
-		return route, nil
-	}
-	return p.NodeEndpoint(p.Chain[len(p.Chain)-2])
+	return endpoint, nil
 }
 
 // ferrySourceClient is the client for the Ferry source: its import and

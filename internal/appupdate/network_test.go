@@ -176,3 +176,60 @@ func TestLiveAboutWithStoppedCageProxy(t *testing.T) {
 	}
 	t.Logf("Host-only update check succeeded with no Cage profile: release=%s prerelease=%t", got.Release.Version, got.Release.Prerelease)
 }
+
+// With a 前置 on the environment's route the update goes through it first,
+// then this computer's network, then the whole route (user, 2026-12-01).
+func TestUpdateTriesRelayThenHostThenWholeRoute(t *testing.T) {
+	type counts struct{ relay, host, managed int }
+	ok := func(n *int) http.RoundTripper {
+		return roundTrip(func(r *http.Request) (*http.Response, error) {
+			*n++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]")), Request: r}, nil
+		})
+	}
+	down := func(n *int) http.RoundTripper {
+		return roundTrip(func(*http.Request) (*http.Response, error) { *n++; return nil, errors.New("unreachable") })
+	}
+	for _, tc := range []struct {
+		name        string
+		relay, host bool // reachable
+		noRelay     bool
+		want        counts // after two requests
+	}{
+		{name: "relay works", relay: true, host: true, want: counts{relay: 2}},
+		{name: "relay down", relay: false, host: true, want: counts{relay: 1, host: 2}},
+		{name: "no relay", noRelay: true, host: true, want: counts{host: 2}},
+		{name: "relay and host down", relay: false, host: false, want: counts{relay: 1, host: 2, managed: 2}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c counts
+			relay, host := down(&c.relay), down(&c.host)
+			if tc.relay {
+				relay = ok(&c.relay)
+			}
+			if tc.host {
+				host = ok(&c.host)
+			}
+			tr := &updateTransport{host: host, hostTimeout: time.Second,
+				openRelay: func(context.Context) (*http.Client, error) {
+					if tc.noRelay {
+						return nil, errNoRelay
+					}
+					return &http.Client{Transport: relay}, nil
+				},
+				openManaged: func(context.Context) (*http.Client, error) { return &http.Client{Transport: ok(&c.managed)}, nil },
+			}
+			client := updateHTTPClient(tr)
+			for range 2 {
+				resp, err := client.Get(releasesURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+			}
+			if c != tc.want {
+				t.Fatalf("routes used %+v, want %+v", c, tc.want)
+			}
+		})
+	}
+}
