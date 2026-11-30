@@ -2570,6 +2570,7 @@ function App() {
           initialSection={settingsSection}
           sectionRequest={settingsRequest}
           onClose={() => { setSettingsOpen(false); setSettingsCarryOn(""); }}
+          onHome={() => { setManagementPage(""); setDesktopOpen(false); setHome(true); }}
           onSaved={refreshSettings}
           onConfirm={confirm}
           appUpdates={appUpdates}

@@ -101,8 +101,8 @@
 /* The title bar has the sidebar toggle; the pages' own expand buttons go. */
 :root[data-window-frame="custom"] .sidebar-expand { display: none; }
 /* Settings is the same frame: its sidebar runs into the title bar and its
-   pages are the sheet. Its own top row (‹ and 设置) is drawn into the title
-   bar's slot by settings.jsx, the way the workbench's logo row sits there. */
+   pages are the sheet. The title bar keeps the logo row (settings.jsx draws
+   it into the slot, minus the sidebar toggle); the logo leaves for 首页. */
 :root[data-window-frame="custom"] .settings-page {
   top: var(--titlebar-height);
   background: var(--chrome);
@@ -112,34 +112,9 @@
   padding-top: 6px;
 }
 .titlebar-slot { display: contents; }
-.titlebar-settings {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  box-sizing: border-box;
-  width: max(var(--sidebar-width), 248px);
-  padding: 0 6px 0 14px;
-}
-.titlebar-settings .back-to-workspace {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--muted);
-}
-.titlebar-settings .back-to-workspace:hover:not(:disabled) { background: var(--hover); color: var(--strong); }
-.titlebar-settings h2 {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 620;
-  color: var(--strong);
+:root[data-window-frame="custom"] .settings-page .settings-sidebar h2 {
+  margin: 6px 12px 12px;
+  font-size: 1.1429rem;
 }
 :root[data-window-frame="custom"] .settings-main {
   overflow: clip;
