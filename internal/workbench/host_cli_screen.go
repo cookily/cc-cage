@@ -19,13 +19,18 @@ func HostCLIDiagnostic(message string) string {
 
 // cliScreen is a streaming allowlist for bytes written to an actual host
 // terminal. Pipe output stays byte-for-byte intact. Control strings (including
-// clipboard and file transfer requests) are consumed through their terminator.
+// clipboard and file transfer requests) are consumed through their terminator;
+// only the OSC payloads accepted by safeCLIOSC are forwarded.
 type cliScreen struct {
 	state   byte
 	csi     []byte
+	osc     []byte
 	pending []byte
 	invalid bool
+	oscDrop bool
 }
+
+const cliOSCLimit = 512
 
 func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 	if len(p.pending) > 0 {
@@ -44,7 +49,9 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 				p.state = '['
 				p.csi = p.csi[:0]
 				p.invalid = false
-			case b == 0x90 || b == 0x98 || b == 0x9d || b == 0x9e || b == 0x9f:
+			case b == 0x9d:
+				p.startOSC()
+			case b == 0x90 || b == 0x98 || b == 0x9e || b == 0x9f:
 				p.state = 's'
 			case b >= 0x80:
 				if !utf8.FullRune(chunk) {
@@ -67,7 +74,9 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 				p.state = '['
 				p.csi = p.csi[:0]
 				p.invalid = false
-			case ']', 'P', 'X', '^', '_':
+			case ']':
+				p.startOSC()
+			case 'P', 'X', '^', '_':
 				p.state = 's'
 			case '(', ')':
 				p.state = b
@@ -106,6 +115,40 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 				p.state = 's'
 				continue
 			}
+		case 'o':
+			switch {
+			case b == 0x07:
+				out = p.endOSC(out, history, "\x07")
+			case b == 0x1b:
+				p.state = 'q'
+			case b >= 0xc0:
+				if !utf8.FullRune(chunk) {
+					p.pending = append(p.pending, chunk...)
+					return out
+				}
+				if _, n := utf8.DecodeRune(chunk); n > 1 {
+					p.appendOSC(chunk[:n])
+					chunk = chunk[n:]
+					continue
+				}
+				p.oscDrop = true
+			case b == 0x9c:
+				out = p.endOSC(out, history, "\x1b\\")
+			case b < 0x20 || b >= 0x7f:
+				p.oscDrop = true
+			default:
+				p.appendOSC(chunk[:1])
+			}
+		case 'q':
+			if b == '\\' || b == 0x07 || b == 0x9c {
+				out = p.endOSC(out, history, "\x1b\\")
+			} else {
+				p.oscDrop = true
+				if b != 0x1b {
+					p.state = 'o'
+					continue
+				}
+			}
 		case '[':
 			if b >= 0x40 && b <= 0x7e {
 				if !p.invalid && safeCLICSI(p.csi, b, history) {
@@ -123,6 +166,62 @@ func (p *cliScreen) filter(chunk []byte, history bool) []byte {
 		chunk = chunk[1:]
 	}
 	return out
+}
+
+func (p *cliScreen) startOSC() {
+	p.state = 'o'
+	p.osc = p.osc[:0]
+	p.oscDrop = false
+}
+
+func (p *cliScreen) appendOSC(b []byte) {
+	if len(p.osc)+len(b) > cliOSCLimit {
+		p.oscDrop = true
+		return
+	}
+	p.osc = append(p.osc, b...)
+}
+
+func (p *cliScreen) endOSC(out []byte, history bool, st string) []byte {
+	if !p.oscDrop && safeCLIOSC(p.osc, history) {
+		out = append(out, 0x1b, ']')
+		out = append(out, p.osc...)
+		out = append(out, st...)
+	}
+	p.state = 0
+	p.osc = p.osc[:0]
+	p.oscDrop = false
+	return out
+}
+
+// safeCLIOSC allows window titles (OSC 0/2) and Program Status (OSC 7501).
+// Title reports (CSI 21 t) stay blocked in safeCLICSI, so a title cannot be
+// echoed back as terminal input. Replayed history would announce stale states.
+func safeCLIOSC(payload []byte, history bool) bool {
+	code, text, ok := bytes.Cut(payload, []byte{';'})
+	if !ok {
+		return false
+	}
+	switch string(code) {
+	case "0", "2":
+		for _, r := range string(text) {
+			if unicode.IsControl(r) {
+				return false
+			}
+		}
+		return true
+	case "7501":
+		if history {
+			return false
+		}
+		for _, c := range text {
+			if c < 0x20 || c > 0x7e {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 func safeCLICSI(params []byte, final byte, history bool) bool {
