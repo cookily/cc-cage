@@ -247,7 +247,7 @@ func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string)
 			return
 		}
 		discard = func(ctx context.Context, id string) error {
-			_, err := s.guest(ctx, "exec /usr/local/bin/cage-claude-account discard-login "+id)
+			_, err := s.guest(ctx, "exec /usr/local/libexec/claude-account discard-login "+id)
 			return err
 		}
 	}
