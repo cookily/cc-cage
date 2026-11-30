@@ -454,12 +454,31 @@ function Expand-BuildArchive {
     Invoke-BuildTool $SevenZip @('x', '-y', '-bso0', '-bsp0', "-o$Destination", $Archive)
 }
 
+# The CAGE_GITHUB_MIRROR prefix for a GitHub download, as
+# fetch-build-artifact.mjs resolveArtifactURL applies it: HTTPS only, GitHub
+# hosts only, a prefix without credentials, query or fragment. The bytes are
+# still checked against the pinned hash afterwards (#1196).
+function Resolve-GitHubMirrorUrl {
+    param([string]$Uri)
+    $prefix = "$env:CAGE_GITHUB_MIRROR".Trim()
+    if (-not $prefix) { return $Uri }
+    $parsed = [Uri]$Uri
+    if ($parsed.Scheme -ne 'https' -or ($parsed.Host -ne 'github.com' -and $parsed.Host -ne 'raw.githubusercontent.com')) { return $Uri }
+    $mirror = [Uri]$prefix
+    if ($mirror.Scheme -ne 'https' -or $mirror.UserInfo -or $mirror.Query -or $mirror.Fragment) {
+        throw 'CAGE_GITHUB_MIRROR must be an HTTPS URL without credentials, query, or fragment.'
+    }
+    return $prefix.TrimEnd('/') + '/' + $Uri
+}
+
 function Save-ReleaseSourceTar {
     param([string]$Uri, [string]$Tar)
     if ($Uri -notlike 'https://*') { throw 'Source archive downloads must use HTTPS.' }
     $gzip = "$Tar.gz"
     try {
-        Invoke-WebRequest -Uri $Uri -OutFile $gzip -TimeoutSec 120 -MaximumRedirection 5 -ErrorAction Stop
+        # The release archive goes through the GitHub mirror like the other
+        # pinned downloads; the extracted tar is verified by its hash (#1196).
+        Invoke-WebRequest -Uri (Resolve-GitHubMirrorUrl $Uri) -OutFile $gzip -TimeoutSec 120 -MaximumRedirection 5 -ErrorAction Stop
     } catch {
         Write-Warning "Release source download failed. Falling back to Git: $($_.Exception.Message)"
         return $false
