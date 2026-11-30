@@ -28,8 +28,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
 	"github.com/google/uuid"
-	"github.com/sylvinus/agent-vm/internal/cliconversation"
 )
 
 func TestMobileCLIStandardGuestSettings(t *testing.T) {

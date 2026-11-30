@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
 // Names that programs inside the environment can observe: installed paths,

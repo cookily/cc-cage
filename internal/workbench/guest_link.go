@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // Guest is the Linux environment as one part of the workbench sees it.

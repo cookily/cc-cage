@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/clipboardfiles"
+	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 	"github.com/google/uuid"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/clipboardfiles"
-	"github.com/sylvinus/agent-vm/internal/transfermeta"
 )
 
 const clipboardWireLimit = 30 << 20

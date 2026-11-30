@@ -36,7 +36,7 @@ try {
     $app = Join-Path $result 'app'
     $resources = Join-Path $app 'resources'
     New-Item -ItemType Directory -Path $resources -Force | Out-Null
-    Invoke-BuildTool $go @('build', '-trimpath', '-ldflags', "-s -w -X github.com/sylvinus/agent-vm/internal/version.Version=$version", '-o', (Join-Path $resources 'cage.exe'), './cmd/cage-client')
+    Invoke-BuildTool $go @('build', '-trimpath', '-ldflags', "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=$version", '-o', (Join-Path $resources 'cage.exe'), './cmd/cage-client')
     Invoke-BuildTool $dotnet @('publish', 'desktop/windows/Cage.Windows.csproj', '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:EnableWindowsTargeting=true', '-p:PublishSingleFile=true', '-p:RestoreLockedMode=true', "-p:Version=$version", "-p:InformationalVersion=$version", '-o', $app)
     Get-ChildItem -LiteralPath $app -File | Where-Object { $_.Extension -in @('.pdb', '.xml') } | Remove-Item -Force

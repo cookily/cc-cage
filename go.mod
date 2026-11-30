@@ -1,4 +1,4 @@
-module github.com/sylvinus/agent-vm
+module github.com/Lee-xeo/Claude-Cage
 
 go 1.26.10
 

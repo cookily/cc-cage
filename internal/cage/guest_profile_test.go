@@ -1,7 +1,7 @@
 package cage
 
 import (
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"os/exec"
 	"strings"
 	"testing"

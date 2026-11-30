@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
 )
 
 // The test binary doubles as a plugin program: with TEST_PLUGIN_SERVE set it

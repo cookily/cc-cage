@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/google/uuid"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
 )
 
 // TestClaudeRealCLIMCPPromptsAndRelay exercises the real official Claude Code

@@ -21,10 +21,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/miekg/dns"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
-	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
 //go:embed browser-check.html

@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 // An applied core can exit or stop answering while the environment runs (it

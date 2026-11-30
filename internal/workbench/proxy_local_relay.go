@@ -3,7 +3,7 @@ package workbench
 import (
 	"net/http"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 // proxyLocalRelay allows or revokes a 127.0.0.1 port as the first hop of a

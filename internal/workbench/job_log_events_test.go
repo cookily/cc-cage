@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 // The advanced view asks for the run's events with ?level=; the simple view's

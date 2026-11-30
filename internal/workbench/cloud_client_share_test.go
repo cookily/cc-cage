@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 	"github.com/pkg/sftp"
-	"github.com/sylvinus/agent-vm/internal/remotehost"
 )
 
 // Exercise the real HTTP Upgrade and file protocol with a deliberately

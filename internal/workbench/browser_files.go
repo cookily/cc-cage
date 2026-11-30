@@ -13,9 +13,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sylvinus/agent-vm/internal/paths"
-	"github.com/sylvinus/agent-vm/internal/transfermeta"
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const browserFileLimit int64 = 2 << 30

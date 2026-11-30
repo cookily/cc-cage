@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sylvinus/agent-vm/internal/cagecmd"
+	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
 )
 
 // A name selects a registry ID. Sessions, guest directories and identity

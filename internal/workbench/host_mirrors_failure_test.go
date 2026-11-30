@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 // Every mirror is reached through the selected node: when none answers, the

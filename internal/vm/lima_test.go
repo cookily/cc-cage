@@ -27,10 +27,10 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/portfwd"
 	"github.com/lima-vm/lima/v2/pkg/registry"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/durable"
-	"github.com/sylvinus/agent-vm/internal/limaembed"
-	"github.com/sylvinus/agent-vm/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/durable"
+	"github.com/Lee-xeo/Claude-Cage/internal/limaembed"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
 func newTestLima(t *testing.T) *Lima {

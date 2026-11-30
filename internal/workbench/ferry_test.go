@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 const ferryTestSub = "https://ferry.example.com/sub/private-token?f=cage"

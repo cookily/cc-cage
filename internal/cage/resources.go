@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // ResourceLimits keeps the existing host-share policy while replacing the fixed

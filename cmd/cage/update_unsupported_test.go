@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
 )
 
 func TestHostUpdateInstallPointsToTheApp(t *testing.T) {

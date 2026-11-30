@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/offlinepack"
+	"github.com/Lee-xeo/Claude-Cage/internal/offlinepack"
 )
 
 func sum(s string) string {

@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
-	"github.com/sylvinus/agent-vm/internal/hostbridge"
-	"github.com/sylvinus/agent-vm/internal/hostproxy"
-	"github.com/sylvinus/agent-vm/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 // hostPluginView is one plugin as the plugin page shows it.

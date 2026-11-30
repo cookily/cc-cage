@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"go.yaml.in/yaml/v3"
 )
 

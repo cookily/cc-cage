@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 // The guest default directory is one mutable login slot. Every identity joined

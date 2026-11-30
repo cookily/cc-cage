@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 type phoneSurface string

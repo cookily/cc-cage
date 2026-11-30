@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/miekg/dns"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
 	"go.yaml.in/yaml/v3"
 )
 

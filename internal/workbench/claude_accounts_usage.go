@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 const (

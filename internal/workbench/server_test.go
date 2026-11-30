@@ -3,7 +3,7 @@ package workbench
 import (
 	"context"
 	"encoding/json"
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/exitpolicy"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 // settledTempDir is t.TempDir for directories that fixture processes or server

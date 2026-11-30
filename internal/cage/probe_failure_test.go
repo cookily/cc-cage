@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 func sixFailures(reason string) []probeFailure {

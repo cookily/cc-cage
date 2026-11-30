@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // An install failure keeps the operation for the caller and puts the install

@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/google/uuid"
-	"github.com/sylvinus/agent-vm/internal/diagnostics"
 )
 
 //go:embed cli_channel.py

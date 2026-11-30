@@ -26,7 +26,7 @@ import (
 	"github.com/pierrec/lz4/v4"
 	"github.com/ulikunitz/xz"
 
-	"github.com/sylvinus/agent-vm/internal/offlinepack"
+	"github.com/Lee-xeo/Claude-Cage/internal/offlinepack"
 )
 
 // The NodeSource key agent-vm.setup.sh installs with install_repository_key.

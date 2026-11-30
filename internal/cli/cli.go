@@ -12,8 +12,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sylvinus/agent-vm/internal/version"
-	"github.com/sylvinus/agent-vm/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 //go:embed help.txt

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 // limitFerry answers like Ferry with a limit of computers (2026-11-30):

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/netguard"
+	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
 )
 
 // A direct LAN lets the guest reach one private IPv4 network of the user's,

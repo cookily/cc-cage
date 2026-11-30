@@ -31,7 +31,7 @@ endif
 
 ASSETS := internal/limaembed/assets
 LDFLAGS := -s -w \
-	-X github.com/sylvinus/agent-vm/internal/version.Version=$(VERSION) \
+	-X github.com/Lee-xeo/Claude-Cage/internal/version.Version=$(VERSION) \
 	-X github.com/lima-vm/lima/v2/pkg/version.Version=$(LIMA_VERSION)
 # yq only edits Lima's YAML here: without its other formats (Lua, HCL, TOML,
 # XML...), 10% smaller. Tests run with the same tags.

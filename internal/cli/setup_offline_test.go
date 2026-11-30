@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/offlinepack"
-	"github.com/sylvinus/agent-vm/internal/version"
-	"github.com/sylvinus/agent-vm/internal/vm"
-	"github.com/sylvinus/agent-vm/internal/vm/vmtest"
+	"github.com/Lee-xeo/Claude-Cage/internal/offlinepack"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm/vmtest"
 )
 
 // offlineDataDir makes installation data for this build with one guest file.

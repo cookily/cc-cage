@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/miekg/dns"
-	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
 // DNSCheckHost is the name the first installation resolves before anything

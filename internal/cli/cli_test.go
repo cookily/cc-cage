@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/bashref"
-	"github.com/sylvinus/agent-vm/internal/version"
-	"github.com/sylvinus/agent-vm/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/internal/bashref"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 func run(t *testing.T, args ...string) bashref.Result {

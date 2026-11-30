@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/sylvinus/agent-vm/internal/mounts/spec"
+	"github.com/Lee-xeo/Claude-Cage/internal/mounts/spec"
 )
 
 // ErrNotFound is returned for a VM that does not exist.

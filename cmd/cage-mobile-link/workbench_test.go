@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/mobilelink"
-	"github.com/sylvinus/agent-vm/internal/relay"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/relay"
 )
 
 // Build ./cmd/cage and pass its absolute path in CAGE_MOBILE_E2E_BINARY.

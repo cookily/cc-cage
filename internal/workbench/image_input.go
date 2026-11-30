@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/transfermeta"
+	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 )
 
 const maxImageBytes = 20 << 20

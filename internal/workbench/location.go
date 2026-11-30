@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/sylvinus/agent-vm/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 )
 
 func lookupLocation(ctx context.Context, client *http.Client, address net.IP, options exitpolicy.LookupOptions) (Location, error) {

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 func TestProxyImportAPIReportsPartialSuccessAndProtectsRefresh(t *testing.T) {

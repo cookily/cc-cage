@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/appupdate/catalog"
-	"github.com/sylvinus/agent-vm/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {

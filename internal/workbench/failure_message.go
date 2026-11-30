@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sylvinus/agent-vm/internal/host"
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const failureHelp = "在设置中导出诊断包，并附上出错时正在执行的操作。"

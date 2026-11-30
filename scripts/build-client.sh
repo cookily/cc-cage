@@ -37,7 +37,7 @@ go list -deps ./cmd/cage-client > "$stage/dependencies.txt"
 if grep -Eq 'internal/limaembed|github.com/lima-vm/lima/v2|github.com/Code-Hex/vz' "$stage/dependencies.txt"; then
   echo 'The client unexpectedly depends on a virtual machine runtime; build stopped.' >&2; exit 1
 fi
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/sylvinus/agent-vm/internal/version.Version=$version" -o "$stage/cage" ./cmd/cage-client
+CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=$version" -o "$stage/cage" ./cmd/cage-client
 "$stage/cage" verify-web-assets
 mkdir -p "$stage/result"
 

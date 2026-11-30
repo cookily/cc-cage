@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/mobilelink"
-	"github.com/sylvinus/agent-vm/internal/remotelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
 	"golang.org/x/sync/singleflight"
 )
 

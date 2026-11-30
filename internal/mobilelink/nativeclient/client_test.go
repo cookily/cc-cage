@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 func TestResumeRebindsReclaimedLoopbackListener(t *testing.T) {

@@ -2,8 +2,8 @@ package vm
 
 import (
 	"encoding/json"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"io"
 	"os"
 	"path/filepath"

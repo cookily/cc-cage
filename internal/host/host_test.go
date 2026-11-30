@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/bashref"
+	"github.com/Lee-xeo/Claude-Cage/internal/bashref"
 )
 
 // The same values and notices as _agent_vm_cap_resource, on a host of 8

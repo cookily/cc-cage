@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // The English interface splits "<action>失败：<reason>。<next>" and translates

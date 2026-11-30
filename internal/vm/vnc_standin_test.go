@@ -12,7 +12,7 @@ import (
 
 	"github.com/lima-vm/lima/v2/pkg/portfwd"
 
-	"github.com/sylvinus/agent-vm/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // standInEnv makes the test binary a stand-in for one of a VM's processes

@@ -3,7 +3,7 @@ package host
 import (
 	"path/filepath"
 
-	"github.com/sylvinus/agent-vm/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
 // HypervisorReady reports whether Windows Hypervisor Platform can run a

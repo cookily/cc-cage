@@ -3,8 +3,8 @@ package workbench
 import (
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/usererror"
-	"github.com/sylvinus/agent-vm/internal/version"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 // Stopping the environment for an update fails in the three-part wording the

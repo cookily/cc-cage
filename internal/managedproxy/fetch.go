@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
 	"github.com/miekg/dns"
-	"github.com/sylvinus/agent-vm/internal/hostproxy"
 )
 
 // BootstrapClient serves only explicitly host-routed subscription requests.

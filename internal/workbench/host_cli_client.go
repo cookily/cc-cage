@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/cagecmd"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/gorilla/websocket"
-	"github.com/sylvinus/agent-vm/internal/cage"
-	"github.com/sylvinus/agent-vm/internal/cagecmd"
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
 	"golang.org/x/term"
 )
 

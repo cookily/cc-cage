@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 func relayRequest(t *testing.T, s *Server, body string, trusted bool) *httptest.ResponseRecorder {

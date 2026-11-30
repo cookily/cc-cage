@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/sylvinus/agent-vm/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 // Claude Desktop and file transfer failures (notes/failure-text-audit-

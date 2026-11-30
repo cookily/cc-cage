@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sylvinus/agent-vm/internal/durable"
+	"github.com/Lee-xeo/Claude-Cage/internal/durable"
 )
 
 func TestConfigChangeRequiresStop(t *testing.T) {

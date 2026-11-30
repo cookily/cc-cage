@@ -7,7 +7,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/sylvinus/agent-vm/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
 )
 
 // Cage lite installs updates from the app only: its Windows updater keeps the

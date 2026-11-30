@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/google/uuid"
-	"github.com/sylvinus/agent-vm/internal/cliconversation"
-	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 const (

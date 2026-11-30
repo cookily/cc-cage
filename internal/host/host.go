@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/pbnjay/memory"
-	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 // A VM handed more CPU or RAM than the host can spare makes the host
