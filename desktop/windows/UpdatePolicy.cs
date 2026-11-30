@@ -83,6 +83,18 @@ internal static partial class UpdatePolicy
         return path;
     }
 
+    // The patched folder is "stage" in the installer's own download folder,
+    // so it goes with that folder; no other path is passed to an installer.
+    public static string StagePath(string raw, string archive)
+    {
+        var path = Path.GetFullPath(raw);
+        if (!string.Equals(path, Path.Combine(Path.GetDirectoryName(archive)!, "stage"), StringComparison.OrdinalIgnoreCase) ||
+            !Directory.Exists(path))
+            throw new InvalidDataException("更新文件不属于 Cage lite 的私有下载目录");
+        PlainPath(path);
+        return path;
+    }
+
     public static void PlainPath(string path)
     {
         var entry = Path.GetFullPath(path);

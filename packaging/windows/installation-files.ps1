@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare', 'move', 'restore', 'cleanup', 'complete', 'abandon', 'uninstall', 'detach', 'attach', 'heal', 'close-app', 'inspect-stage')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('prepare', 'move', 'restore', 'cleanup', 'complete', 'abandon', 'uninstall', 'detach', 'attach', 'heal', 'close-app', 'inspect-stage', 'verify-stage')][string]$Operation,
     [Parameter(Mandatory)][string]$Target,
     [string]$Source,
     [string]$Receipt,
@@ -547,6 +547,35 @@ if ($Operation -eq 'prepare') {
     }
     foreach ($id in $closed) { Wait-Process -Id $id -Timeout 10 -ErrorAction SilentlyContinue }
     Write-Output ('closed ' + $closed.Count)
+} elseif ($Operation -eq 'verify-stage') {
+    # The update installer (Cage-<version>-windows-amd64-update.exe, built
+    # with UPDATE_ONLY) installs a folder the App built from a patch instead of
+    # a payload of its own. Before anything moves, that folder must hold
+    # exactly the files of this installer's embedded list, with their
+    # digests, and the same list; no link or other entry.
+    $diagnosticStep = 'verifying_patched_files'
+    $listed = Read-FileManifest $Manifest
+    if ($listed.Count -eq 0) { throw 'The installer carries no valid file list.' }
+    $root = [IO.Path]::GetFullPath($Target).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $stagedList = Join-Path $root $manifestName
+    if (!(Test-Path -LiteralPath $stagedList -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $stagedList -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $Manifest -Algorithm SHA256).Hash) {
+        throw 'The staged file list is not this installer''s.'
+    }
+    $count = 0
+    foreach ($entry in Get-ChildItem -LiteralPath $root -Recurse -Force) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The staged folder holds a link.' }
+        if ($entry.PSIsContainer) { continue }
+        $relative = $entry.FullName.Substring($root.Length + 1).Replace('\', '/')
+        if ($relative -eq $manifestName) { continue }
+        if (!$listed.ContainsKey($relative)) { throw 'The staged folder holds a file the list does not name.' }
+        if ((Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -ne $listed[$relative]) {
+            throw 'A staged file differs from the list.'
+        }
+        $count++
+    }
+    if ($count -ne $listed.Count) { throw 'A listed file is missing from the staged folder.' }
+    'verified'
 } elseif ($Operation -eq 'inspect-stage') {
     # The installer could not unpack its payload into the staged folder
     # (#488). Facts for its diagnostics, compared with its embedded build

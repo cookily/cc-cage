@@ -42,6 +42,22 @@ type Candidate struct {
 	Version   string `json:"version"`
 	Archive   Asset  `json:"archive"`
 	Checksums Asset  `json:"checksums"`
+	// Patch and Updater are the Windows update from the running version
+	// (user, 2026-12-01): the patch from it and the signed installer that
+	// installs a patched folder. Either may be missing; the full installer
+	// (Archive) is then used.
+	Patch   Asset `json:"patch,omitempty"`
+	Updater Asset `json:"updater,omitempty"`
+}
+
+// PatchName is the Windows patch of release to from release from.
+func PatchName(to, from string) string {
+	return "Cage-" + to + "-windows-amd64-patch-from-" + from + ".zip"
+}
+
+// UpdaterName is release version's installer of a patched folder.
+func UpdaterName(version string) string {
+	return "Cage-" + version + "-windows-amd64-update.exe"
 }
 
 func archiveName(version, goos, goarch string) (string, error) {
@@ -85,12 +101,22 @@ func Select(releases []Release, current, goos, goarch string) (*Candidate, error
 		}
 		c := Candidate{Version: v}
 		name, _ := archiveName(v, goos, goarch)
+		patch, updater := "", ""
+		if goos == "windows" && goarch == "amd64" {
+			patch, updater = PatchName(v, current), UpdaterName(v)
+		}
 		for _, a := range r.Assets {
 			if a.State != "uploaded" {
 				continue
 			}
 			if a.Name == name && a.Size > 0 && a.Size <= MaxArchive {
 				c.Archive = a
+			}
+			if patch != "" && a.Name == patch && a.Size > 0 && a.Size <= MaxArchive {
+				c.Patch = a
+			}
+			if updater != "" && a.Name == updater && a.Size > 0 && a.Size <= MaxArchive {
+				c.Updater = a
 			}
 			if a.Name == "SHA256SUMS" && a.Size > 0 && a.Size <= 64<<10 {
 				c.Checksums = a
@@ -105,6 +131,10 @@ func Select(releases []Release, current, goos, goarch string) (*Candidate, error
 		}
 		if c.Archive.Digest == "" && c.Checksums.URL == "" {
 			continue
+		}
+		// A patch is used only with its installer, both from this release.
+		if c.Patch.URL != base+patch || c.Updater.URL != base+updater {
+			c.Patch, c.Updater = Asset{}, Asset{}
 		}
 		best = &c
 	}
@@ -124,10 +154,17 @@ func DigestValue(raw string) (string, error) {
 }
 
 func (c Candidate) SHA256(b []byte) (string, error) {
+	return c.AssetSHA256(c.Archive, b)
+}
+
+// AssetSHA256 is the digest of one of the release's assets: the release's
+// own (the API's digest field) and its SHA256SUMS b, which must agree when
+// both exist.
+func (c Candidate) AssetSHA256(a Asset, b []byte) (string, error) {
 	var hash string
-	if c.Archive.Digest != "" {
+	if a.Digest != "" {
 		var err error
-		hash, err = DigestValue(c.Archive.Digest)
+		hash, err = DigestValue(a.Digest)
 		if err != nil {
 			return "", err
 		}
@@ -141,7 +178,7 @@ func (c Candidate) SHA256(b []byte) (string, error) {
 	found := ""
 	for _, line := range strings.Split(string(b), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != c.Archive.Name {
+		if len(fields) != 2 || strings.TrimPrefix(fields[1], "*") != a.Name {
 			continue
 		}
 		h, err := DigestValue("sha256:" + fields[0])

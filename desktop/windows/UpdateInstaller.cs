@@ -149,9 +149,12 @@ internal static class UpdateInstaller
             // path is passed separately and no command shell is involved.
             // The installer writes its phase there, which the window follows.
             var diagnostics = installerDiagnostics ?? Path.Combine(AppUpdater.Root, "install-" + plan.Confirmation + ".json");
+            // The update installer takes the patched folder; it checks every
+            // file against its own signed list before installing.
+            var stage = plan.Stage == null ? "" : $"/STAGE=\"{UpdatePolicy.StagePath(plan.Stage, plan.Archive)}\" ";
             using (var installer = Process.Start(new ProcessStartInfo(plan.Archive) {
                 UseShellExecute = false, CreateNoWindow = true,
-                Arguments = "/S /UPDATE " + $"/DIAGNOSTICS=\"{diagnostics}\" " + "/D=" + plan.Target,
+                Arguments = "/S /UPDATE " + stage + $"/DIAGNOSTICS=\"{diagnostics}\" " + "/D=" + plan.Target,
                 WorkingDirectory = Path.GetDirectoryName(plan.Archive),
             }) ?? throw new IOException("无法启动 Windows 安装器"))
             {

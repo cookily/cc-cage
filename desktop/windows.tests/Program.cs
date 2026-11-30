@@ -138,6 +138,16 @@ var good = Path.Combine(root, "download-abc", "Cage-setup.exe");
 Check(UpdatePolicy.DownloadPath(good, root) == good, "private download rejected");
 foreach (var path in new[] { Path.Combine(root + "-other", "download-abc", "Cage-setup.exe"), Path.Combine(root, "verified-abc", "Cage-setup.exe"), Path.Combine(root, "download-abc", "nested", "Cage-setup.exe"), Path.Combine(root, "download-abc", "Cage.exe") })
     Reject(() => UpdatePolicy.DownloadPath(path, root), "untrusted download path accepted: " + path);
+// The patched folder of an update is "stage" beside its installer, nowhere else.
+var stagePath = Path.Combine(root, "download-abc", "stage");
+Directory.CreateDirectory(stagePath);
+try
+{
+    Check(UpdatePolicy.StagePath(stagePath, good) == stagePath, "patched folder beside the installer rejected");
+    foreach (var path in new[] { Path.Combine(root, "download-abc", "other"), Path.Combine(root, "stage"), Path.Combine(root, "download-abc", "stage", "nested"), Path.Combine(root, "download-abc", "missing", "..", "stage2") })
+        Reject(() => UpdatePolicy.StagePath(path, good), "untrusted patched folder accepted: " + path);
+}
+finally { Directory.Delete(root, true); }
 Console.WriteLine($"Windows update/bridge policy: {assertions} assertions passed.");
 
 var integration = Path.Combine(OperatingSystem.IsMacOS() ? "/private/tmp" : Path.GetTempPath(), "cage-recovery-" + Guid.NewGuid());

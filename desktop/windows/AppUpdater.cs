@@ -204,7 +204,7 @@ internal sealed class AppUpdater : IDisposable
                 last = JsonDocument.Parse(line).RootElement.Clone();
                 retryAt = last.Text("retryAt");
                 foreach (var property in last.EnumerateObject())
-                    if (property.Name is not ("archivePath" or "sha256")) state[property.Name] = property.Value.ValueKind switch {
+                    if (property.Name is not ("archivePath" or "sha256" or "stagePath")) state[property.Name] = property.Value.ValueKind switch {
                         JsonValueKind.String => property.Value.GetString(),
                         JsonValueKind.True => true, JsonValueKind.False => false,
                         JsonValueKind.Number => property.Value.GetInt64(),
@@ -222,6 +222,9 @@ internal sealed class AppUpdater : IDisposable
             if (process.ExitCode != 0) throw new IOException(last.ValueKind == JsonValueKind.Object && last.Text("message") is { Length: > 0 } error ? error : "更新请求未完成");
             if (checkOnly || publisher == null || last.Text("phase") != "downloaded") return;
             archive = UpdatePolicy.DownloadPath(last.Text("archivePath"), Root);
+            // A patched folder beside the release's update installer, when
+            // the backend built one (internal/appupdate/patch).
+            var stage = last.Text("stagePath") is { Length: > 0 } staged ? UpdatePolicy.StagePath(staged, archive) : null;
             var version = last.Text("latestVersion"); var digest = last.Text("sha256");
             if (!UpdatePolicy.IsNewer(version, Version)) throw new IOException("安装包版本无效或不高于当前版本");
             cancellation.CancelAfter(TimeSpan.FromMinutes(25));
@@ -230,7 +233,7 @@ internal sealed class AppUpdater : IDisposable
             token.ThrowIfCancellationRequested();
             prepared = new InstallPlan(archive, digest, version, publisher,
                 AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), Environment.ProcessId,
-                Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, Guid.NewGuid().ToString(), unsignedSource);
+                Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks, Guid.NewGuid().ToString(), unsignedSource, stage);
             archive = null;
         }
         catch (OperationCanceledException) { failure = "更新已暂停，可稍后重试"; retryAt = ""; }
@@ -318,5 +321,7 @@ internal sealed class AppUpdater : IDisposable
     public void Dispose() { if (!committed) cancellation?.Cancel(); }
 }
 
+// Stage is the patched program folder the update installer installs; null
+// when Archive is the full installer.
 internal sealed record InstallPlan(string Archive, string Digest, string Version, string Publisher,
-    string Target, int ParentPid, long ParentStartTicks, string Confirmation, bool UnsignedSource = false);
+    string Target, int ParentPid, long ParentStartTicks, string Confirmation, bool UnsignedSource = false, string? Stage = null);

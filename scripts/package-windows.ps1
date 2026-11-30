@@ -85,25 +85,32 @@ foreach ($file in $files) {
 $numericVersion = ($version -split '-')[0] + '.0'
 $prefix = if ($IsWindows) { '/' } else { '-' }
 # Source files are UTF-8; Windows ACP must not reinterpret Chinese UI text.
-$arguments = @("${prefix}V3", "${prefix}INPUTCHARSET", 'UTF8', "${prefix}DAPP_DIR=$AppDirectory", "${prefix}DVERSION=$version", "${prefix}DVERSION_NUMERIC=$numericVersion", "${prefix}DOUTPUT_FILE=$artifact", "${prefix}DFILE_MANIFEST=$manifest")
+$arguments = @("${prefix}V3", "${prefix}INPUTCHARSET", 'UTF8', "${prefix}DAPP_DIR=$AppDirectory", "${prefix}DVERSION=$version", "${prefix}DVERSION_NUMERIC=$numericVersion", "${prefix}DFILE_MANIFEST=$manifest")
 if ($signed) {
     $arguments += @("${prefix}DSIGN_PWSH=$((Get-Process -Id $PID).Path)", "${prefix}DSIGN_SCRIPT=$(Join-Path $PSScriptRoot 'sign-windows-file.ps1')")
 }
-$arguments += (Join-Path $repository 'packaging/windows/Cage.nsi')
-Invoke-BuildTool $makeNSIS $arguments
+$script = Join-Path $repository 'packaging/windows/Cage.nsi'
+Invoke-BuildTool $makeNSIS ($arguments + @("${prefix}DOUTPUT_FILE=$artifact", $script))
 Invoke-BuildTool (Get-BuildCommand @('node.exe', 'node')) @(
     (Join-Path $PSScriptRoot 'verify-windows-installer-icon.mjs'),
     $artifact, (Join-Path $repository 'packaging/windows/Cage.ico'), $sevenZip
 )
 if ($signed) { Sign-CageFile $artifact $signTool }
 if ((Get-Item -LiteralPath $artifact).Length -gt 512MB) { throw 'Installer exceeds the application updater 512 MiB limit.' }
+# The update installer (user, 2026-12-01): the same script and list without
+# a payload. It installs the folder the App patched from the previous
+# version (package-windows-patches.ps1, internal/appupdate/patch).
+$updater = Join-Path $OutputDirectory "Cage-$version-windows-amd64-update$suffix.exe"
+Invoke-BuildTool $makeNSIS ($arguments + @("${prefix}DUPDATE_ONLY", "${prefix}DOUTPUT_FILE=$updater", $script))
+if ($signed) { Sign-CageFile $updater $signTool }
+if ((Get-Item -LiteralPath $updater).Length -gt 16MB) { throw 'The update installer carries a payload.' }
 
 # Source materials travel beside the binary, not inside the application directory.
 $coreSource = Join-Path $OutputDirectory "mihomo-$($dependencies.mihomo.version)-source.tar.gz"
 $verifiedCoreSource = Get-VerifiedDependency $dependencies.mihomoSource $DependencyCache
 Copy-Item -LiteralPath $verifiedCoreSource -Destination $coreSource -Force
 Invoke-BuildTool $sevenZip @('t', '-bso0', '-bsp0', $coreSource)
-$releaseFiles = @($artifact, $coreSource)
+$releaseFiles = @($artifact, $updater, $coreSource)
 $qemuSource = Join-Path $OutputDirectory ($dependencies.qemuSource.file + '.gz')
 if (Test-Path -LiteralPath $qemuSource) { Remove-Item -LiteralPath $qemuSource }
 Invoke-BuildTool $sevenZip @('a', '-tgzip', '-mx=9', '-bso0', '-bsp0', $qemuSource, $qemuTar)

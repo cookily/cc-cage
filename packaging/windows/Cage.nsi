@@ -27,6 +27,12 @@ ManifestSupportedOS all
 !ifndef OUTPUT_FILE
   !error "OUTPUT_FILE is required"
 !endif
+; UPDATE_ONLY builds the update installer of a release
+; (Cage-<version>-windows-amd64-update.exe, user 2026-12-01): no payload of
+; its own; it installs the folder the App patched from the installed one
+; (/STAGE=, internal/appupdate/patch), after checking that folder against its
+; embedded list (FILE_MANIFEST). Otherwise it is this installer, run only by
+; the in-app update (/S /UPDATE).
 
 !define APP_ID "io.github.lee-xeo.claude-cage"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClaudeCage"
@@ -416,6 +422,19 @@ Function .onInit
     SetErrorLevel 2
     Quit
   ${EndIf}
+!ifdef UPDATE_ONLY
+  ${If} $UpdateMode != "1"
+  ${OrIf} $PatchStage == ""
+  ${OrIfNot} ${FileExists} "$PatchStage\Cage.install-id"
+    StrCpy $InstallPhase "parsing_arguments"
+    StrCpy $InstallOutcome "failed"
+    StrCpy $HelperExit "update_stage_missing"
+    Call WriteInstallDiagnostic
+    MessageBox MB_ICONSTOP "This installer only installs a Cage lite update the app prepared. Use the full installer instead." /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!endif
   StrCpy $DiagnosticArguments ""
   ${If} $DiagnosticFile != ""
     StrCpy $DiagnosticArguments '-Diagnostics "$DiagnosticFile.helper.json"'
@@ -616,6 +635,37 @@ Section "Cage" Main
   GetTempFileName $StageDir "$0"
   Delete "$StageDir"
   CreateDirectory "$StageDir"
+!ifdef UPDATE_ONLY
+  ; The patched folder is copied in and checked against this installer's
+  ; list before anything moves; it may lie on another drive than $INSTDIR.
+  !insertmacro InstallPhase "copying_patched_application"
+  ClearErrors
+  CopyFiles /SILENT "$PatchStage\*.*" "$StageDir"
+  ${If} ${Errors}
+    Call UnpackFailed
+    SetErrorLevel 2
+    Abort "$(CageSetupUnpack)"
+  ${EndIf}
+  !insertmacro InstallPhase "verifying_patched_application"
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=installation-files.ps1 "installation-files.ps1"
+  File /oname=install-files.json "${FILE_MANIFEST}"
+  SetOutPath "$TEMP"
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation verify-stage -Target "$StageDir" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'
+  Pop $0
+  Pop $1
+  StrCpy $HelperExit $0
+  Call WriteInstallDiagnostic
+  ${If} $0 != 0
+    DetailPrint "$1"
+    RMDir /r "$StageDir"
+    SetErrorLevel 2
+    Abort "$(CageSetupUnpack)"
+  ${EndIf}
+  SetOutPath "$StageDir"
+  ClearErrors
+!else
   !insertmacro InstallPhase "unpacking_application"
   SetOutPath "$StageDir"
   ClearErrors
@@ -623,6 +673,7 @@ Section "Cage" Main
   File /r "${APP_DIR}\*"
 !else
   File /r "${APP_DIR}/*"
+!endif
 !endif
   WriteUninstaller "$StageDir\Uninstall.exe"
   ${If} ${Errors}

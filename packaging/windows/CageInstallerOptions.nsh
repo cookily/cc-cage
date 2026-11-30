@@ -4,6 +4,8 @@ Var UpdateMode
 Var DesktopShortcut
 Var StartMenuShortcuts
 Var DiagnosticFile
+; The patched folder an update installer (UPDATE_ONLY) installs.
+Var PatchStage
 
 ; NSIS consumes /D= and everything after it before setting $CMDLINE.
 ; Parse the original command line before touching the destination.
@@ -12,6 +14,7 @@ Function ParseCageInstallOptions
   StrCpy $CageOptionError ""
   StrCpy $UpdateMode "0"
   StrCpy $DiagnosticFile ""
+  StrCpy $PatchStage ""
   System::Call 'kernel32::GetCommandLineW() p .r0'
   System::Call 'kernel32::lstrlenW(p r0) i .r1'
   ${If} $1 >= ${NSIS_MAX_STRLEN}
@@ -91,6 +94,7 @@ Function ParseCageInstallOptions
       StrCpy $6 $5 17
       StrCpy $7 $5 19
       StrCpy $8 $5 13
+      StrCpy $9 $5 7
       ${If} $6 == "/DESKTOPSHORTCUT="
         StrCpy $DesktopShortcut $5 "" 17
         ${If} $DesktopShortcut != "0"
@@ -107,6 +111,10 @@ Function ParseCageInstallOptions
         ${EndIf}
       ${ElseIf} $8 == "/DIAGNOSTICS="
         StrCpy $DiagnosticFile $5 "" 13
+!ifdef UPDATE_ONLY
+      ${ElseIf} $9 == "/STAGE="
+        StrCpy $PatchStage $5 "" 7
+!endif
       ${Else}
         StrCpy $6 $5 3
         ${If} $6 == "/D="

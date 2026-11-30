@@ -61,7 +61,10 @@ type State struct {
 	RetryAt        string `json:"retryAt"`
 	ArchivePath    string `json:"archivePath,omitempty"`
 	SHA256         string `json:"sha256,omitempty"`
-	selected       *candidate // original catalog entry, never accepted from JSON or flags
+	// StagePath is the folder patched from the installed one, beside
+	// ArchivePath, which is then the release's update installer (Windows).
+	StagePath string     `json:"stagePath,omitempty"`
+	selected  *candidate // original catalog entry, never accepted from JSON or flags
 }
 
 // Check uses the same release channel and transport as the native updaters.
@@ -143,7 +146,22 @@ func Run(configPath string, args []string, output io.Writer) int {
 	if runtime.GOOS == "windows" {
 		localName = "Cage-setup.exe"
 	}
-	state, err = fetchArchive(ctx, client, configPath, *c, localName, state, func(next State) { _ = enc.Encode(next) })
+	report := func(next State) { _ = enc.Encode(next) }
+	if runtime.GOOS == "windows" && c.Patch.URL != "" && c.Updater.URL != "" {
+		// What changed, rather than the whole installer; any failure falls
+		// back to the full installer below.
+		patched, err := fetchPatch(ctx, client, configPath, *c, state, report)
+		if err == nil {
+			state = patched
+			emit()
+			return 0
+		}
+		if ctx.Err() != nil {
+			return fail(errors.New("更新下载已取消"))
+		}
+		_ = diagnostics.New(filepath.Dir(configPath)).Record("info", "app-update", "patch not used, downloading the installer: "+err.Error())
+	}
+	state, err = fetchArchive(ctx, client, configPath, *c, localName, state, report)
 	if err != nil {
 		return fail(err)
 	}
@@ -158,23 +176,12 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	if err != nil {
 		return state, err
 	}
-	directory := filepath.Join(filepath.Dir(configPath), "updates")
-	if err = host.EnsurePrivateDir(directory); err != nil {
-		return state, errors.New("无法创建私有更新目录")
+	job, err := updateJob(configPath)
+	if err != nil {
+		return state, err
 	}
-	if st, e := os.Lstat(directory); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return state, errors.New("更新目录必须是私有普通目录")
-	}
-
-	// One stable task directory lets an interrupted transfer continue after a
-	// retry or an App restart. The native App removes it after verification.
-	job := filepath.Join(directory, "download-resume")
-	if err = host.EnsurePrivateDir(job); err != nil {
-		return state, errors.New("无法创建更新下载任务")
-	}
-	if st, e := os.Lstat(job); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return state, errors.New("更新下载任务必须是私有普通目录")
-	}
+	// A folder a failed patch left goes; this installer brings its own.
+	_ = os.RemoveAll(filepath.Join(job, stageName))
 	archive := filepath.Join(job, localName)
 	state.Phase, state.Message, state.TotalBytes = "downloading", "正在下载更新", c.Archive.Size
 	report(state)
@@ -190,6 +197,27 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	}
 	state.Phase, state.Message, state.ArchivePath, state.SHA256 = "downloaded", "下载摘要已校验，正在验证应用", archive, digest
 	return state, nil
+}
+
+// updateJob is the download task directory. One stable directory lets an
+// interrupted transfer continue after a retry or an App restart. The native
+// App removes it after verification.
+func updateJob(configPath string) (string, error) {
+	directory := filepath.Join(filepath.Dir(configPath), "updates")
+	if err := host.EnsurePrivateDir(directory); err != nil {
+		return "", errors.New("无法创建私有更新目录")
+	}
+	if st, e := os.Lstat(directory); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("更新目录必须是私有普通目录")
+	}
+	job := filepath.Join(directory, "download-resume")
+	if err := host.EnsurePrivateDir(job); err != nil {
+		return "", errors.New("无法创建更新下载任务")
+	}
+	if st, e := os.Lstat(job); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("更新下载任务必须是私有普通目录")
+	}
+	return job, nil
 }
 
 func managedClient(ctx context.Context, configPath string) (*http.Client, error) {

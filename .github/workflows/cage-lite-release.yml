@@ -112,11 +112,26 @@ jobs:
             throw "The installer is not signed by the Cage lite certificate: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           if ((Get-Item -LiteralPath $installer).Length -gt 512MB) { throw 'The installer exceeds the in-app updater limit.' }
+          # The update installer (no payload) is signed the same way.
+          $updater = "_output/releases/$version/windows/Cage-$version-windows-amd64-update.exe"
+          $signature = Get-AuthenticodeSignature -LiteralPath $updater
+          if ($signature.Status -ne 'Valid' -or -not $signature.TimeStamperCertificate -or $signature.SignerCertificate.Thumbprint -ne $expected.Thumbprint) {
+            throw "The update installer is not signed by the Cage lite certificate: $($signature.Status)"
+          }
+      - name: Build the update patches from the last releases
+        # In-app updates from those releases download a patch instead of the
+        # whole installer (internal/appupdate/patch). Reads the earlier
+        # releases' installers; a release that cannot be read gets no patch.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/package-windows-patches.ps1 -ReleaseRepository $env:GITHUB_REPOSITORY
       - uses: actions/upload-artifact@v4
         with:
           name: cage-lite-release-windows
           path: |
             _output/releases/*/windows/Cage-*-windows-amd64-setup.exe
+            _output/releases/*/windows/Cage-*-windows-amd64-update.exe
+            _output/releases/*/windows/Cage-*-windows-amd64-patch-from-*.zip
             _output/releases/*/windows/SHA256SUMS
             _output/releases/*/windows/mihomo-*-source.tar.gz
             _output/releases/*/windows/qemu-*-source.tar.gz
@@ -225,6 +240,7 @@ jobs:
           cp packaging/windows/cage-lite-signing.cer "$files/"
           cd "$files"
           test -f "Cage-$VERSION-windows-amd64-setup.exe"
+          test -f "Cage-$VERSION-windows-amd64-update.exe"
           test -f "Cage-$VERSION-windows-amd64-full-setup.exe"
           cat SHA256SUMS.full >> SHA256SUMS
           rm SHA256SUMS.full
