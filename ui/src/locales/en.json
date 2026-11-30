@@ -2398,7 +2398,7 @@
   "链接指向共享位置之外": "Link points outside the shared location",
   "此账号中的这一项链接到共享位置之外，未作改动。确认不再需要后，删除该链接即可改用共享内容。": "This item in this account links outside the shared location and wasn't changed. Once you're sure it's not needed, delete the link to use the shared content.",
   "项目记忆冲突": "Project memory conflict",
-  "项目记忆不一致且无法自动合并，此账号本次使用自己的项目记忆。请手动合并两份内容。": "Project memory differs and can't be merged automatically; this account uses its own project memory this time. Merge the two manually.",
+  "项目记忆不一致且无法自动合并，此账号本次使用自己的项目记忆，会话历史也暂不共用。请手动合并两份内容。": "Project memory differs and can't be merged automatically; this account uses its own project memory this time, and its conversation history isn't shared either. Merge the two manually.",
   "项目记忆已自动合并": "Project memory merged automatically",
   "项目记忆已自动合并。此账号原来的内容已另存为带后缀的文件，备份也已保留。": "Project memory was merged automatically. This account's original content was saved as a suffixed file, and a backup was kept.",
   "插件单独保留": "Plugins kept separately",

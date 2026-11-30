@@ -71,6 +71,23 @@ func TestJoinedShellLoginUnverifiedAtLaunch(t *testing.T) {
 	}
 }
 
+// A joined shell login that can't be verified at this launch still blocks
+// the silent pick of an account the user left out of rotation (cage-4d).
+func TestJoinedUnverifiedShellLoginKeepsTheChoice(t *testing.T) {
+	s := allocationServer(t,
+		claudeAccount{ID: strings.Repeat("d", 24), Source: "default", Status: "ready", Email: "d@example.org", Enabled: true},
+		claudeAccount{ID: strings.Repeat("f", 24), Source: "managed", Status: "ready", Email: "f@example.org"},
+	)
+	s.ready = true
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		return claudeGuestSnapshot{}, errors.New("probe timed out")
+	}
+	_, err := s.selectClaudeAccount("", false, "")
+	if !errors.Is(err, errNoClaudeAllocation) || !strings.Contains(err.Error(), "#01 的普通终端登录未核验") || !strings.Contains(err.Error(), "#02 未参与分配") {
+		t.Fatalf("the account out of rotation must not be picked silently: %v", err)
+	}
+}
+
 func TestNoAllocationNamesEachAccountWithoutEmail(t *testing.T) {
 	s := allocationServer(t,
 		claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Status: "signed_out", Email: "a@example.org", Label: "a@example.org"},

@@ -616,7 +616,8 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 		preferred = recent.id
 	}
 	// Only a positively verified matching default profile can be admitted.
-	// joined keeps the user's 「加入调度」 choice apart from that local view.
+	// joined keeps the user's 「加入调度」 choice apart from that local view,
+	// for the reason the error gives.
 	joined := map[string]bool{}
 	for i := range list.Accounts {
 		a := &list.Accounts[i]
@@ -629,7 +630,7 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 	}
 	selected := pickClaudeAccount(list, active, logins, m.lastPick, preferred, now)
 	if selected == "" {
-		selected = onlyUsableClaudeAccount(list, logins, joined, defaultSubject, now)
+		selected = onlyUsableClaudeAccount(list, logins, defaultSubject, now)
 	}
 	if selected == "" {
 		return empty, noClaudeAllocation(list, logins, joined, defaultSubject, now)

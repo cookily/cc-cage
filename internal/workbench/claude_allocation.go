@@ -19,15 +19,14 @@ func usableClaudeAccount(a claudeAccount, logins map[string]bool, defaultSubject
 // onlyUsableClaudeAccount returns the one account that can run when it is
 // the only one, even if it doesn't take part in automatic allocation: there
 // is no choice left to make (2026-11-30). An exhausted quota still blocks.
-// joined holds each shell login's stored 「加入调度」 choice: the caller's
-// view turns an unverified one off for this launch only.
-func onlyUsableClaudeAccount(list claudeAccountList, logins, joined map[string]bool, defaultSubject string, now time.Time) string {
+func onlyUsableClaudeAccount(list claudeAccountList, logins map[string]bool, defaultSubject string, now time.Time) string {
 	only := -1
 	for i, a := range list.Accounts {
-		// A shell login Cage only detected joins through 「加入调度」; until
-		// then it is never picked, but it is a choice the user may mean, so
-		// the other account isn't picked silently either (user, 2026-11-30).
-		if a.Source == "default" && !joined[a.ID] && a.Status == "ready" && !a.CodeUnlinked {
+		// A shell login is a choice the user may mean, joined to scheduling
+		// or not: when it can't be used at this launch (not joined, or not
+		// verified this time), the other account isn't picked silently
+		// (user, 2026-11-30); the error names both.
+		if a.Source == "default" && a.Status == "ready" && !a.CodeUnlinked {
 			return ""
 		}
 		if !usableClaudeAccount(a, logins, defaultSubject) {
@@ -80,6 +79,8 @@ func (a claudeAccount) exhaustedUntil(now time.Time) int64 {
 
 // noClaudeAllocation explains, account by account, why none could start,
 // and gives the one action that helps first.
+// joined holds each shell login's stored 「加入调度」 choice: the caller's
+// view turns an unverified one off for this launch only.
 func noClaudeAllocation(list claudeAccountList, logins, joined map[string]bool, defaultSubject string, now time.Time) error {
 	var reasons []string
 	advice, blocked := "", 0
