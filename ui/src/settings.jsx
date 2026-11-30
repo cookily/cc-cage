@@ -512,11 +512,10 @@ export function SettingsPanel({
                         </label>
                       </div>
                     </details>
-                    <div className="settings-card settings-card--nested">
-                      <label className="settings-row settings-switch-row" title={tr("默认关闭：订阅经电脑本机网络直接下载，不经本机的代理软件。开启后经所选节点下载；还没应用节点时仍经本机网络。Ferry 的订阅始终经前置更新。")}>
-                        <span className="settings-row-copy">
-                          <strong>{tr("经所选节点下载订阅")}</strong>
-                        </span>
+                    <div className="settings-disclosure-card">
+                      <label className="settings-switch-row settings-disclosure-switch" title={tr("默认关闭：订阅经电脑本机网络直接下载，不经本机的代理软件。开启后经所选节点下载；还没应用节点时仍经本机网络。Ferry 的订阅始终经前置更新。")}>
+                        <SlidersHorizontal size={15} aria-hidden="true" />
+                        <span>{tr("经所选节点下载订阅")}</span>
                         <input
                           role="switch"
                           type="checkbox"

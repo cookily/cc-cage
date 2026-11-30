@@ -426,6 +426,26 @@
   font-family: var(--code-font-family);
   color: var(--muted);
 }
+/* A switch among the folded cards of 「高级」 (经所选节点下载订阅): drawn like
+   their summary row, the switch where they show a value and chevron
+   (2026-11-30: a nested settings card stood out between them). */
+.settings-page .settings-content label.settings-switch-row.settings-disclosure-switch {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 0;
+  font-weight: 560;
+  color: var(--strong);
+}
+.settings-page .settings-content label.settings-switch-row.settings-disclosure-switch:hover {
+  background: var(--hover);
+}
+.settings-page .settings-disclosure-switch > svg:first-child {
+  flex: none;
+  color: var(--muted);
+}
+.settings-page .settings-switch-row.settings-disclosure-switch > input[type="checkbox"] {
+  margin-left: auto;
+}
 .settings-page .settings-disclosure-chevron {
   color: var(--muted);
   transition: transform 160ms var(--ease-out);
