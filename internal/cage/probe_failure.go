@@ -195,6 +195,8 @@ func probeDialFailure(failure managedproxy.DialFailure) *usererror.Failure {
 	switch failure.Cause {
 	case "reality":
 		return probeReality(failure.Hop, errors.Join(ErrProxyHandshakeFailed, ErrRealityAuthFailed))
+	case "ech":
+		reason, next = fmt.Sprintf("原因是%s的 ECH 配置不可用或被服务端拒绝", node), "向服务商要有效的 ECH 配置后重新导入，或关闭节点的 ech-opts"
 	case "certificate":
 		reason, next = fmt.Sprintf("原因是%s的证书没有通过验证", node), "核对节点的 servername 和证书设置后重新导入"
 	case "not-tls":

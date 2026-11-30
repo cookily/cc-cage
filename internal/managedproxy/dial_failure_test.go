@@ -47,6 +47,9 @@ func TestClassifyDialFailure(t *testing.T) {
 		{"macOS no route", dial + `203.0.113.5:443 connect error: dial tcp 203.0.113.5:443: connect: no route to host"`, DialStageConnect, "unreachable"},
 		{"reset", dial + `203.0.113.5:443 connect error: read tcp 192.0.2.4:50000->203.0.113.5:443: read: connection reset by peer"`, DialStageConnect, "reset"},
 		{"REALITY", dial + `203.0.113.5:443 connect error: REALITY authentication failed"`, DialStageHandshake, "reality"},
+		// Issue 1184, as Go's TLS words it.
+		{"ECH without usable config", dial + `example.com:443 connect error: tls: EncryptedClientHelloConfigList contains no valid configs"`, DialStageHandshake, "ech"},
+		{"ECH rejected", dial + `example.com:443 connect error: tls: server rejected ECH"`, DialStageHandshake, "ech"},
 		// Older cores and records that were already redacted.
 		{"REALITY redacted", "[ip] connect error: reality authentication failed", DialStageHandshake, "reality"},
 		{"REALITY short", "REALITY: auth failed", DialStageHandshake, "reality"},

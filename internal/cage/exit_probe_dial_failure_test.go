@@ -32,6 +32,7 @@ func TestExitProbeNamesTheStepTheCoreStoppedAt(t *testing.T) {
 		{"connect/unreachable", ErrProxyConnectFailed, []string{"没有到代理节点的路由"}, true},
 		{"connect/reset", ErrProxyConnectFailed, []string{"连接被重置"}, true},
 		{"handshake/certificate hop=exit", ErrProxyHandshakeFailed, []string{"证书没有通过验证"}, true},
+		{"handshake/ech hop=single", ErrProxyHandshakeFailed, []string{"所选节点的 ECH 配置不可用", "ech-opts"}, true},
 		{"handshake/not-tls", ErrProxyHandshakeFailed, []string{"没有按 TLS 应答"}, true},
 		{"handshake/rejected", ErrProxyHandshakeFailed, []string{"拒绝了认证"}, true},
 		{"handshake/timeout", ErrProxyHandshakeFailed, []string{"没有等到应答", "UDP"}, true},

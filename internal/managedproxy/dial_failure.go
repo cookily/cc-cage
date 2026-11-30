@@ -88,6 +88,9 @@ var dialFailureRules = []struct {
 	stage, cause string
 }{
 	{realityFailureLine, DialStageHandshake, "reality"},
+	// Go's TLS: "EncryptedClientHelloConfigList contains no valid configs",
+	// "server rejected ECH" and other ECH failures.
+	{regexp.MustCompile(`EncryptedClientHello|\bECH\b`), DialStageHandshake, "ech"},
 
 	{regexp.MustCompile(`(?i)couldn't find ip|no such host`), DialStageResolve, "not-found"},
 	{regexp.MustCompile(`(?i)dns resolve failed|all DNS requests failed`), DialStageResolve, "unavailable"},

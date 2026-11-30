@@ -146,6 +146,8 @@ func parseNodesWith(data []byte, sourceID string, relays localRelays) ([]Node, [
 				issue.Reason = "SSH 节点的 private-key 必须直接填写私钥内容，不能引用本机文件"
 			} else if unsafeOption(withoutSSHPrivateKey(p)) {
 				issue.Reason = "节点不能引用本机文件、网络接口或额外路由"
+			} else if err := checkECHOptions(p); err != nil {
+				issue.Reason = err.Error()
 			} else if typ == "hysteria2" {
 				if err := normalizeHysteria2(p); err != nil {
 					issue.Reason = err.Error()

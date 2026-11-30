@@ -6617,5 +6617,11 @@
   "未恢复：{0}。恢复副本已保留。": "Not restored: {0}. The restore copy was kept.",
   "部分资料未恢复，恢复副本已保留。": "Some data was not restored. The restore copy was kept.",
   "已恢复；原位置的数据另存为一批恢复前资料。": "Restored. The data that was in those places is kept as a batch of pre-restore data.",
-  "正在换机或恢复 Claude 资料，请稍后重试": "Claude data is being reset or restored. Try again shortly."
+  "正在换机或恢复 Claude 资料，请稍后重试": "Claude data is being reset or restored. Try again shortly.",
+  "ech-opts.config 不是有效的 Base64": "ech-opts.config isn't valid Base64",
+  "ech-opts.config 不是有效的 ECHConfigList": "ech-opts.config isn't a valid ECHConfigList",
+  "ech-opts.config 里没有可用的 ECH 配置（public_name 为空或无效，或版本、扩展不受支持）": "ech-opts.config has no usable ECH config (public_name empty or invalid, or an unsupported version or extension)",
+  "原因是{0}的 ECH 配置不可用或被服务端拒绝": "{0}'s ECH config is unusable or the server rejected it",
+  "向服务商要有效的 ECH 配置后重新导入，或关闭节点的 ech-opts": "Get a valid ECH config from the provider and import again, or turn off the node's ech-opts",
+  "节点字段 ech-opts 必须是映射": "The node field ech-opts must be a mapping"
 }
