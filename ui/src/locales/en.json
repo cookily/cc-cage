@@ -2263,7 +2263,6 @@
   "换机任务已提交，请在下方查看实时进度。": "Machine switch submitted. See live progress below.",
   "将停止当前环境并切回归档旧机（{0}）。宿主机项目文件与代理配置保持不变。": "Stops the current environment and switches back to the archived old machine ({0}). Host project files and proxy settings are unchanged.",
   "旧环境回滚任务已启动。": "Rollback to the old environment started.",
-  "部分资料已恢复，原位置已有新数据的项目已保留。": "Some data was restored; items with new data in the original location were kept.",
   "已恢复这批重置前的数据。": "Restored this batch of pre-reset data.",
   "已删除旧归档并释放空间。": "Deleted the old archive and freed space.",
   "Apple Virtualization（可轮换 Machine Identifier、MAC、主机名、machine-id 与设备配置；框架不开放自定义 SMBIOS）": "Apple Virtualization (rotates Machine Identifier, MAC, host name, machine-id and device profile; the framework doesn't allow custom SMBIOS)",
@@ -2326,7 +2325,6 @@
   "开始快速换机": "Start quick switch",
   "回滚到这个旧环境？": "Roll back to this old environment?",
   "恢复这批重置前的数据？": "Restore this batch of pre-reset data?",
-  "将把重置前移入恢复批次的资料还原到原位置；原位置已新生成的文件不会被覆盖。": "Data moved into the restore batch before the reset goes back to its original location; files newly created there aren't overwritten.",
   "确认回滚旧机": "Confirm rollback",
   "确认恢复数据": "Confirm restore",
   "永久删除这份旧环境归档？": "Permanently delete this old environment archive?",
@@ -6608,5 +6606,16 @@
   "环境检测返回格式无效": "The environment check returned an invalid format",
   "更新订阅并重新配对 Ferry 代理链？": "Update the subscription and pair the Ferry chain again?",
   "当前前置或出口不在更新后的订阅里，更新后用新节点重新配对，期间断网。": "The current relay or exit isn't in the updated subscription. After the update the chain is paired again with the new nodes; the network is off meanwhile.",
-  "更新并重新配对": "Update and pair again"
+  "更新并重新配对": "Update and pair again",
+  "恢复这批恢复前的数据？": "Restore this batch of pre-restore data?",
+  "资料放回原位置，原位置现有的数据另存为一批恢复前资料；环境里运行的 Claude 会先结束。": "The data goes back to its original locations, and what is there now is kept as a batch of pre-restore data. Claude running in the environment is ended first.",
+  "项恢复前资料": "items of pre-restore data",
+  "共用历史仍在使用": "shared history still in use",
+  "路径不安全": "unsafe path",
+  "{0}（{1}）": "{0} ({1})",
+  "未恢复": "not restored",
+  "未恢复：{0}。恢复副本已保留。": "Not restored: {0}. The restore copy was kept.",
+  "部分资料未恢复，恢复副本已保留。": "Some data was not restored. The restore copy was kept.",
+  "已恢复；原位置的数据另存为一批恢复前资料。": "Restored. The data that was in those places is kept as a batch of pre-restore data.",
+  "正在换机或恢复 Claude 资料，请稍后重试": "Claude data is being reset or restored. Try again shortly."
 }

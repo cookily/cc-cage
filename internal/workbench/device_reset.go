@@ -72,6 +72,8 @@ type deviceResetBatch struct {
 	ItemIDs          []string `json:"item_ids,omitempty"`
 	Bytes            int64    `json:"bytes"`
 	PreviousHostname string   `json:"previous_hostname,omitempty"`
+	// Kind "restore": what a restore found in the original places.
+	Kind string `json:"kind,omitempty"`
 }
 
 type deviceResetArchive struct {
@@ -670,7 +672,9 @@ func (s *Server) executeQuickDeviceReset(items []string, irreversible bool) erro
 	if oldProfile != nil && oldProfile.ExtensionSuffix != "" {
 		guestReq["old_extension_suffix"] = oldProfile.ExtensionSuffix
 	}
+	release := s.holdClaudeData(ctx)
 	rawOutcome, err := s.runGuestDeviceReset(ctx, guestReq)
+	release()
 	if err != nil {
 		return fmt.Errorf("客机内重置失败，请重试：%w", err)
 	}
@@ -1165,7 +1169,10 @@ func (s *Server) deviceResetRestoreHandler(w http.ResponseWriter, r *http.Reques
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
+		release := s.holdClaudeData(ctx)
 		data, err := s.runGuestDeviceReset(ctx, map[string]any{"action": "restore", "batch": input.ID})
+		release()
+		go s.afterClaudeDataRestore()
 		if err != nil {
 			requestError(w, errors.New("恢复批次失败，已有数据与恢复副本均保留"))
 			return

@@ -4,6 +4,7 @@ import { InlineSelect } from "./inline-select";
 import { SafetyMessage } from "./safety-message";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import { batchRestoreNotice } from "./device-reset-restore.mjs";
 import "./environment-device-reset.css";
 
 const customTextFields = [
@@ -174,12 +175,12 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
     }
   }
 
-  async function restoreRecord(kind, id, label) {
+  async function restoreRecord(kind, id, label, batchKind) {
     const confirmed = await onConfirm({
-      title: kind === "archive" ? "回滚到这个旧环境？" : "恢复这批重置前的数据？",
+      title: kind === "archive" ? "回滚到这个旧环境？" : batchKind === "restore" ? "恢复这批恢复前的数据？" : "恢复这批重置前的数据？",
       body: kind === "archive"
         ? translate("将停止当前环境并切回归档旧机（{0}）。宿主机项目文件与代理配置保持不变。", label)
-        : "将把重置前移入恢复批次的资料还原到原位置；原位置已新生成的文件不会被覆盖。",
+        : "资料放回原位置，原位置现有的数据另存为一批恢复前资料；环境里运行的 Claude 会先结束。",
       confirm: kind === "archive" ? "确认回滚旧机" : "确认恢复数据",
     });
     if (!confirmed) return;
@@ -194,7 +195,7 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
           await load();
         }
       } else {
-        setNotice(res?.status === "partial" ? tr("部分资料已恢复，原位置已有新数据的项目已保留。") : tr("已恢复这批重置前的数据。"));
+        setNotice(batchRestoreNotice(res));
         await load();
       }
     } catch (failure) {
@@ -571,13 +572,13 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
               {(info.recovery_batches || []).map((batch) => (
                 <div className="setting-summary-row" key={batch.id}>
                   <span>
-                    {new Date(batch.created_at * 1000).toLocaleString(activeInterfaceLanguage())} · {batch.count}{" " + tr("项重置前资料")} ·{" "}
+                    {new Date(batch.created_at * 1000).toLocaleString(activeInterfaceLanguage())} · {batch.count}{" " + tr(batch.kind === "restore" ? "项恢复前资料" : "项重置前资料")} ·{" "}
                     {formatBytes(batch.bytes)}
                   </span>
                   <span className="device-reset-archive-actions">
                     <button
                       disabled={busy || !info.ready}
-                      onClick={() => restoreRecord("batch", batch.id, batch.id)}
+                      onClick={() => restoreRecord("batch", batch.id, batch.id, batch.kind)}
                     >
                       {tr("恢复此批资料")}
                     </button>

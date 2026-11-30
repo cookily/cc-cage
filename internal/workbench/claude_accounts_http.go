@@ -430,7 +430,7 @@ func (s *Server) pollClaudeAccountsFrom(list claudeAccountList, background bool)
 	now := time.Now()
 	m := &s.claudeAccounts
 	m.mu.Lock()
-	if m.panelRunning || len(m.usageActive) > 0 || len(m.refreshing) > 0 {
+	if m.panelRunning || len(m.usageActive) > 0 || len(m.refreshing) > 0 || m.dataHold {
 		m.mu.Unlock()
 		return
 	}

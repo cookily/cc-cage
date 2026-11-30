@@ -101,6 +101,90 @@ func (s *Server) syncSharedHistory() {
 	}
 }
 
+// holdClaudeData keeps every account command off ~/.claude and the account
+// folders while a device reset or a restore moves them (11-30: an account
+// folder came back seconds after a reset, so the restore skipped it). The
+// history sync and switches wait on historyMu, shell login reads on the
+// default gate, other reads and quota checks are refused, and the ones
+// already running are waited for (up to 20 s).
+func (s *Server) holdClaudeData(ctx context.Context) (release func()) {
+	m := &s.claudeAccounts
+	m.historyMu.Lock()
+	m.mu.Lock()
+	m.dataHold = true
+	if m.defaultGate == nil {
+		m.defaultGate = make(chan struct{}, 1)
+	}
+	gate := m.defaultGate
+	m.mu.Unlock()
+	wait, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	gated := false
+	select {
+	case gate <- struct{}{}: // a shell login read in progress has ended
+		gated = true
+	case <-wait.Done():
+	}
+	for wait.Err() == nil {
+		m.mu.Lock()
+		busy := len(m.usageActive) > 0 || len(m.refreshing) > 0
+		m.mu.Unlock()
+		if !busy {
+			break
+		}
+		select {
+		case <-wait.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return func() {
+		m.mu.Lock()
+		m.dataHold = false
+		m.mu.Unlock()
+		if gated {
+			<-gate
+		}
+		m.historyMu.Unlock()
+	}
+}
+
+// dataMoving refuses an account read while a device reset or a restore
+// moves the Claude data. It does not wait: holdClaudeData waits for reads
+// already running, and one waiting here would hold it up. A refused read is
+// a misread, which changes no account; the restore reads all again after.
+func (m *claudeAccountManager) dataMoving() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dataHold {
+		return errClaudeDataMoving
+	}
+	return nil
+}
+
+// afterClaudeDataRestore mounts the shared history for the account folders
+// a restore put back and reads every account again, so accounts the reset
+// signed out show as signed in without waiting for the next poll.
+func (s *Server) afterClaudeDataRestore() {
+	if s.historySyncing.CompareAndSwap(false, true) {
+		s.syncSharedHistory()
+		s.historySyncing.Store(false)
+	}
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	m.mu.Unlock()
+	if err != nil {
+		return
+	}
+	for _, a := range list.Accounts {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		if err := s.refreshClaudeAccount(ctx, a.ID); err != nil {
+			diagnostics.Log("warn", "accounts", fmt.Sprintf("read account %s after a restore: %v", shortAccountID(a.ID), err))
+		}
+		cancel()
+	}
+}
+
 // setClaudeHistory switches an account between the shared history and its
 // own folders. The folders are remounted, so nothing may be using them.
 func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool) error {

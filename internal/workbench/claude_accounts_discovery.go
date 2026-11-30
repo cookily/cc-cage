@@ -41,6 +41,9 @@ type claudePanel struct {
 }
 
 func (s *Server) probeClaude(ctx context.Context, guestID string) (claudeGuestSnapshot, error) {
+	if err := s.claudeAccounts.dataMoving(); err != nil {
+		return claudeGuestSnapshot{}, err
+	}
 	if probe := s.claudeAccounts.probe; probe != nil {
 		return probe(ctx, guestID)
 	}

@@ -125,22 +125,97 @@ class DeviceResetTest(unittest.TestCase):
         self.assertFalse((self.ext_root / "browser-panes-0123456789abcdef").exists())
         self.assertEqual((self.dbus_dir / "machine-id").read_text(encoding="utf-8").strip(), "fedcba9876543210fedcba9876543210")
 
-        # Create a conflicting file to verify no-overwrite restore
+        # The environment makes some places again right after a reset. A
+        # restore swaps: the old data comes back, the new goes into a batch.
         (self.work_home / ".bash_history").write_text("new-history\n", encoding="utf-8")
+        (self.work_home / ".claude").mkdir()
+        (self.work_home / ".claude" / "settings.json").write_text('{"theme":"dark"}', encoding="utf-8")
+        accounts = self.work_home / ".local" / "share" / "workbench" / "claude-accounts"
+        (accounts / ("c" * 24) / "config").mkdir(parents=True)
         restored = self.resetter.restore(res["batch_id"])
-        self.assertEqual(restored["status"], "partial")
+        self.assertEqual(restored["status"], "ok")
+        self.assertTrue(restored["replaced_batch_id"])
+        replaced = {o["path"] for o in restored["outcomes"] if o.get("replaced")}
+        self.assertEqual(replaced, {"~/.bash_history", "~/.claude", "~/.local/share/workbench/claude-accounts"})
+        self.assertEqual((self.work_home / ".bash_history").read_text(encoding="utf-8"), "ls\n")
+        self.assertEqual((self.work_home / ".claude" / "settings.json").read_text(encoding="utf-8"), "{}")
+        self.assertTrue((accounts / ("c" * 24) / "config" / ".credentials.json").exists())
+        batches = self.resetter.list_batches()
+        self.assertEqual([(b["id"], b["kind"]) for b in batches], [(restored["replaced_batch_id"], "restore")])
+        self.assertEqual(sorted(batches[0]["item_ids"]), ["claude_code", "system_traces"])
         self.assertTrue((self.browser_home / "profile" / "Default" / "Cookies").exists())
         self.assertTrue((self.browser_home / "phone-profiles" / ("a" * 64) / "Default" / "Cookies").exists())
         self.assertTrue((self.work_home / ".local" / "share" / "cage" / "claude-accounts" / ("a" * 24) / "config" / ".claude.json").exists())
         self.assertTrue((self.work_home / ".local" / "share" / "workbench" / "claude-accounts" / ("c" * 24) / "config" / ".credentials.json").exists())
         self.assertTrue((self.work_home / ".local" / "share" / "desktop-profiles" / ("b" * 24) / "data" / "ant-did").exists())
         self.assertTrue((self.work_home / ".local" / "share" / "keyrings" / "login.keyring").exists())
+
+        # The data the restore set aside goes back the same way.
+        back = self.resetter.restore(restored["replaced_batch_id"])
+        self.assertEqual(back["status"], "ok")
         self.assertEqual((self.work_home / ".bash_history").read_text(encoding="utf-8"), "new-history\n")
+        self.assertEqual((self.work_home / ".claude" / "settings.json").read_text(encoding="utf-8"), '{"theme":"dark"}')
+        self.assertEqual([b["id"] for b in self.resetter.list_batches()], [back["replaced_batch_id"]])
 
         # Explicit delete removes remaining batch
-        deleted = self.resetter.delete_batch(res["batch_id"])
+        deleted = self.resetter.delete_batch(back["replaced_batch_id"])
         self.assertEqual(deleted["status"], "ok")
         self.assertEqual(self.resetter.list_batches(), [])
+
+    def test_restore_keeps_claude_data_while_the_history_mounts_stay(self):
+        res = self.resetter.reset({"items": ["claude_code", "system_traces"], "irreversible": False})
+        (self.work_home / ".claude").mkdir()
+        with mock.patch.object(MOD, "release_account_mounts", return_value=False):
+            restored = self.resetter.restore(res["batch_id"])
+        self.assertEqual(restored["status"], "partial")
+        busy = {o["path"] for o in restored["outcomes"] if o["status"] == "skipped"}
+        self.assertIn("~/.claude", busy)
+        self.assertIn("~/.local/share/workbench/claude-accounts", busy)
+        self.assertEqual((self.work_home / ".bash_history").read_text(encoding="utf-8"), "ls\n")
+        self.assertFalse((self.work_home / ".claude" / "settings.json").exists())
+        left = [b for b in self.resetter.list_batches() if b["id"] == res["batch_id"]]
+        self.assertEqual(left[0]["item_ids"], ["claude_code", "system_traces"])
+
+    def test_restore_does_not_nest_into_a_place_made_again(self):
+        res = self.resetter.reset({"items": ["claude_code"], "irreversible": False})
+        claude = self.work_home / ".claude"
+        claude.mkdir()
+        real_move = MOD.shutil.move
+
+        def move(src, dst):
+            real_move(src, dst)
+            if src == str(claude):
+                claude.mkdir()  # the theme service makes it again at once
+
+        with mock.patch.object(MOD.shutil, "move", side_effect=move):
+            restored = self.resetter.restore(res["batch_id"])
+        self.assertEqual(restored["status"], "partial")
+        self.assertEqual(list(claude.iterdir()), [])
+        kept = {b["id"] for b in self.resetter.list_batches()}
+        self.assertIn(res["batch_id"], kept)
+        self.assertIn(restored["replaced_batch_id"], kept)
+
+    def test_claude_processes_of_the_environment_user(self):
+        proc = Path(self.tmp.name) / "proc"
+        native = self.work_home / ".local" / "share" / "claude" / "versions" / "2.1.0"
+
+        def fake(pid, comm, cmdline=b"", exe=None):
+            d = proc / str(pid)
+            d.mkdir(parents=True)
+            (d / "comm").write_text(comm + "\n", encoding="utf-8")
+            (d / "cmdline").write_bytes(cmdline)
+            if exe is not None:
+                (d / "exe").write_text(str(exe), encoding="utf-8")
+
+        fake(10, "claude")
+        fake(11, "node", b"node\0/home/x/.npm/lib/node_modules/@anthropic-ai/claude-code/cli.js\0")
+        fake(12, "2.1.0", exe=native)
+        fake(13, "bash", b"bash\0-c\0claude-account usage\0")
+        fake(14, "claude-account")
+        fake(15, "claude")
+        with mock.patch.object(MOD.os, "readlink", side_effect=lambda p: Path(p).read_text(encoding="utf-8")):
+            found = MOD.claude_pids(self.work_home, own={15}, proc_root=proc)
+        self.assertEqual(sorted(found), [10, 11, 12])
 
     def test_irreversible_reset_leaves_no_batch(self):
         res = self.resetter.reset({

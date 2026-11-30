@@ -3,11 +3,13 @@
 Only main() chooses production roots on the guest. Requests select opaque target
 IDs and validated public identifiers, never arbitrary paths or shell commands.
 """
+import errno
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -198,6 +200,62 @@ def release_account_mounts(work_home: Path) -> bool:
     return not any(_mount_points_under(folder) for folder in folders)
 
 
+def _own_ancestry(proc_root: Path = Path("/proc")):
+    own = set()
+    pid = os.getpid()
+    while pid > 1 and pid not in own:
+        own.add(pid)
+        try:
+            pid = int((proc_root / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return own
+
+
+def claude_pids(work_home: Path, own=(), proc_root: Path = Path("/proc")):
+    """Claude Code processes of the environment user: the native build runs
+    as "claude" from ~/.local/share/claude, the npm build as node with the
+    package's cli.js. A terminal's claude, and a quota check's, keep writing
+    to ~/.claude and the account folders while a reset moves them."""
+    try:
+        uid = work_home.stat().st_uid
+        names = os.listdir(proc_root)
+    except OSError:
+        return []
+    native = os.path.join(str(work_home / ".local" / "share" / "claude"), "")
+    pids = []
+    for name in names:
+        if not name.isdigit() or int(name) in own:
+            continue
+        proc = proc_root / name
+        try:
+            if proc.stat().st_uid != uid:
+                continue
+            comm = (proc / "comm").read_text(encoding="utf-8", errors="replace").strip()
+            cmdline = (proc / "cmdline").read_bytes()
+        except OSError:
+            continue
+        try:
+            exe = os.readlink(proc / "exe")
+        except OSError:
+            exe = ""
+        if comm == "claude" or exe.startswith(native) or b"@anthropic-ai/claude-code/" in cmdline:
+            pids.append(int(name))
+    return pids
+
+
+def _item_ids(entries):
+    return list(dict.fromkeys(entry["item_id"] for entry in entries))
+
+
+def _running(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != b"Z"
+
+
 def _rmtree_readonly(path: Path):
     def _handle_error(func, target, _exc):
         try:
@@ -269,6 +327,7 @@ class DeviceResetter:
                 "item_ids": manifest.get("item_ids") or [],
                 "bytes": total_bytes,
                 "previous_hostname": manifest.get("previous_hostname", ""),
+                "kind": "restore" if manifest.get("kind") == "restore" else "reset",
             })
         batches.sort(key=lambda b: b["created_at"], reverse=True)
         return batches
@@ -348,6 +407,40 @@ class DeviceResetter:
         ]
         subprocess.run(["systemctl", "stop", *services], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def stop_claude_processes(self, wait: float = 3.0):
+        """End every Claude Code process of the environment user before its
+        data moves (11-30: a terminal's claude wrote its MCP log back into
+        ~/.cache/claude-cli-nodejs the moment the reset had moved it)."""
+        if not self.live_system:
+            return
+        pids = claude_pids(self.work_home, _own_ancestry())
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        deadline = time.monotonic() + wait
+        while pids and time.monotonic() < deadline:
+            pids = [pid for pid in pids if _running(pid)]
+            if pids:
+                time.sleep(0.1)
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+    def _new_batch(self):
+        batch_id = uuid.uuid4().hex
+        batch_dir = self.recovery_root / batch_id
+        for folder in (self.recovery_root, batch_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(folder, 0o700)
+            except OSError:
+                pass
+        return batch_id, batch_dir
+
     def rotate_os_identity(self, hostname: str, machine_id: str, old_mac: str, new_mac: str, old_ext_suffix: str, rotate_ssh: bool = True):
         if hostname:
             if not HOST_RE.match(hostname):
@@ -417,7 +510,7 @@ class DeviceResetter:
             if self.live_system and shutil.which("ssh-keygen"):
                 subprocess.run(["ssh-keygen", "-A"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def _write_manifest(self, batch_dir, previous_hostname, item_ids, entries):
+    def _write_manifest(self, batch_dir, previous_hostname, item_ids, entries, restored_from=""):
         manifest = {
             "version": 1,
             "created_at": int(time.time()),
@@ -425,6 +518,11 @@ class DeviceResetter:
             "item_ids": list(item_ids),
             "entries": list(entries),
         }
+        if restored_from:
+            # What a restore found in the original places (data made after
+            # the reset): a batch of its own, put back or deleted like any.
+            manifest["kind"] = "restore"
+            manifest["restored_from"] = restored_from
         manifest_path = batch_dir / "manifest.json"
         tmp = batch_dir / "manifest.json.tmp"
         tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -448,6 +546,8 @@ class DeviceResetter:
 
         previous_hostname = read_text_safe(self.etc_dir / "hostname")
         self.stop_guest_services()
+        if "claude_code" in selected:
+            self.stop_claude_processes()
 
         mapping = target_paths(self.work_home, self.browser_home)
         batch_id = ""
@@ -458,18 +558,7 @@ class DeviceResetter:
         had_failure = False
 
         if selected and not irreversible:
-            batch_id = uuid.uuid4().hex
-            self.recovery_root.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(self.recovery_root, 0o700)
-            except OSError:
-                pass
-            batch_dir = self.recovery_root / batch_id
-            batch_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(batch_dir, 0o700)
-            except OSError:
-                pass
+            batch_id, batch_dir = self._new_batch()
 
         # Before ~/.claude or an account folder moves, while the mounts can
         # still be found: otherwise a reset reaches through them, or stops
@@ -565,40 +654,80 @@ class DeviceResetter:
         outcomes = []
         had_partial = False
         self.stop_guest_services()
+        # The environment recreates these places within seconds of a reset
+        # (theme settings in ~/.claude, account folders on the next launch,
+        # the shared history mounts), so a restore that skipped every place
+        # with data in it brought back almost nothing (11-30). It swaps
+        # instead: what is there now goes into a batch of its own.
+        accounts_released = True
+        if any(entry.get("item_id") == "claude_code" for entry in entries):
+            self.stop_claude_processes()
+            accounts_released = release_account_mounts(self.work_home)
+        aside_id, aside_dir = "", None
+        aside_entries = []
+        current_hostname = read_text_safe(self.etc_dir / "hostname")
 
         for entry in entries:
             orig = Path(entry["original"])
             root = self.browser_home if entry.get("root") == "browser" else self.work_home
             stored = batch_dir / entry["stored"]
+            shown = "~/" + orig.relative_to(root).as_posix() if root == self.work_home and orig.is_relative_to(root) else str(orig)
             try:
                 check_safe_path(orig, root)
                 check_safe_path(stored, batch_dir)
             except Refused:
                 had_partial = True
                 remaining.append(entry)
-                outcomes.append({"id": entry["item_id"], "status": "skipped", "reason": "目标路径不安全，已跳过"})
+                outcomes.append({"id": entry["item_id"], "path": shown, "status": "skipped", "reason": "unsafe"})
                 continue
-            if not stored.exists():
+            if not os.path.lexists(stored):
                 continue
-            if orig.exists():
+            if entry["item_id"] == "claude_code" and not accounts_released:
                 had_partial = True
                 remaining.append(entry)
-                outcomes.append({"id": entry["item_id"], "status": "skipped", "reason": "原位置已存在新数据，恢复不会覆盖；原恢复副本已保留"})
+                outcomes.append({"id": entry["item_id"], "path": shown, "status": "skipped", "reason": "busy"})
                 continue
+            aside = None
             try:
+                if os.path.lexists(orig):
+                    if aside_dir is None:
+                        aside_id, aside_dir = self._new_batch()
+                    st = orig.lstat()
+                    aside = aside_dir / entry["stored"]
+                    aside.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(orig), str(aside))
+                    aside_entries.append({**entry, "uid": st.st_uid, "gid": st.st_gid})
+                    # After every move, as a reset does: an interrupted
+                    # restore still leaves both batches restorable.
+                    self._write_manifest(aside_dir, current_hostname, _item_ids(aside_entries), aside_entries, restored_from=batch_id)
                 orig.parent.mkdir(parents=True, exist_ok=True)
+                if os.path.lexists(orig):
+                    # Made again since it was moved aside: shutil.move would
+                    # put the restored folder inside it.
+                    raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(orig))
                 shutil.move(str(stored), str(orig))
                 if hasattr(os, "geteuid") and os.geteuid() == 0:
                     try:
                         os.chown(orig, int(entry["uid"]), int(entry["gid"]))
                     except OSError:
                         pass
-                outcomes.append({"id": entry["item_id"], "status": "restored", "reason": "已恢复"})
+                outcomes.append({"id": entry["item_id"], "path": shown, "status": "restored", "replaced": aside is not None})
             except OSError as exc:
+                if aside is not None and not os.path.lexists(orig):
+                    # Put the newer data back rather than leave the place empty.
+                    try:
+                        shutil.move(str(aside), str(orig))
+                        aside_entries.pop()
+                        self._write_manifest(aside_dir, current_hostname, _item_ids(aside_entries), aside_entries, restored_from=batch_id)
+                    except OSError:
+                        pass
                 had_partial = True
                 remaining.append(entry)
-                outcomes.append({"id": entry["item_id"], "status": "error", "reason": f"恢复失败：{exc.strerror or exc}"})
+                outcomes.append({"id": entry["item_id"], "path": shown, "status": "error", "reason": exc.strerror or str(exc)})
 
+        if aside_dir is not None and not aside_entries:
+            shutil.rmtree(aside_dir, ignore_errors=True)
+            aside_id = ""
         if remaining:
             manifest["entries"] = remaining
             manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -607,6 +736,7 @@ class DeviceResetter:
         return {
             "status": "partial" if had_partial else "ok",
             "batch_id": batch_id,
+            "replaced_batch_id": aside_id,
             "outcomes": outcomes,
         }
 
