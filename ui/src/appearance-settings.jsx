@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import { useAppearance } from "./appearance";
-import { isLinux } from "./platform.mjs";
+import { isLinux, isWindows } from "./platform.mjs";
 import {
   colorGroups,
   colorTokens,
@@ -38,6 +38,10 @@ import {
 import { useTranslation } from "./interface-language.mjs";
 
 const codeFontSuggestions = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono"];
+const windowsCodeFontSuggestions = ["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono"];
+const uiFontSuggestions = isWindows
+  ? ["Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Arial"]
+  : ["system-ui", "PingFang SC", "Helvetica Neue", "Arial"];
 const linuxCodeFontSuggestions = [
   "Sarasa Mono SC", "Noto Sans Mono CJK SC", "Noto Sans Mono",
   "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono",
@@ -370,10 +374,7 @@ function ThemeCard({ variant, value, active, onChange, codeFonts }) {
                 patch({ fonts: { ...value.fonts, ui: next } })
               }
             >
-              <option value="system-ui" />
-              <option value="PingFang SC" />
-              <option value="Helvetica Neue" />
-              <option value="Arial" />
+              {uiFontSuggestions.map((name) => <option key={name} value={name} />)}
             </InlineSelect>
           </label>
           <label>
@@ -389,16 +390,18 @@ function ThemeCard({ variant, value, active, onChange, codeFonts }) {
               {codeFonts.map((name) => <option key={name} value={name} />)}
             </InlineSelect>
           </label>
-          <label className="appearance-switch">
-            <span>{tr("半透明侧栏")}</span>
-            <input
-              type="checkbox"
-              role="switch"
-              aria-label={tr("{0}半透明侧栏", label)}
-              checked={!value.opaqueWindows}
-              onChange={(e) => patch({ opaqueWindows: !e.target.checked })}
-            />
-          </label>
+          {!isWindows && (
+            <label className="appearance-switch">
+              <span>{tr("半透明侧栏")}</span>
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={tr("{0}半透明侧栏", label)}
+                checked={!value.opaqueWindows}
+                onChange={(e) => patch({ opaqueWindows: !e.target.checked })}
+              />
+            </label>
+          )}
         </div>
       )}
     </section>
@@ -645,7 +648,9 @@ export function AppearanceSettings() {
   const tr = useTranslation();
   const { appearance, theme, variant, loading, saving, error, update, retry } =
     useAppearance();
-  const [codeFonts, setCodeFonts] = useState(isLinux ? [] : codeFontSuggestions);
+  const [codeFonts, setCodeFonts] = useState(
+    isLinux ? [] : isWindows ? windowsCodeFontSuggestions : codeFontSuggestions,
+  );
   useEffect(() => {
     if (isLinux) void installedLinuxCodeFonts().then(setCodeFonts);
   }, []);
@@ -801,17 +806,19 @@ export function AppearanceSettings() {
               />
             </label>
           </SettingRow>
-          <SettingRow label={tr("字体平滑")}>
-            <label className="appearance-switch">
-              <input
-                type="checkbox"
-                role="switch"
-                aria-label={tr("字体平滑")}
-                checked={appearance.fontSmoothing}
-                onChange={(e) => patch({ fontSmoothing: e.target.checked })}
-              />
-            </label>
-          </SettingRow>
+          {!isWindows && (
+            <SettingRow label={tr("字体平滑")}>
+              <label className="appearance-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={tr("字体平滑")}
+                  checked={appearance.fontSmoothing}
+                  onChange={(e) => patch({ fontSmoothing: e.target.checked })}
+                />
+              </label>
+            </SettingRow>
+          )}
           <SettingRow label={tr("减少动态效果")}>
             <InlineSelect
               aria-label={tr("减少动态效果")}

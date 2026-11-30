@@ -844,18 +844,32 @@ export function SettingsPanel({
                 </div>
                 <h4>{tr("键盘习惯")}</h4>
                 <div className="choice-list choice-list--grid">
-                  {[
-                    [
-                      "mac",
-                      "Mac 快捷键",
-                      "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
-                    ],
-                    [
-                      "native",
-                      "客机原生快捷键",
-                      "按客机系统的习惯使用 Control、Command 和其他组合键。",
-                    ],
-                  ].map(([value, title, help]) => (
+                  {(usesControl
+                    ? [
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                      ]
+                    : [
+                        [
+                          "mac",
+                          "Mac 快捷键",
+                          "使用 ⌘ 操作网页和编辑器。Linux 客机使用对应的 Ctrl 快捷键。",
+                        ],
+                        [
+                          "native",
+                          "客机原生快捷键",
+                          "按客机系统的习惯使用 Control、Command 和其他组合键。",
+                        ],
+                      ]
+                  ).map(([value, title, help]) => (
                     <label
                       className={`choice ${(isRemoteClient() ? localKeyboard : draft.keyboard) === value ? "checked" : ""}`}
                       key={value}

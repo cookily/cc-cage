@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { api, native, nativeAvailable } from "./api";
+import { isWindows } from "./platform.mjs";
 import {
   defaultAppearance,
   normalizeAppearance,
@@ -90,7 +91,9 @@ export function AppearanceProvider({ children }) {
     );
     root.dataset.theme = variant;
     root.dataset.preset = theme.preset || "custom";
-    root.dataset.translucent = String(!theme.opaqueWindows);
+    // Windows WebView2 uses an opaque window surface; running backdrop-filter
+    // over it disables ClearType subpixel AA in the sidebar without translucency.
+    root.dataset.translucent = String(!isWindows && !theme.opaqueWindows);
     root.dataset.fontSmoothing = String(appearance.fontSmoothing);
     root.dataset.reducedMotion = String(
       appearance.reducedMotion === "on" ||
