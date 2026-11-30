@@ -6634,5 +6634,9 @@
   "部分资料未恢复。": "Some data was not restored.",
   "部分资料未恢复，原因是 {0}。": "Some data was not restored: {0}.",
   "已删除这批恢复副本。": "Deleted this batch of restore copies.",
-  "删除后将立即释放磁盘空间，这批资料无法再恢复。当前正在使用的环境和宿主机项目文件不受影响。": "Deleting frees disk space immediately, and this batch can no longer be restored. The environment in use and host project files aren't affected."
+  "删除后将立即释放磁盘空间，这批资料无法再恢复。当前正在使用的环境和宿主机项目文件不受影响。": "Deleting frees disk space immediately, and this batch can no longer be restored. The environment in use and host project files aren't affected.",
+  "窗口": "Window",
+  "最小化": "Minimize",
+  "最大化": "Maximize",
+  "还原": "Restore"
 }
