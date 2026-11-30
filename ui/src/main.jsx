@@ -46,7 +46,7 @@ import { WorkspaceSidebar } from "./workspace-sidebar";
 import { useCLISessions, desktopSessionRequest, sessionsChanged } from "./cli-sessions";
 import { SessionAccount } from "./session-account";
 import { TerminalMenu } from "./terminal-menu";
-import { WindowControls } from "./window-controls";
+import { TitleBar } from "./window-controls";
 import { TERMINAL_LIMIT, liveTerminalCount } from "./session-order.mjs";
 import { InitializationGate } from "./initialization";
 import { ProjectRecovery } from "./project-recovery";
@@ -2012,7 +2012,9 @@ function App() {
   return (
     <SafetyChecklistContext.Provider value={() => setSafetyOpen(true)}>
     <div className={`app ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-      <WindowControls />
+      <TitleBar home={!managementPage && showHome} sidebarWidth={sidebarCollapsed ? 0 : shownSidebarWidth}
+        onHome={() => { setManagementPage(""); setDesktopOpen(false); setHome(true); }}
+        collapsed={sidebarCollapsed} onToggleSidebar={() => persist("cage-sidebar-collapsed", !sidebarCollapsed, setSidebarCollapsed)} />
       <div
         className={`workbench-shell ${sidebarResizing ? "sidebar-resizing" : ""}`}
         style={sidebarWidth === DEFAULT_SIDEBAR_WIDTH ? undefined : { "--sidebar-width": `${shownSidebarWidth}px` }}
