@@ -110,7 +110,9 @@ EOF
 
 tmp="$(mktemp)"
 trap 'rm -f "$list" "$tmp"' EXIT
-render > "$tmp"
+# .gitattributes enforces LF line endings on THIRD_PARTY_LICENSES; strip CR from
+# upstream CRLF license files so fresh checkouts match scripts/licenses --check.
+render | tr -d '\r' > "$tmp"
 
 if [ -n "$check" ]; then
   if cmp -s "$tmp" "$OUT"; then
