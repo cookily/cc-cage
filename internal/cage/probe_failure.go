@@ -139,6 +139,18 @@ func probeReality(hop string, cause error) *usererror.Failure {
 		usererror.ToolSettingsNetwork, usererror.ToolDiagnostics).OnRoute()
 }
 
+// ProxyDialFailureSince is why the managed proxy core could not reach the
+// node since a check began, as the network check words it, or nil when the
+// core logged no failed dial: a check that goes only through the proxy (the
+// Debian mirror measurement) tells the node apart from its targets this way.
+func ProxyDialFailureSince(since time.Time) *usererror.Failure {
+	failure, logged := coreDialFailure(since, false)
+	if !logged || failure.Stage == "" {
+		return nil
+	}
+	return probeDialFailure(failure)
+}
+
 // probeDialFailure: the core logged at which step it could not reach a node
 // (upstream #1189): leaving through the bound interface, resolving the node,
 // reaching its port, or being accepted by it. Each step has its own check;

@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/sylvinus/agent-vm/internal/usererror"
 )
 
 // Debian APT sources the guest may use. The probe downloads a package index
@@ -30,6 +32,8 @@ var debianMirrorCandidates = []struct{ ID, Name, URL string }{
 const (
 	mirrorProbeBudget = 5 * time.Second
 	mirrorProbeBytes  = 4 << 20
+	// The request never got an answer: through the selected node.
+	mirrorConnectFailed = "连接失败"
 )
 
 type mirrorSample struct {
@@ -50,6 +54,10 @@ type mirrorProbe struct {
 	Domestic   string `json:"domestic"`
 	Preference string `json:"preference"`
 	Decided    bool   `json:"decided"`
+	// Failure says why no mirror could be reached at all. They are reached
+	// only through the selected node, so that is the node (2026-11-30: the
+	// dialog showed 「连接失败」 three times for a node that refused).
+	Failure *usererror.Failure `json:"failure,omitempty"`
 }
 
 func debianGuestArch() string {
@@ -106,7 +114,7 @@ func sampleMirror(ctx context.Context, client *http.Client, target string) (int6
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, 0, "连接失败"
+		return 0, 0, mirrorConnectFailed
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -178,10 +186,35 @@ func (s *Server) hostDebianMirrors(w http.ResponseWriter, r *http.Request) {
 	defer closeIdle()
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(len(debianMirrorCandidates))*(mirrorProbeBudget+3*time.Second))
 	defer cancel()
+	started := time.Now()
 	result := probeDebianMirrors(ctx, client, "trixie", debianGuestArch())
 	result.Preference = result.Recommended
+	result.Failure = s.mirrorFailure(result.Samples, started)
 	sort.SliceStable(result.Samples, func(i, j int) bool { return result.Samples[i].BytesPerSecond > result.Samples[j].BytesPerSecond })
 	jsonReply(w, result)
+}
+
+// mirrorFailure explains a measurement where no mirror could be connected:
+// the proxy core's own record of the failed dial when it has one.
+func (s *Server) mirrorFailure(samples []mirrorSample, since time.Time) *usererror.Failure {
+	if len(samples) == 0 {
+		return nil
+	}
+	for _, sample := range samples {
+		if sample.Error != mirrorConnectFailed {
+			return nil
+		}
+	}
+	f := cage.ProxyDialFailureSince(since)
+	if f == nil {
+		f = usererror.Because("原因是经所选节点连接这些软件源都没有成功", "换一个节点后重试",
+			nil, usererror.ToolSettingsNetwork, usererror.ToolDiagnostics)
+	}
+	f.Lead = usererror.LeadOf("测量软件源速度")
+	if f.Subject == "" && strings.Contains(f.Reason, usererror.SelectedNode) {
+		f.Subject = s.exitNodeName()
+	}
+	return f
 }
 
 func (s *Server) chooseDebianMirror(w http.ResponseWriter, r *http.Request) {
