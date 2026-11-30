@@ -140,7 +140,9 @@
 .ferry-import > .account-submit { max-width: 420px; }
 .ferry-import .ferry-link { align-self: flex-start; }
 .ferry-relay-line { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-.ferry-relay-line .text-button { margin-left: auto; }
+/* 「更换」 keeps its 28px target but not the line's height: the line stays as
+   tall as 已连接前置's, and the sign-in fields below fit (2026-11-30). */
+.ferry-relay-line .text-button { margin-left: auto; margin-block: -5px; }
 @media (max-width: 500px) { .ferry-import { padding: 14px; } }
 .ferry-import-tools button { display: inline-flex; align-items: center; gap: 6px; }
 .ferry-import-error { margin-top: 10px; }
@@ -180,7 +182,10 @@
 .ferry-card-actions .account-submit { width: 100%; margin: 0; }
 .ferry-card .account-field { margin: 0; }
 .ferry-card .ferry-password-note { margin: -4px 0 0; }
-.ferry-card .account-device-option { margin: 0; }
+/* 「记住我」 below the password note: 36px, not check-line's 44, so the sign-in
+   page's fields fit their row with room to spare (2026-11-30: they were 1px
+   taller and WebView2 showed a scroll bar). */
+.ferry-card .account-device-option { margin: 0; min-block-size: 36px; }
 .ferry-links { display: flex; justify-content: center; gap: 22px; }
 
 /* A page's progress (ferry-setup.jsx progress): its steps, with the status
