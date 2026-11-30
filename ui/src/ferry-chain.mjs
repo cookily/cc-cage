@@ -144,6 +144,16 @@ export async function restoreFerryChain(api, runJob) {
   return chosen;
 }
 
+// ferryChainInUse: the applied route is a Ferry chain, a 前置 node and then
+// an exit of the Ferry source, as restoreFerryChain builds it. The Ferry
+// source is the one ferry.json names (known.source), else one named Ferry.
+export function ferryChainInUse(proxy, known) {
+  const sources = proxy?.sources || [];
+  const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote);
+  const route = proxy?.route || [];
+  return Boolean(ferrySource && proxy?.selected && route.length > 1 && (ferrySource.nodes || []).some((node) => node.id === proxy.selected));
+}
+
 // ferryStoppedPartWay: a 从 Ferry 配置 stopped part way — the relay
 // subscription it imports is there, and the route does not end at a node of
 // the Ferry source. The first-run wizard's 网络代理 then opens on the Ferry

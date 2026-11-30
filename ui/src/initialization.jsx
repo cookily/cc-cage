@@ -339,11 +339,16 @@ function Initialization({ initial, onComplete }) {
     // A subscription's failure (an update the monitor started) is mended by
     // updating it again, as on the workbench; nothing to install for it.
     if (name === "refresh" || name === "refresh-host" || name === "refresh-node") {
-      const job = await refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
-      // The chain was dropped: 继续安装 would fail again until a node is
-      // applied in the 网络代理 step.
-      if (job?.routeDropped) setStep("proxy");
-      return job;
+      // A dropped chain (not paired again): 继续安装 would fail again until a
+      // node is applied in the 网络代理 step.
+      try {
+        const job = await refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
+        if (job?.routeDropped) setStep("proxy");
+        return job;
+      } catch (error) {
+        if (error.routeDropped) setStep("proxy");
+        throw error;
+      }
     }
     if (name === "tls12-retry") return enableInstallTLS12(setupApi, install);
     return install();

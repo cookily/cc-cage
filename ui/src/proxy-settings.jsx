@@ -39,7 +39,7 @@ import { usePrivacyMask } from "./privacy-mask.mjs";
 import { isSourceFormDirty } from "./proxy-source-form.mjs";
 import { FailureCard } from "./failure-card";
 import { failureOf } from "./failure-text.mjs";
-import { ROUTE_REMOVED_CONFIRM, enableClientHelloSplit, openSettingsSection, restartEnvironment, restoreFerry } from "./failure-flows.mjs";
+import { confirmRouteRemoved, enableClientHelloSplit, openSettingsSection, repairAfterRouteDropped, restartEnvironment, restoreFerry } from "./failure-flows.mjs";
 import { StatusIcon } from "./status-icon";
 import { ProxyRouteEditor } from "./proxy-route-editor";
 import { groupRange, groupValid, hopsFromProxy, isGroup, routeBody, routeKey, toggleNode } from "./relay-group.mjs";
@@ -283,15 +283,30 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
   };
   // An update without a node of the applied route (#1136) keeps the old
   // configuration unless the user accepts disconnecting: the second update
-  // clears the whole route, and the network stays closed until a node is
+  // clears the whole route. A Ferry chain is then paired again from the
+  // updated nodes; otherwise the network stays closed until a node is
   // applied. Cancel keeps the failure on the page.
   const refreshSource = async (input) => {
     if (await mutate("refresh", input)) return true;
     const jobID = failedRefreshJob.current;
     if (!jobID || !alive.current) return false;
-    if (!(await onConfirm({ ...ROUTE_REMOVED_CONFIRM, title: tr(ROUTE_REMOVED_CONFIRM.title), body: tr(ROUTE_REMOVED_CONFIRM.body), confirm: tr(ROUTE_REMOVED_CONFIRM.confirm) })))
-      return false;
+    const { ferry, ok } = await confirmRouteRemoved(api, (options) =>
+      onConfirm({ ...options, title: tr(options.title), body: tr(options.body), confirm: tr(options.confirm) }));
+    if (!ok) return false;
     if (!(await mutate("refresh", { id: input.id, confirm_refresh: jobID }))) return false;
+    try {
+      if (ferry) {
+        setPending("ferry-repair");
+        await repairAfterRouteDropped(api, true, {});
+        setNotice("");
+        await reload();
+        return true;
+      }
+    } catch (error) {
+      if (alive.current) setError(localizeBackendMessage(error.message, tr));
+    } finally {
+      if (alive.current) setPending("");
+    }
     if (alive.current) {
       setTab("nodes");
       setSearch("");

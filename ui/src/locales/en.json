@@ -6554,5 +6554,8 @@
   "确认本机网络已连接，或核对节点 DNS": "Make sure this computer is connected, or check the node DNS",
   "稍后重试，或换一个节点": "Try again later, or switch nodes",
   "检查加密 DNS 失败": "Couldn't check encrypted DNS",
-  "环境检测返回格式无效": "The environment check returned an invalid format"
+  "环境检测返回格式无效": "The environment check returned an invalid format",
+  "更新订阅并重新配对 Ferry 代理链？": "Update the subscription and pair the Ferry chain again?",
+  "当前前置或出口不在更新后的订阅里，更新后用新节点重新配对，期间断网。": "The current relay or exit isn't in the updated subscription. After the update the chain is paired again with the new nodes; the network is off meanwhile.",
+  "更新并重新配对": "Update and pair again"
 }

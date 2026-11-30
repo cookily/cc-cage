@@ -1015,10 +1015,15 @@ function App() {
     if (name === "reapply") return reapplyNode(api);
     if (name === "recheck") return recheckNetwork(api);
     if (name === "refresh" || name === "refresh-host" || name === "refresh-node") {
-      const job = await refreshSource(api, status.job?.failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
-      // The chain was dropped: a node is chosen in 网络与代理.
-      if (job?.routeDropped) openSettings("network");
-      return job;
+      // A dropped chain (not paired again): a node is chosen in 网络与代理.
+      try {
+        const job = await refreshSource(api, status.job?.failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
+        if (job?.routeDropped) openSettings("network");
+        return job;
+      } catch (error) {
+        if (error.routeDropped) openSettings("network");
+        throw error;
+      }
     }
     if (name === "split-retry") return enableClientHelloSplit(api, () => startEnvironment(startOptions()));
     if (name === "ferry-restore") return restoreFerry(api, () => startEnvironment(startOptions()));

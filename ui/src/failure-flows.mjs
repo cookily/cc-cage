@@ -1,5 +1,5 @@
 import { hopsFromProxy, routeBody } from "./relay-group.mjs";
-import { restoreFerryChain } from "./ferry-chain.mjs";
+import { ferryChainInUse, restoreFerryChain } from "./ferry-chain.mjs";
 
 // The flows the failure card's tools run (failure-card.jsx). Each carries
 // what the user started through to its end, never only the step that failed:
@@ -69,9 +69,43 @@ export const ROUTE_REMOVED_CONFIRM = {
   danger: true,
 };
 
+// FERRY_ROUTE_REMOVED_CONFIRM: the same for a Ferry chain, whose 前置 node
+// an airport subscription often renames or retires. The chain is paired
+// again from the updated nodes right away (restoreFerry), as 恢复 Ferry 代理链
+// does, so the network is off only meanwhile.
+export const FERRY_ROUTE_REMOVED_CONFIRM = {
+  title: "更新订阅并重新配对 Ferry 代理链？",
+  body: "当前前置或出口不在更新后的订阅里，更新后用新节点重新配对，期间断网。",
+  confirm: "更新并重新配对",
+  danger: true,
+};
+
 // routeRemoved: a job that kept the old configuration because the update
 // dropped a node of the applied route.
 export const routeRemoved = (job) => Boolean(job?.error) && job.recovery === "proxy-route-removed";
+
+// confirmRouteRemoved asks before applying an update that dropped a node of
+// the applied route (job: the failed update); ferry tells a Ferry chain,
+// which is paired again afterwards (repairAfterRouteDropped).
+export async function confirmRouteRemoved(api, confirm) {
+  const [proxy, known] = await Promise.all([api("/proxy").catch(() => null), api("/ferry").catch(() => null)]);
+  const ferry = ferryChainInUse(proxy, known);
+  return { ferry, ok: Boolean(await confirm(ferry ? FERRY_ROUTE_REMOVED_CONFIRM : ROUTE_REMOVED_CONFIRM)) };
+}
+
+// repairAfterRouteDropped: after a confirmed update the route is gone. A
+// Ferry chain is paired again from the updated nodes and the network
+// checked; anything else waits for the user to apply a node. A failed
+// repair throws with routeDropped, so the page still leads to the nodes.
+export async function repairAfterRouteDropped(api, ferry, job) {
+  if (!ferry) return job && { ...job, routeDropped: true };
+  try {
+    await restoreFerry(api);
+  } catch (error) {
+    throw Object.assign(error, { routeDropped: true });
+  }
+  return job && { ...job, ferryRepaired: true };
+}
 
 // refreshSource downloads a subscription again: through the computer's own
 // network with host, through the selected node with node. When the update
@@ -85,9 +119,10 @@ export async function refreshSource(api, id, host = false, node = false, confirm
   const body = { id, host_download: Boolean(host), via_node: Boolean(node) };
   const job = await waitForJob(api, (await api("/proxy/refresh", body)).id);
   if (routeRemoved(job) && confirm) {
-    if (!(await confirm(ROUTE_REMOVED_CONFIRM))) return TOOL_CANCELED;
+    const { ferry, ok } = await confirmRouteRemoved(api, confirm);
+    if (!ok) return TOOL_CANCELED;
     const dropped = ended(await waitForJob(api, (await api("/proxy/refresh", { id, confirm_refresh: job.id })).id));
-    return dropped && { ...dropped, routeDropped: true };
+    return repairAfterRouteDropped(api, ferry, dropped);
   }
   return ended(job);
 }
