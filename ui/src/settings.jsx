@@ -34,7 +34,7 @@ import { reapplyNode, recheckNetwork, restoreFerry, settleJob } from "./failure-
 import { SettingsSubmitBar } from "./settings-submit-bar";
 import { RouteText } from "./route-text";
 import { useSidebarEdge } from "./sidebar-edge.mjs";
-import { pendingSummary } from "./settings-pending.mjs";
+import { followSaved, pendingSummary } from "./settings-pending.mjs";
 import { AppearanceSettings } from "./appearance-settings";
 import { NotificationSettings } from "./notification-settings";
 import { ProxySettings } from "./proxy-settings";
@@ -104,6 +104,14 @@ export function SettingsPanel({
     [staticDraftOffer, setStaticDraftOffer] = useState(false),
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
+  // The saved settings reload after every job (main.jsx refreshSettings);
+  // what the backend changed by itself follows into the draft.
+  const saved = useRef(current);
+  useEffect(() => {
+    const previous = saved.current;
+    saved.current = current;
+    if (previous !== current) setDraft((draft) => followSaved(draft, previous, current));
+  }, [current]);
   // A node or chain chosen on 网络与代理 and not yet applied (ProxySettings).
   const [proxyPending, setProxyPending] = useState(null);
   const savePhase = usePhase();

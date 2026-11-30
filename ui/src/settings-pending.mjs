@@ -18,6 +18,22 @@ function differs(key, draft, current) {
   return JSON.stringify(draft[key] ?? null) !== JSON.stringify(current[key] ?? null);
 }
 
+// followSaved carries what the backend changed on its own into the draft,
+// for each setting the user left as it was saved: a new node's IP change
+// rule bound at its first check, the time zone that follows the exit. A
+// stale draft showed as a change to apply (2026-11-30: 「待应用：IP 变化规则」
+// and 应用并重启 after a node switch, a second restart that would have
+// cleared the rule the start had just bound). An edited setting stays.
+export function followSaved(draft, previous, current) {
+  let next = draft;
+  for (const key of Object.keys({ ...previous, ...current })) {
+    if (differs(key, draft, previous) || !differs(key, draft, current)) continue;
+    if (next === draft) next = { ...draft };
+    next[key] = current[key];
+  }
+  return next;
+}
+
 // pendingSummary lists what the submit bar would apply: the node or chain
 // first, then each changed setting by its name, at most three and the count
 // of the rest. A changed time zone shows the zone itself.
