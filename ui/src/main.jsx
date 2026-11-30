@@ -1,7 +1,8 @@
 import { StartupStage } from "./startup-splash.jsx";
 import { TerminalSplitView } from "./terminal-split-view";
 import { adjacentTerminal, containsPane, reconcileSplits, resizeTerminalSplit, splitTerminal } from "./terminal-splits.mjs";
-import { isMac, shortcut, primaryModifier } from "./platform.mjs";
+import { isMac, shortcut } from "./platform.mjs";
+import { resolveWorkbenchShortcut } from "./workbench-shortcuts.mjs";
 import {
   DEFAULT_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
@@ -1453,83 +1454,83 @@ function App() {
     const key = (event) => {
       // Workbench shortcuts can stop the event before remote input sees it.
       window.dispatchEvent(new Event("cage-input-interrupted"));
-      if (document.querySelector("[data-environment-dialog]") || !primaryModifier(event)) return;
-      const k = event.key.toLowerCase();
-      if (document.querySelector("[data-browser-dialog]")) {
-        if (k === "w") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          document.dispatchEvent(new Event("cage-close-modal"));
-        }
+      const targetEl = event.target instanceof Element ? event.target : null;
+      const inDesktopPane = Boolean(targetEl?.closest(".account-desktop-screen, .desktop-screen"));
+      const inTerminal = Boolean(targetEl?.closest(".terminal-view, .xterm"));
+      const intent = resolveWorkbenchShortcut(event, {
+        isMac,
+        inEnvironmentDialog: Boolean(document.querySelector("[data-environment-dialog]")),
+        inBrowserDialog: Boolean(document.querySelector("[data-browser-dialog]")),
+        hasDialog: Boolean(dialog),
+        hasModal: Boolean(
+          settingsOpen ||
+          managementPage ||
+          transfer ||
+          operationLogOpen() ||
+          safetyOpen ||
+          projectDialog ||
+          terminalChoice ||
+          rename,
+        ),
+        inDesktopPane,
+        inTerminal,
+        hasProjectDialog: Boolean(projectDialog),
+        hasRename: Boolean(rename),
+        hasCurrentTab: Boolean(current),
+        desktopOpen,
+        switchTabCount: switchTabs.length,
+      });
+      if (!intent) return;
+      if (intent.type === "close-modal") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        document.dispatchEvent(new Event("cage-close-modal"));
         return;
       }
-      if (dialog) {
-        if (k === "w") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          void finishDialog(false);
-        }
+      if (intent.type === "close-dialog") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void finishDialog(false);
         return;
       }
-      if (k === "," && !projectDialog && !rename) {
+      if (intent.type === "open-settings") {
         event.preventDefault();
         event.stopImmediatePropagation();
         openSettings();
         return;
       }
-      if (
-        settingsOpen ||
-        managementPage ||
-        transfer ||
-        operationLogOpen() ||
-        safetyOpen ||
-        projectDialog ||
-        terminalChoice ||
-        rename
-      ) {
-        if (k === "w") {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          document.dispatchEvent(new Event("cage-close-modal"));
-        }
-        return;
-      }
-      if (event.target.closest?.(".account-desktop-screen")) return;
-      let handle;
-      if (k === "o") {
+      if (intent.type === "show-favorites") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (event.shiftKey) {
-          document.dispatchEvent(new Event("cage-show-favorites"));
-          return;
-        }
+        document.dispatchEvent(new Event("cage-show-favorites"));
+        return;
+      }
+      if (intent.type === "open-project") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
         if (!busy && running) setProjectDialog({ path: "" });
         return;
       }
-      if (k === "t" && !event.shiftKey) handle = newPage;
-      if (k === "n" && event.shiftKey) handle = () => openBrowserPage(undefined, true);
-      if (k === "d") handle = () => document.dispatchEvent(new Event("cage-add-favorite"));
-      if ((isMac && k === "y" && !event.shiftKey) || (!isMac && k === "h" && !event.shiftKey))
-        handle = () => document.dispatchEvent(new Event("cage-show-history"));
-      if (k === "enter" && event.shiftKey) handle = newTerminalHere;
-      if (k === "l")
+      let handle;
+      if (intent.type === "new-page") handle = newPage;
+      else if (intent.type === "new-incognito") handle = () => openBrowserPage(undefined, true);
+      else if (intent.type === "add-favorite") handle = () => document.dispatchEvent(new Event("cage-add-favorite"));
+      else if (intent.type === "show-history") handle = () => document.dispatchEvent(new Event("cage-show-history"));
+      else if (intent.type === "new-terminal") handle = newTerminalHere;
+      else if (intent.type === "focus-address") {
         handle = () => {
           const input = [...document.querySelectorAll("[data-browser-tab]")].find(node => node.dataset.browserTab === active)?.querySelector(".address-bar input");
           input?.focus();
           input?.select();
         };
-      if (k === "w" && current && !desktopOpen) handle = () => closeTab(current);
-      if (/^[1-9]$/.test(k)) {
-        const tab = k === "9" ? switchTabs.at(-1) : switchTabs[Number(k) - 1];
+      } else if (intent.type === "close-tab") {
+        handle = () => closeTab(current);
+      } else if (intent.type === "switch-index") {
+        const tab = intent.digit === 9 ? switchTabs.at(-1) : switchTabs[intent.digit - 1];
         if (tab) handle = () => select(tab.id);
-      }
-      if (event.shiftKey && ["[", "]", "{", "}"].includes(k)) {
-        const direction = ["[", "{"].includes(k) ? -1 : 1,
-          at = switchTabs.findIndex((t) => t.id === active),
-          tab =
-            switchTabs[
-              (at + direction + switchTabs.length) % switchTabs.length
-            ];
+      } else if (intent.type === "switch-relative") {
+        const at = switchTabs.findIndex((t) => t.id === active);
+        const tab = switchTabs[(at + intent.direction + switchTabs.length) % switchTabs.length];
         if (tab) handle = () => select(tab.id);
       }
       if (handle) {
@@ -1538,8 +1539,8 @@ function App() {
         if (
           !busy &&
           (status?.ready ||
-            (running && k === "enter") ||
-            (k === "w" && terminal))
+            (running && intent.type === "new-terminal") ||
+            (intent.type === "close-tab" && terminal))
         )
           void handle();
       }

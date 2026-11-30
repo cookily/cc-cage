@@ -1,4 +1,5 @@
 import { isMac, terminalModifier } from "./platform.mjs";
+import { terminalZoomAction } from "./workbench-shortcuts.mjs";
 import React, {
   useEffect,
   useRef,
@@ -110,7 +111,7 @@ export const RemoteView = forwardRef(function RemoteView(
         client.sendKey = keys.sendKey;
         client.scaleViewport = true;
         client.resizeSession = false;
-        client.background = "#ffffff";
+        client.background = "var(--paper)";
         client.qualityLevel = 8;
         client.compressionLevel = 2;
         client.addEventListener("connect", () => {
@@ -736,16 +737,16 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
         terminal.selectAll();
         return false;
       }
-      if (["+", "=", "-"].includes(key)) {
+      const zoom = terminalZoomAction(event);
+      if (zoom) {
         event.preventDefault();
-        terminal.options.fontSize = Math.max(
-          10,
-          Math.min(26, terminal.options.fontSize + (key === "-" ? -1 : 1)),
-        );
+        terminal.options.fontSize = zoom === "reset"
+          ? appearance.codeFontSize
+          : Math.max(10, Math.min(26, terminal.options.fontSize + (zoom === "out" ? -1 : 1)));
         resize();
         return false;
       }
-      return !terminalModifier(event);
+      return isMac ? false : true;
     });
     const observer = new ResizeObserver(resize);
     observer.observe(box.current);

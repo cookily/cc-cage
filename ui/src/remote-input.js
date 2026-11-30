@@ -580,7 +580,7 @@ export function installRemoteInput(
       },
     ).finally(() => preparation?.dispose());
   };
-  const readAndPaste = () => {
+  const readAndPaste = (shift = false) => {
     if (disposed || !isActive()) return;
     flushText();
     if (sharedClipboard()) {
@@ -594,7 +594,7 @@ export function installRemoteInput(
             (before?.available && (!after?.available || before.context !== after.context))) {
           throw new Error("粘贴位置已切换，请回到原输入位置重试");
         }
-        for (const key of shortcutKeys("v")) await sendKey(...key);
+        for (const key of shortcutKeys("v", shift)) await sendKey(...key);
         say("已粘贴");
       }).catch(error => say(error.message || "剪贴板尚未同步，请重新复制后重试"));
     }
@@ -703,7 +703,7 @@ export function installRemoteInput(
         if (key === "v") {
           if (nativeAvailable()) {
             event.preventDefault();
-            void readAndPaste();
+            void readAndPaste(event.shiftKey);
           } else {
             target.value = "";
             target.focus({ preventScroll: true });

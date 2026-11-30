@@ -603,11 +603,21 @@ function DesktopPane({
   current.current = { visible: screenVisible && focused, keyboard, systemClipboard, onStatus, onFallback };
   const [message, setMessage] = useState("");
   const [sizeError, setSizeError] = useState(false);
+  const [connected, setConnected] = useState(false);
   const [attempt, retry] = useState(0);
+  const failures = useRef(0);
   const sizingRef = useRef(null);
   useEffect(() => {
     if (!focused) input.current?.deactivate();
   }, [focused]);
+  useEffect(() => {
+    if (focused && screenVisible && connected) {
+      const timer = setTimeout(() => {
+        if (!document.activeElement?.closest(".chrome")) rfb.current?.focus();
+      }, 80);
+      return () => clearTimeout(timer);
+    }
+  }, [focused, screenVisible, connected]);
   useEffect(() => {
     if (!clipboardState.connected) return;
     clipboardReady.current = false;
@@ -644,11 +654,23 @@ function DesktopPane({
       client,
       keys,
       channel,
-      sizing;
+      sizing,
+      reconnectTimer;
     const valid = () => live && current.current.visible;
+    setConnected(false);
     setMessage("正在连接…");
     setSizeError(false);
     const path = entry(account.id);
+    const scheduleRetry = (text) => {
+      if (!live) return;
+      setConnected(false);
+      setMessage(text);
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(
+        () => retry((v) => v + 1),
+        Math.min(1000 * 2 ** failures.current++, 5000),
+      );
+    };
     const stopSizing = () => {
       sizing?.dispose();
       sizing = undefined;
@@ -664,6 +686,7 @@ function DesktopPane({
         keys = guestKeys(client.sendKey.bind(client));
         client.sendKey = keys.sendKey;
         client.scaleViewport = true;
+        client.background = "var(--paper)";
         // The workbench sizes the display in screen pixels and sets its density;
         // noVNC's own request would use CSS pixels at 96 DPI.
         client.resizeSession = false;
@@ -672,6 +695,8 @@ function DesktopPane({
         client.compressionLevel = 2;
         client.addEventListener("connect", () => {
           if (!live) return;
+          failures.current = 0;
+          setConnected(true);
           setMessage("");
           stopSizing();
           // A session started by an earlier version keeps 96 DPI and reports
@@ -768,14 +793,18 @@ function DesktopPane({
           input.current = null;
           channel?.dispose();
           channel = undefined;
-          if (live) setMessage("画面已断开");
+          scheduleRetry("画面已断开");
+        });
+        client.addEventListener("securityfailure", () => {
+          scheduleRetry("画面连接校验失败");
         });
       })
       .catch((e) => {
-        if (live) setMessage(e.message);
+        scheduleRetry(e.message || "画面连接失败");
       });
     return () => {
       live = false;
+      clearTimeout(reconnectTimer);
       stopSizing();
       input.current?.dispose();
       input.current = null;

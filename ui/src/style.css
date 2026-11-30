@@ -665,6 +665,7 @@ button.large {
 .remote-canvas > div {
   width: 100% !important;
   height: 100% !important;
+  overflow: hidden !important;
 }
 .remote-size-warning {
   position: absolute;

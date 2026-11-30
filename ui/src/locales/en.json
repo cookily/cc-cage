@@ -6623,5 +6623,7 @@
   "ech-opts.config 里没有可用的 ECH 配置（public_name 为空或无效，或版本、扩展不受支持）": "ech-opts.config has no usable ECH config (public_name empty or invalid, or an unsupported version or extension)",
   "原因是{0}的 ECH 配置不可用或被服务端拒绝": "{0}'s ECH config is unusable or the server rejected it",
   "向服务商要有效的 ECH 配置后重新导入，或关闭节点的 ech-opts": "Get a valid ECH config from the provider and import again, or turn off the node's ech-opts",
-  "节点字段 ech-opts 必须是映射": "The node field ech-opts must be a mapping"
+  "节点字段 ech-opts 必须是映射": "The node field ech-opts must be a mapping",
+  "画面连接校验失败": "Display connection failed verification",
+  "画面连接失败": "Display connection failed"
 }

@@ -113,6 +113,7 @@
 .account-desktop-row > .desktop-split-action {flex:none;margin-inline-end:3px;}
 .account-desktop-title {display:flex;align-items:center;gap:10px;min-width:0;}
 .account-desktop-screen {min-height:0;flex:1;overflow:hidden;}
+.account-desktop-screen > div {overflow:hidden !important;}
 .account-desktop-message {position:absolute;inset:auto 8px 8px;background:var(--paper);padding:6px;}
 
 .desktop-create-fields {display:grid;gap:8px;padding:6px 8px 10px;}

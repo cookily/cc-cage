@@ -133,16 +133,13 @@ internal sealed class MainWindow : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        var action = keyData switch {
-            Keys.Control | Keys.O => "openProject",
-            Keys.Control | Keys.T => "newTab",
-            Keys.Control | Keys.Shift | Keys.Enter => "newTerminal",
-            Keys.Control | Keys.W => "closeTab",
-            Keys.Control | Keys.Oemcomma => "settings",
-            _ => null,
-        };
-        if (action == null) return base.ProcessCmdKey(ref msg, keyData);
-        Action(action); return true;
+        // Workbench shortcuts stay in JavaScript so terminal/browser/desktop focus rules apply.
+        if (keyData == (Keys.Control | Keys.Q))
+        {
+            _ = RequestQuit();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private WindowChrome? chrome;
