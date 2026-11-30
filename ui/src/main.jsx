@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { api, normalizeURL, native, nativeAvailable } from "./api";
+import { isWindows } from "./platform.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { ProductName } from "./product-name.jsx";
@@ -534,6 +535,16 @@ function App() {
         : running
           ? status?.environment_update_required ? "环境待更新" : "浏览器待恢复"
           : orphaned ? "未完全停止" : "已停止");
+  // The Windows tray menu shows the same state as the sidebar, and offers to
+  // start or stop the environment (desktop/windows/TrayMenu.cs).
+  const trayEnvironment = connectionError ? "unknown"
+    : busy ? status?.job?.kind === "stop" ? "stopping" : running ? "busy" : "starting"
+      : running || orphaned ? "running" : "stopped";
+  const trayNetwork = trayEnvironment === "running" && status?.ready ? tr(network.label) : "";
+  useEffect(() => {
+    if (!isWindows || !nativeAvailable()) return;
+    native("trayState", { environment: trayEnvironment, status: runtimeLabel, network: trayNetwork }).catch(() => {});
+  }, [trayEnvironment, runtimeLabel, trayNetwork]);
   // A Linux environment keeps what it learned about project files for a while.
   const projectFilesCached = settings?.project_file_cache === true;
   const refreshProjectFiles = async () => {
@@ -1582,8 +1593,21 @@ function App() {
         if (command === "closeTab") document.dispatchEvent(new Event("cage-close-modal"));
         return;
       }
-      if (command === "settings") {
-        if (!projectDialog && !rename && !dialog) openSettings();
+      if (command === "settings" || command === "about") {
+        if (!projectDialog && !rename && !dialog) openSettings(command === "about" ? "about" : undefined);
+        return;
+      }
+      // The Windows tray menu: 启动环境 does what the start card's button does;
+      // 停止环境 asks first, as the status bar's button does.
+      if (command === "startEnvironment") {
+        if (busy || running || connectionError || startRequest) return;
+        if (setupProxy) openSettings("network");
+        else if (validGuestChoice(guestSystem) && !(!account?.guest_system && status?.local_vm_storage && !isRemoteClient() && guestSystem === undefined))
+          void startEnvironment(guestSystem ? { guest_system: guestSystem.guest_system } : {});
+        return;
+      }
+      if (command === "stopEnvironment") {
+        if ((running || orphaned) && !startRequest && !(status?.job?.kind === "stop" && busy)) void stop();
         return;
       }
       if (storageRecovery && ["openProject", "newTab", "newTerminal"].includes(command)) {
@@ -1692,6 +1716,11 @@ function App() {
     desktopOpen,
     viewingAccountDesktop,
     terminalChoice,
+    setupProxy,
+    guestSystem,
+    orphaned,
+    account,
+    startRequest,
   ]);
   const project = tr(projectName(contentWorkspace, groups, tr("新项目")));
   const tabLayoutKey = status?.environment_identity_directory || status?.environment_directory || status?.workspace;

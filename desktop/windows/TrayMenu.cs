@@ -10,9 +10,16 @@ internal enum TrayIconKind
     CheckUpdates,
     About,
     Quit,
+    Power,
+    Download,
+    Reload,
 }
 
-internal sealed record TrayItemMetadata(string SourceKey, TrayIconKind Icon, bool Destructive = false);
+// Badge: a blue dot at the item's end (有新版本).
+internal sealed record TrayItemMetadata(string SourceKey, TrayIconKind Icon, bool Destructive = false, bool Badge = false);
+
+// The environment as the tray menu's header shows it (from the workbench page).
+internal enum TrayEnvironment { Unknown, Running, Stopped, Starting, Stopping, Busy }
 
 internal static class TrayMenuIcons
 {
@@ -83,6 +90,26 @@ internal static class TrayMenuIcons
                     graphics.DrawLines(pen, [Pt(10.6f, 5.4f), Pt(13.2f, 8f), Pt(10.6f, 10.6f)]);
                     break;
                 }
+                case TrayIconKind.Power:
+                {
+                    graphics.DrawLine(pen, Pt(8f, 2.4f), Pt(8f, 7.4f));
+                    // An open ring, its gap at the top around the stem.
+                    graphics.DrawArc(pen, Rect(3.2f, 3.8f, 9.6f, 9.6f), -50f, 280f);
+                    break;
+                }
+                case TrayIconKind.Download:
+                {
+                    graphics.DrawLine(pen, Pt(8f, 2.6f), Pt(8f, 10.2f));
+                    graphics.DrawLines(pen, [Pt(5f, 7.4f), Pt(8f, 10.3f), Pt(11f, 7.4f)]);
+                    graphics.DrawLine(pen, Pt(3f, 13.2f), Pt(13f, 13.2f));
+                    break;
+                }
+                case TrayIconKind.Reload:
+                {
+                    graphics.DrawArc(pen, Rect(3f, 3f, 10f, 10f), -40f, 310f);
+                    graphics.DrawLines(pen, [Pt(13.3f, 2.6f), Pt(13.3f, 5.5f), Pt(10.4f, 5.5f)]);
+                    break;
+                }
             }
         }
         finally
@@ -90,6 +117,116 @@ internal static class TrayMenuIcons
             graphics.SmoothingMode = prevSmoothing;
             graphics.PixelOffsetMode = prevOffset;
         }
+    }
+}
+
+// The tray menu's header: logo, Cage [lite], version, and below them the
+// environment's state as the sidebar names it. Not clickable (user,
+// 2026-12-01: design A).
+internal sealed class TrayHeaderItem : ToolStripItem
+{
+    internal const int HeightDip = 56;
+    private const int LeftDip = 16, RightDip = 18, LogoDip = 30, GapDip = 11;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] internal string Version { get; set; } = "";
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] internal string Status { get; set; } = "";
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] internal TrayEnvironment Environment { get; set; }
+
+    public override bool CanSelect => false;
+
+    private static Font NameFont(Font menu) => new(menu.FontFamily, 10f, FontStyle.Bold, GraphicsUnit.Point);
+    private static Font TagFont(Font menu) => new(menu.FontFamily, 6.5f, FontStyle.Regular, GraphicsUnit.Point);
+    private static Font SmallFont(Font menu) => new(menu.FontFamily, 9f, FontStyle.Regular, GraphicsUnit.Point);
+    private const TextFormatFlags Flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+
+    // The width the header needs, in device pixels.
+    internal int PreferredWidth(Font menu, float scale)
+    {
+        using var name = NameFont(menu);
+        using var tag = TagFont(menu);
+        using var small = SmallFont(menu);
+        var top = TextRenderer.MeasureText("Cage", name, Size.Empty, Flags).Width + TextRenderer.MeasureText("lite", tag, Size.Empty, Flags).Width
+            + (int)(14 * scale) + TextRenderer.MeasureText(Version, small, Size.Empty, Flags).Width + (int)(16 * scale);
+        var bottom = (int)(14 * scale) + TextRenderer.MeasureText(Status, small, Size.Empty, Flags).Width;
+        return (int)((LeftDip + LogoDip + GapDip + RightDip) * scale) + Math.Max(top, bottom);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (Owner is not TrayMenu menu) return;
+        var palette = menu.Palette;
+        var contrast = SystemInformation.HighContrast;
+        var ink = contrast ? SystemColors.MenuText : palette.MenuForeground;
+        var muted = contrast ? SystemColors.GrayText : palette.IconMuted;
+        var scale = Math.Max(1f, menu.DeviceDpi / 96f);
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.None;
+
+        float left = LeftDip * scale, logo = LogoDip * scale;
+        var logoTop = (Height - logo) / 2f;
+        DrawLogo(g, new RectangleF(left, logoTop, logo, logo), ink);
+
+        using var name = NameFont(menu.Font);
+        using var tag = TagFont(menu.Font);
+        using var small = SmallFont(menu.Font);
+        var x = (int)(left + logo + GapDip * scale);
+        var nameSize = TextRenderer.MeasureText(g, "Cage", name, Size.Empty, Flags);
+        var lineTop = (int)(logoTop - 1 * scale);
+        TextRenderer.DrawText(g, "Cage", name, new Point(x, lineTop), ink, Flags);
+        // The edition in a small framed tag, as ProductName draws it.
+        var tagSize = TextRenderer.MeasureText(g, "lite", tag, Size.Empty, Flags);
+        var tagBox = new Rectangle(x + nameSize.Width + (int)(4 * scale), lineTop + (nameSize.Height - tagSize.Height) / 2 - (int)scale,
+            tagSize.Width + (int)(6 * scale), tagSize.Height + (int)(2 * scale));
+        using (var border = new Pen(contrast ? SystemColors.GrayText : palette.Border, 1f))
+        using (var path = WindowChrome.CreateRoundedRectPath(new RectangleF(tagBox.X + 0.5f, tagBox.Y + 0.5f, tagBox.Width - 1, tagBox.Height - 1), 3 * scale))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.DrawPath(border, path);
+            g.SmoothingMode = SmoothingMode.None;
+        }
+        TextRenderer.DrawText(g, "lite", tag, new Point(tagBox.X + (int)(3 * scale), tagBox.Y + (int)scale), muted, Flags);
+        var versionSize = TextRenderer.MeasureText(g, Version, small, Size.Empty, Flags);
+        TextRenderer.DrawText(g, Version, small, new Point(Width - (int)(RightDip * scale) - versionSize.Width, lineTop + (nameSize.Height - versionSize.Height) / 2), muted, Flags);
+
+        var statusTop = lineTop + nameSize.Height + (int)(3 * scale);
+        var statusSize = TextRenderer.MeasureText(g, Status, small, Size.Empty, Flags);
+        var dot = 8 * scale;
+        var dotBox = new RectangleF(x, statusTop + (statusSize.Height - dot) / 2f, dot, dot);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        switch (Environment)
+        {
+            case TrayEnvironment.Running:
+                using (var green = new SolidBrush(contrast ? SystemColors.Highlight : palette.Dark ? Color.FromArgb(0x70, 0xbf, 0x56) : Color.FromArgb(0x35, 0x7c, 0x3c)))
+                    g.FillEllipse(green, dotBox);
+                break;
+            case TrayEnvironment.Starting or TrayEnvironment.Stopping or TrayEnvironment.Busy:
+                using (var arc = new Pen(muted, 1.5f * scale) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    g.DrawArc(arc, RectangleF.Inflate(dotBox, -0.75f * scale, -0.75f * scale), -90f, 270f);
+                break;
+            default:
+                using (var ring = new Pen(muted, 1.4f * scale))
+                    g.DrawEllipse(ring, RectangleF.Inflate(dotBox, -0.7f * scale, -0.7f * scale));
+                break;
+        }
+        g.SmoothingMode = SmoothingMode.None;
+        TextRenderer.DrawText(g, Status, small, new Point(x + (int)(14 * scale), statusTop), muted, Flags);
+    }
+
+    // The Cage mark on the 100-unit grid of ui/src/cage-logo.jsx: the cage in
+    // the menu's ink, the crab in its own colours.
+    private static void DrawLogo(Graphics g, RectangleF box, Color cage)
+    {
+        var k = box.Width / 100f;
+        RectangleF R(float x, float y, float w, float h) => new(box.X + x * k, box.Y + y * k, w * k, h * k);
+        using var crab = new SolidBrush(Color.FromArgb(0xee, 0x6e, 0x45));
+        using var eyes = new SolidBrush(Color.FromArgb(0x28, 0x28, 0x28));
+        using var ink = new SolidBrush(cage);
+        g.FillRectangles(crab, [R(20.5f, 29.5f, 59.2f, 37f), R(12.5f, 47.5f, 8.5f, 10f), R(79.2f, 47.5f, 8.3f, 10f),
+            R(24.8f, 66f, 4.6f, 9f), R(36.5f, 66f, 5.8f, 9f), R(57.3f, 66f, 5.9f, 9f), R(70.6f, 66f, 4.6f, 9f)]);
+        g.FillRectangles(eyes, [R(36.5f, 37.2f, 5.6f, 10.3f), R(58f, 37.2f, 5.6f, 10.3f)]);
+        // The frame: a 7.2-unit stroke around (7.3, 12.3, 85.4, 73.6), then the two bars.
+        g.FillRectangles(ink, [R(3.7f, 8.7f, 92.6f, 7.2f), R(3.7f, 82.3f, 92.6f, 7.2f), R(3.7f, 8.7f, 7.2f, 80.8f), R(89.1f, 8.7f, 7.2f, 80.8f),
+            R(29f, 12f, 5.8f, 74f), R(65.2f, 12f, 5.8f, 74f)]);
     }
 }
 
@@ -156,6 +293,8 @@ internal sealed class TrayMenu : ContextMenuStrip
         }
     }
 
+    internal MenuPalette Palette => (activeChrome ?? WindowChrome.SystemDefault()).Palette;
+
     internal void AttachChrome(WindowChrome chrome)
     {
         activeChrome = chrome;
@@ -209,7 +348,7 @@ internal sealed class TrayMenu : ContextMenuStrip
                     LogicalToDeviceUnits(12), LogicalToDeviceUnits(7));
                 foreach (ToolStripItem item in Items)
                 {
-                    if (item is ToolStripSeparator) continue;
+                    if (item is ToolStripSeparator || item is TrayHeaderItem) continue;
                     item.Padding = hcPad;
                     item.AutoSize = true;
                     var preferred = item.GetPreferredSize(Size.Empty);
@@ -226,6 +365,11 @@ internal sealed class TrayMenu : ContextMenuStrip
                 {
                     if (item is ToolStripSeparator) continue;
                     item.Padding = Padding.Empty;
+                    if (item is TrayHeaderItem header)
+                    {
+                        if (header.Available) totalWidth = Math.Max(totalWidth, header.PreferredWidth(Font, DeviceDpi / 96f));
+                        continue;
+                    }
                     var measured = TextRenderer.MeasureText(item.Text ?? "", Font, Size.Empty, measureFlags);
                     totalWidth = Math.Max(totalWidth, measured.Width + horizontalChrome);
                     maxTextHeight = Math.Max(maxTextHeight, measured.Height);
@@ -247,7 +391,8 @@ internal sealed class TrayMenu : ContextMenuStrip
 
             foreach (ToolStripItem item in Items)
             {
-                int height = item is ToolStripSeparator ? separatorHeight : itemHeight;
+                int height = item is ToolStripSeparator ? separatorHeight
+                    : item is TrayHeaderItem ? LogicalToDeviceUnits(TrayHeaderItem.HeightDip) : itemHeight;
                 int topMargin = ReferenceEquals(item, firstVisible) ? outerPad : itemMargin;
                 int bottomMargin = ReferenceEquals(item, lastVisible) ? outerPad : itemMargin;
                 item.Margin = new Padding(0, topMargin, 0, bottomMargin);

@@ -344,15 +344,16 @@ internal sealed partial class WindowChrome
                 bool destructive = e.Item.Tag is TrayItemMetadata { Destructive: true };
                 bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
 
+                // 退出 is red at rest too (user, 2026-12-01: design A).
                 Color textColor = !e.Item.Enabled
                     ? palette.IconMuted
-                    : destructive && active
+                    : destructive
                         ? palette.Danger
                         : palette.MenuForeground;
 
                 Color iconColor = !e.Item.Enabled
                     ? palette.Border
-                    : destructive && active
+                    : destructive
                         ? palette.Danger
                         : active
                             ? palette.MenuForeground
@@ -360,6 +361,20 @@ internal sealed partial class WindowChrome
 
                 if (e.Item.Tag is TrayItemMetadata { Icon: not TrayIconKind.None } meta)
                     TrayMenuIcons.Draw(e.Graphics, meta.Icon, iconRect, iconColor, scale);
+
+                // 有新版本: a blue dot at the end of the row.
+                if (e.Item.Tag is TrayItemMetadata { Badge: true })
+                {
+                    float dot = 7f * scale;
+                    float dotX = rtl ? textRect.Left : textRect.Right - dot;
+                    var smoothing = e.Graphics.SmoothingMode;
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    using var badge = new SolidBrush(Color.FromArgb(0x33, 0x9c, 0xff));
+                    e.Graphics.FillEllipse(badge, dotX, (e.Item.Height - dot) / 2f, dot, dot);
+                    e.Graphics.SmoothingMode = smoothing;
+                    textRect = rtl ? Rectangle.FromLTRB(textRect.Left + (int)(dot + 6 * scale), textRect.Top, textRect.Right, textRect.Bottom)
+                        : Rectangle.FromLTRB(textRect.Left, textRect.Top, textRect.Right - (int)(dot + 6 * scale), textRect.Bottom);
+                }
 
                 var flags = TextFormatFlags.SingleLine
                     | TextFormatFlags.VerticalCenter

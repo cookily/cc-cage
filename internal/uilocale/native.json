@@ -103,6 +103,14 @@
     "已保留 {0}": "Kept {0}",
     "恢复未完成": "Recovery Incomplete",
     "已导出诊断包": "Diagnostics Exported",
-    "导出失败": "Export Failed"
+    "导出失败": "Export Failed",
+    "未连接": "Not connected",
+    "启动环境": "Start Environment",
+    "正在启动环境…": "Starting environment…",
+    "正在停止环境…": "Stopping environment…",
+    "正在处理…": "Working…",
+    "检查更新": "Check for Updates",
+    "有新版本 {0}": "New Version {0}",
+    "关于": "About"
   }
 }

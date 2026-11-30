@@ -30,6 +30,13 @@ internal sealed class MainWindow : Form
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
+    private readonly TrayHeaderItem trayHeader;
+    private readonly ToolStripItem environmentTrayItem, updateTrayItem;
+    // What the workbench page last reported for the tray, and the newer
+    // release the App's updater knows of (null: none).
+    private TrayEnvironment trayEnvironment = TrayEnvironment.Unknown;
+    private string trayStatus = "", trayNetwork = "";
+    private string? trayUpdateVersion;
     private readonly AppUpdater updater;
     private int expectedPort;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, completingUpdate, initializing, webFailed, quitProbeInFlight, pickerOpen;
@@ -79,25 +86,47 @@ internal sealed class MainWindow : Form
         complete.Click += async (_, _) => {
             if (ConfirmStop()) await Bootstrap("--complete-update");
         };
+        // Header with the environment's state, then: open, start or stop the
+        // environment, updates, 关于 (设置 → 关于 in the window), reload, quit
+        // (user, 2026-12-01: design A).
         var trayMenu = new TrayMenu();
+        trayHeader = new TrayHeaderItem();
+        trayMenu.Items.Add(trayHeader);
+        trayMenu.Items.Add(new ToolStripSeparator());
         AddTrayItem("打开 Cage lite", TrayIconKind.Open, (_, _) => RestoreWindow());
-        AddTrayItem("重新加载界面", TrayIconKind.CheckUpdates, async (_, _) => await ReloadWorkbench());
-        AddTrayItem("检查应用更新…", TrayIconKind.CheckUpdates, (_, _) => updater!.Handle("check"));
+        // Stopping asks first in the window, so the window comes forward.
+        environmentTrayItem = AddTrayItem("停止环境", TrayIconKind.Power, (_, _) => {
+            RestoreWindow();
+            Action(trayEnvironment == TrayEnvironment.Stopped ? "startEnvironment" : "stopEnvironment");
+        });
+        trayMenu.Items.Add(new ToolStripSeparator());
+        updateTrayItem = AddTrayItem("检查更新", TrayIconKind.CheckUpdates, (_, _) => {
+            RestoreWindow();
+            Action("about");
+            if (trayUpdateVersion == null) updater!.Handle("check");
+        });
         completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
             RestoreWindow();
             if (ConfirmStop()) await Bootstrap("--complete-update");
         });
         completeUpdateTrayItem.Visible = false;
-        AddTrayItem("关于 Cage lite", TrayIconKind.About, (_, _) => MessageBox.Show(this,
-            $"Cage lite {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
-            InterfaceLanguage.Text("关于 Cage lite")));
+        AddTrayItem("关于", TrayIconKind.About, (_, _) => { RestoreWindow(); Action("about"); });
+        AddTrayItem("重新加载界面", TrayIconKind.Reload, async (_, _) => await ReloadWorkbench());
         trayMenu.Items.Add(new ToolStripSeparator());
         AddTrayItem("退出 Cage lite…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
         trayMenu.Opening += (_, _) => {
             completeUpdateTrayItem.Visible = controllerNeedsUpdate;
             foreach (ToolStripItem item in trayMenu.Items)
                 if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
+            UpdateTrayMenu();
             (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
+        };
+        // The header is not an action: clicking it leaves the menu open.
+        ToolStripItem? trayClicked = null;
+        trayMenu.ItemClicked += (_, e) => trayClicked = e.ClickedItem;
+        trayMenu.Closing += (_, e) => {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked && trayClicked is TrayHeaderItem or ToolStripSeparator) e.Cancel = true;
+            trayClicked = null;
         };
         tray = new NotifyIcon { Icon = Icon, Text = "Cage lite", Visible = true, ContextMenuStrip = trayMenu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
@@ -314,7 +343,42 @@ internal sealed class MainWindow : Form
         }
         PublishFocus(visible && Form.ActiveForm == this, force);
     }
+    // The tray menu's changing rows, as it opens.
+    private void UpdateTrayMenu()
+    {
+        trayHeader.Version = AppUpdater.Version;
+        trayHeader.Environment = trayEnvironment;
+        trayHeader.Status = trayEnvironment == TrayEnvironment.Unknown ? InterfaceLanguage.Text("未连接")
+            : trayNetwork.Length > 0 ? trayStatus + " · " + trayNetwork : trayStatus;
+        environmentTrayItem.Visible = trayEnvironment != TrayEnvironment.Unknown;
+        environmentTrayItem.Enabled = trayEnvironment is TrayEnvironment.Running or TrayEnvironment.Stopped;
+        environmentTrayItem.Text = trayEnvironment switch {
+            TrayEnvironment.Stopped => InterfaceLanguage.Text("启动环境"),
+            TrayEnvironment.Starting => InterfaceLanguage.Text("正在启动环境…"),
+            TrayEnvironment.Stopping => InterfaceLanguage.Text("正在停止环境…"),
+            TrayEnvironment.Busy => InterfaceLanguage.Text("正在处理…"),
+            _ => InterfaceLanguage.Text("停止环境"),
+        };
+        var newer = trayUpdateVersion;
+        updateTrayItem.Tag = newer == null
+            ? new TrayItemMetadata("检查更新", TrayIconKind.CheckUpdates)
+            : new TrayItemMetadata("有新版本 {0}", TrayIconKind.Download, Badge: true);
+        updateTrayItem.Text = newer == null ? InterfaceLanguage.Text("检查更新") : InterfaceLanguage.Format("有新版本 {0}", newer);
+    }
+
+    private static TrayEnvironment ParseTrayEnvironment(string value) => value switch {
+        "running" => TrayEnvironment.Running,
+        "stopped" => TrayEnvironment.Stopped,
+        "starting" => TrayEnvironment.Starting,
+        "stopping" => TrayEnvironment.Stopping,
+        "busy" => TrayEnvironment.Busy,
+        _ => TrayEnvironment.Unknown,
+    };
+
     private void PublishUpdate(Dictionary<string, object?> state) {
+        var updatePhase = state.GetValueOrDefault("phase") as string;
+        var latest = state.GetValueOrDefault("latestVersion") as string;
+        trayUpdateVersion = latest is { Length: > 0 } && updatePhase is "available" or "ready" or "manual" or "downloading" or "downloaded" or "verifying" or "installing" ? latest : null;
         if (state.TryGetValue("phase", out var phase) && phase as string == "failed") _ = Backend.Report("App update failed: " + state.GetValueOrDefault("message"));
         Script("window.dispatchEvent(new CustomEvent('cage-app-update',{detail:" + JsonSerializer.Serialize(state) + "}));");
     }
@@ -328,6 +392,7 @@ internal sealed class MainWindow : Form
     private void Error(string text)
     {
         _ = Backend.Report(text);
+        trayEnvironment = TrayEnvironment.Unknown;
         EndStartup();
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
@@ -381,6 +446,8 @@ internal sealed class MainWindow : Form
                     splashPending = false; splashNavigation = e.NavigationId; return;
                 }
                 if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) e.Cancel = true;
+                // A new workbench page reports the environment again.
+                else trayEnvironment = TrayEnvironment.Unknown;
             };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.DownloadStarting += (_, e) => e.Cancel = true;
@@ -873,6 +940,14 @@ internal sealed class MainWindow : Form
                     ApplyWindowChrome();
                     web.CoreWebView2.Profile.PreferredColorScheme = mode == "dark" ? CoreWebView2PreferredColorScheme.Dark : mode == "light" ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Auto;
                     result = true; break;
+                case "trayState":
+                {
+                    string Short(string value) => value.Length > 80 ? value[..80] : value;
+                    trayEnvironment = ParseTrayEnvironment(request.Text("environment"));
+                    trayStatus = Short(request.Text("status"));
+                    trayNetwork = Short(request.Text("network"));
+                    result = true; break;
+                }
                 case "accountDevice":
                     if (request.Text("operation") != "status") throw new InvalidDataException("此平台暂不支持快捷登录");
                     result = new { supported = false }; break;

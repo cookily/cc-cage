@@ -36,6 +36,11 @@ if (args is ["render-update-window", var renderDirectory])
     UpdateWaitTests.Render(renderDirectory);
     return;
 }
+if (args is ["render-tray-menu", var trayDirectory])
+{
+    TrayMenuTests.Render(trayDirectory);
+    return;
+}
 // Manual check: the update window through a whole update, as the helper
 // drives it, for the App installed in target (CLAUDE_CAGE_CONFIG selects the
 // profile whose starts it brings forward).

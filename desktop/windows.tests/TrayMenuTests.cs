@@ -22,6 +22,92 @@ internal static class TrayMenuTests
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    // Manual check: the tray menu as MainWindow builds it (header, items), for
+    // each environment state, light and dark, as PNGs in directory.
+    internal static void Render(string directory)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { RenderStates(directory); }
+            catch (Exception error) { failure = error; }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static void RenderStates(string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var themes = new (string Name, WindowChrome Chrome)[] {
+            ("light", WindowChrome.FromAppearance(ColorTranslator.FromHtml("#f4f4f4"), ColorTranslator.FromHtml("#1a1c1f"), false,
+                menuBackground: "#f4f4f4", menuForeground: "#1a1c1f", muted: "#68696b", border: "#ddddde", hover: "#f0f0f0", selected: "#e7e7e7", danger: "#bb3535")),
+            ("dark", WindowChrome.FromAppearance(ColorTranslator.FromHtml("#252525"), Color.White, true,
+                menuBackground: "#252525", menuForeground: "#ffffff", muted: "#b0b0b0", border: "#3f3f3f", hover: "#272727", selected: "#303030", danger: "#f26d78")),
+        };
+        var states = new (string Name, TrayEnvironment Environment, string Status, string Env, bool Update)[] {
+            ("running", TrayEnvironment.Running, "运行中 · 外网已放行", "停止环境", false),
+            ("stopped", TrayEnvironment.Stopped, "已停止", "启动环境", false),
+            ("starting", TrayEnvironment.Starting, "启动中", "正在启动环境…", false),
+            ("update", TrayEnvironment.Running, "运行中 · 外网已放行", "停止环境", true),
+        };
+        var onOpening = typeof(TrayMenu).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var onPaint = typeof(ToolStripItem).GetMethod("OnPaint", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        foreach (var (themeName, chrome) in themes)
+            foreach (var state in states)
+            {
+                using var menu = new TrayMenu();
+                var header = new TrayHeaderItem { Version = "0.2.5", Status = state.Status, Environment = state.Environment };
+                ToolStripMenuItem Item(string text, TrayIconKind icon, bool destructive = false, bool badge = false, bool enabled = true) =>
+                    new(text) { Tag = new TrayItemMetadata(text, icon, destructive, badge), Enabled = enabled };
+                menu.Items.AddRange([
+                    header, new ToolStripSeparator(),
+                    Item("打开 Cage lite", TrayIconKind.Open),
+                    Item(state.Env, TrayIconKind.Power, enabled: state.Environment is TrayEnvironment.Running or TrayEnvironment.Stopped),
+                    new ToolStripSeparator(),
+                    state.Update ? Item("有新版本 0.2.6", TrayIconKind.Download, badge: true) : Item("检查更新", TrayIconKind.CheckUpdates),
+                    Item("关于", TrayIconKind.About),
+                    Item("重新加载界面", TrayIconKind.Reload),
+                    new ToolStripSeparator(),
+                    Item("退出 Cage lite…", TrayIconKind.Quit, destructive: true),
+                ]);
+                _ = menu.Handle;
+                chrome.ApplyMenu(menu);
+                onOpening.Invoke(menu, [new CancelEventArgs()]);
+                using var bitmap = new Bitmap(menu.Width, menu.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                using (var graphics = Graphics.FromImage(bitmap))
+                {
+                    var renderer = menu.Renderer;
+                    renderer.DrawToolStripBackground(new ToolStripRenderEventArgs(graphics, menu, new Rectangle(Point.Empty, menu.Size), chrome.Palette.MenuBackground));
+                    // Each item on its own bitmap: TextRenderer ignores a Graphics translation.
+                    foreach (ToolStripItem item in menu.Items)
+                    {
+                        if (item.Width <= 0 || item.Height <= 0) continue;
+                        using var part = new Bitmap(item.Width, item.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                        using (var g = Graphics.FromImage(part))
+                        {
+                            g.Clear(chrome.Palette.MenuBackground);
+                            if (item is ToolStripSeparator separator)
+                                renderer.DrawSeparator(new ToolStripSeparatorRenderEventArgs(g, separator, vertical: false));
+                            else if (item is TrayHeaderItem)
+                                onPaint.Invoke(item, [new PaintEventArgs(g, new Rectangle(Point.Empty, item.Size))]);
+                            else
+                            {
+                                renderer.DrawMenuItemBackground(new ToolStripItemRenderEventArgs(g, item));
+                                renderer.DrawItemText(new ToolStripItemTextRenderEventArgs(g, item, item.Text, new Rectangle(Point.Empty, item.Size),
+                                    item.ForeColor, item.Font, ContentAlignment.MiddleLeft));
+                            }
+                        }
+                        graphics.DrawImageUnscaled(part, item.Bounds.Location);
+                    }
+                    renderer.DrawToolStripBorder(new ToolStripRenderEventArgs(graphics, menu, new Rectangle(Point.Empty, menu.Size), chrome.Palette.MenuBackground));
+                }
+                bitmap.Save(Path.Combine(directory, $"tray-{themeName}-{state.Name}.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+    }
+
     private static void RunOnUiThread()
     {
         var assertions = 0;
