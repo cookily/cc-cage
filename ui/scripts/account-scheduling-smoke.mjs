@@ -35,9 +35,26 @@ try{
   await page.getByRole("button",{name:"均衡分配",exact:true}).click();
   const select=page.getByRole("combobox",{name:"新会话分配",exact:true});
   const policy=page.getByRole("combobox",{name:"新会话切换授权",exact:true});
-  const before=(await policy.boundingBox()).y;
+  // The list floats over the card: opening it moves no other control
+  // (2026-11-30: an in-flow list stretched the card and centered its neighbour).
+  const settled=()=>page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished)));
+  await settled();
+  const before=await policy.boundingBox();
+  const own=await select.boundingBox();
   await select.click();
-  assert.ok((await policy.boundingBox()).y>before+20,"options must occupy layout space");
+  const list=page.getByRole("listbox",{name:"新会话分配选项"});
+  await list.waitFor();await settled();
+  assert.deepEqual(await policy.boundingBox(),before,"opening a list must not move the other select");
+  assert.deepEqual(await select.boundingBox(),own,"opening a list must not move its own select");
+  assert.ok((await list.boundingBox()).y>=own.y+own.height,"the list opens below its select");
+  await select.press("Escape");
+  const policyOwn=await policy.boundingBox();
+  await policy.click();
+  await page.getByRole("listbox",{name:"新会话切换授权选项"}).waitFor();await settled();
+  assert.deepEqual(await select.boundingBox(),own,"the switch-policy list must not move the allocation select");
+  assert.deepEqual(await policy.boundingBox(),policyOwn);
+  await policy.press("Escape");
+  await select.click();
   await select.press("End");await select.press("Enter");
   assert.equal(scheduling.mode,"sequential");
   const priorityHandle = {name:"账号优先顺序 · 账号 B", exact:true};
