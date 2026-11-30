@@ -161,7 +161,7 @@ func TestClaudeOneStepLoginSurvivesLockAndRestart(t *testing.T) {
 		return current, nil
 	}
 	v, _, err := restarted.claudePanelView(context.Background())
-	if err != nil || len(v.Accounts) != 1 || v.Accounts[0].ID != login.ID || v.Accounts[0].Label != current.Email || v.Accounts[0].Enabled || v.Accounts[0].Status != "ready" || v.Accounts[0].Source != "managed" {
+	if err != nil || len(v.Accounts) != 1 || v.Accounts[0].ID != login.ID || v.Accounts[0].Label != current.Email || !v.Accounts[0].Enabled || v.Accounts[0].Status != "ready" || v.Accounts[0].Source != "managed" {
 		t.Fatalf("successful login was not recovered: %+v %v", v, err)
 	}
 	list, _ = restarted.loadClaudeAccounts()
@@ -207,8 +207,10 @@ func TestClaudeUnsuccessfulLoginAndDuplicateStayOutsidePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, _ = s.loadClaudeAccounts()
-	if list.PendingLogin != "" || len(list.Accounts) != 1 || list.Accounts[0].Enabled || list.Accounts[0].ID != original {
-		t.Fatal("duplicate login altered membership", list)
+	// Logging in again as the same identity reuses the account and, as any
+	// completed login, makes it take part in allocation (2026-11-30).
+	if list.PendingLogin != "" || len(list.Accounts) != 1 || !list.Accounts[0].Enabled || list.Accounts[0].ID != original {
+		t.Fatal("duplicate login did not reuse the original account", list)
 	}
 }
 
@@ -293,7 +295,7 @@ func TestClaudeDuplicateLoginRecoversOriginalManagedProfile(t *testing.T) {
 				t.Fatalf("successful login was discarded: %+v %v", got, err)
 			}
 			a := got.Accounts[0]
-			if a.ID != id || a.guestID() != guest || a.Status != "ready" || a.Enabled || a.Label != "工作账号" || a.HandoffGroup != "papers" {
+			if a.ID != id || a.guestID() != guest || a.Status != "ready" || !a.Enabled || a.Label != "工作账号" || a.HandoffGroup != "papers" {
 				t.Fatalf("recovery changed account settings or conversation directory: %+v", a)
 			}
 			// A controller restart and a future allocation must still use the
@@ -503,7 +505,7 @@ func TestClaudeIndependentLoginKeepsDefaultIdentityAndMakesBothAccountsAvailable
 	}
 	list, err = s.loadClaudeAccounts()
 	old := list.find(stable)
-	if err != nil || len(list.Accounts) != 2 || old == nil || old.Source != "managed" || old.ProfileID != independent || old.Enabled || old.Label != "个人空间" || old.Status != "ready" {
+	if err != nil || len(list.Accounts) != 2 || old == nil || old.Source != "managed" || old.ProfileID != independent || !old.Enabled || old.Label != "个人空间" || old.Status != "ready" {
 		t.Fatal(list, err)
 	}
 	// Re-enabling A must allow new work on both subscriptions simultaneously.

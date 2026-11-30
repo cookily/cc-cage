@@ -378,8 +378,9 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 		t.Fatalf("pin=%q err=%v tab=%+v guest=%+v", pin, err, focus, opened)
 	}
 	list, err := s.cliAccountRoster()
-	if err != nil || len(list.Accounts) != 1 || list.Accounts[0].Enabled {
-		t.Fatalf("login changed scheduling: %+v %v", list, err)
+	// A completed login takes part in allocation (2026-11-30).
+	if err != nil || len(list.Accounts) != 1 || !list.Accounts[0].Enabled {
+		t.Fatalf("login did not join allocation: %+v %v", list, err)
 	}
 	if got := call("accounts", ""); !strings.Contains(got, "#1") || !strings.Contains(got, "[CLI]") {
 		t.Fatal(got)

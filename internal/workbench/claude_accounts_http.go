@@ -625,8 +625,10 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						// Keep the identity and terminal labels stable while future
 						// sessions use this independently authenticated directory.
 						existing.Source, existing.ProfileID = "managed", id
+						// A login the user just completed takes part in allocation.
+						existing.Enabled = true
 						err = list.observe(existing.ID, reading, time.Now())
-						notice = "已为已有账号绑定独立登录，保留原备注和参与设置"
+						notice = "已为已有账号绑定独立登录，保留原备注"
 					} else {
 						// Rebinding ProfileID would strand conversations pinned to
 						// the old directory. Recover its missing login in the guest.
@@ -640,14 +642,15 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 							return
 						}
 						if recoveryErr == nil && recovered.subject() == reading.subject() {
+							existing.Enabled = true
 							err = list.observe(existing.ID, recovered, time.Now())
-							notice = "已恢复已有账号的登录，保留原目录、会话和参与设置"
+							notice = "已恢复已有账号的登录，保留原目录和会话"
 						} else {
 							notice = "此身份已在账号列表中，本次登录未更新原账号。请先等待该账号的 CLI 任务结束，并关闭仍使用它的终端，再从原账号卡片重新登录。"
 						}
 					}
 				} else {
-					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode})
+					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode, Enabled: true})
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"

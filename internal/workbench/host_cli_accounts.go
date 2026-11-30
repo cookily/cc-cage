@@ -223,8 +223,9 @@ func (s *Server) cliDefaultAccount(project string) (claudeSelection, error) {
 	return selection, err
 }
 
-// A login the CLI user just completed can be used explicitly without
-// enrolling that account in the desktop's automatic scheduling pool.
+// A login the CLI user just completed is pinned for the CLI when no other
+// account takes part in allocation. Verifying it (archiveCodeReading) also
+// makes it take part, as every completed login does since 2026-11-30.
 func (s *Server) bindCLILogin(ctx context.Context, subject string) error {
 	list, err := s.cliAccountRoster()
 	if err != nil {
@@ -235,7 +236,7 @@ func (s *Server) bindCLILogin(ctx context.Context, subject string) error {
 		return errors.New("Claude 已授权，但该身份尚未登记为可用的 Code 账号")
 	}
 	for _, entry := range list.Accounts {
-		if entry.Enabled && entry.Status == "ready" && !entry.CodeUnlinked {
+		if entry.ID != a.ID && entry.Enabled && entry.Status == "ready" && !entry.CodeUnlinked {
 			return nil
 		}
 	}

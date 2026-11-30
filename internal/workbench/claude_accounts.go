@@ -646,7 +646,10 @@ func (s *Server) allocateClaudeAccount(previous claudeAccountList, workspace str
 	}
 	selected := pickClaudeAccount(list, active, logins, m.lastPick, preferred, now)
 	if selected == "" {
-		return empty, errNoClaudeAllocation
+		selected = onlyUsableClaudeAccount(list, logins, defaultSubject, now)
+	}
+	if selected == "" {
+		return empty, noClaudeAllocation(list, logins, defaultSubject, now)
 	}
 	a := list.find(selected)
 	return claudeSelection{ID: selected, GuestID: a.guestID(), Subject: claudeIdentityHash(a.Email, a.Organization)}, nil

@@ -86,6 +86,9 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 			// own login. It runs as the default client without a record.
 			return claudeSelection{GuestID: "default", Subject: subject}, nil
 		}
+		// Verified here only after a login the user ran (cage login, /login
+		// in a Cage terminal); a login merely detected waits for 「加入调度」.
+		dest.Enabled = true
 	} else {
 		for i := range list.Accounts {
 			owner := &list.Accounts[i]
@@ -114,7 +117,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 			if list.find(id) != nil {
 				id = randomToken()[:24]
 			}
-			list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProfileID: guest})
+			list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProfileID: guest, Enabled: true})
 			dest = &list.Accounts[len(list.Accounts)-1]
 		}
 		if dest.Email == "" || dest.CodeUnlinked || dest.Source == "default" {
@@ -129,6 +132,8 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		if err := list.observe(dest.ID, reading, now); err != nil {
 			return empty, err
 		}
+		// A verified login for this identity takes part in allocation again.
+		dest.Enabled = true
 		list.undismissDefault(subject)
 	}
 	if list.PendingLogin == guest {

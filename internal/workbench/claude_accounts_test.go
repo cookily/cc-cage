@@ -74,8 +74,21 @@ func TestClaudeAccountOnlyEmptyRegistryFallsBack(t *testing.T) {
 	if err := s.saveClaudeAccounts(list); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.selectClaudeAccount("", false, ""); err == nil {
-		t.Fatal("disabled pool silently switched to legacy")
+	// The only account able to run is used although it doesn't take part
+	// in allocation; it is never replaced by the legacy default login.
+	if id, err := s.selectClaudeAccount("", false, ""); err != nil || id.ID != list.Accounts[0].ID {
+		t.Fatalf("only usable account: %+v %v", id, err)
+	}
+	two := list
+	two.Accounts = append(two.Accounts, claudeAccount{ID: strings.Repeat("b", 24), Label: "B", Status: "ready", Email: "b@example.org"})
+	if err := s.saveClaudeAccounts(two); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.selectClaudeAccount("", false, ""); !errors.Is(err, errNoClaudeAllocation) || !strings.Contains(err.Error(), "未参与分配") {
+		t.Fatalf("two accounts outside allocation must ask the user: %v", err)
+	}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
 	}
 	if id, err := s.selectClaudeAccount(list.Accounts[0].ID, true, ""); err != nil || id.ID != list.Accounts[0].ID {
 		t.Fatalf("cannot reauthenticate paused profile: %q %v", id, err)
