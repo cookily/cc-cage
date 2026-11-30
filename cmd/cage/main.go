@@ -49,6 +49,7 @@ cage start         Start Cage in the background and wait for its local environme
                    --reset re-clones the VM; files and logins on its disk are lost
 cage status        Show the state of the background service and the environment
 cage account list  Show account numbers, stable IDs, names, Claude emails and status
+cage account sessions   List recent Claude Code conversations of every folder and account
 cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
 cage account run SELECTOR [--] ARGS   Use an account just for this invocation
 cage account rename SELECTOR NAME     Change the local name used by cage <name>

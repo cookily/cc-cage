@@ -404,6 +404,8 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		switch {
 		case len(args) == 1 && args[0] == "list":
 			action = "accounts"
+		case len(args) == 1 && args[0] == "sessions":
+			action = "sessions"
 		case len(args) == 2 && args[0] == "use":
 			action, selector = "use-account", args[1]
 		case len(args) == 3 && args[0] == "rename":
@@ -414,7 +416,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 				args = args[1:]
 			}
 		default:
-			return 2, errors.New("用法：cage account list | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <账号命令名>")
+			return 2, errors.New("用法：cage account list | sessions | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <账号命令名>")
 		}
 	}
 	profile := filepath.Dir(config)
@@ -439,7 +441,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	if action == "status" {
 		fmt.Fprintln(out, cliServiceRunning)
 	}
-	if action == "accounts" || action == "use-account" || action == "rename-account" {
+	if action == "accounts" || action == "use-account" || action == "rename-account" || action == "sessions" {
 		return cliExchange(ctx, c, hostCLIRequest{Action: action, Account: selector, Name: name}, in, out, errOut, out)
 	}
 	var status hostCLIStatus

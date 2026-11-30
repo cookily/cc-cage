@@ -98,6 +98,9 @@ cage claude                           # 仍使用当前默认账号
 | `cage account use 03` | 为后续的 `cage claude` 调用固定账号 03 |
 | `cage account use auto` | 恢复工作台的自动分配 |
 | `cage account run 03 -- -p "你好"` | 沿用脚本里的编号或原有选择器，为这次调用选择账号 |
+| `cage account sessions` | 列出所有项目、环境目录和账号里最近的 Claude Code 会话及会话 ID |
+
+所有账号共用一份会话历史，换账号或重新登录后仍能接回原来的对话；在账号设置中打开「单独保存历史」的账号除外。Claude Code 只在会话原来运行的目录里列出它：`cage claude --resume <会话 ID>` 会自动回到那个目录接回，包括用 `cage run claude` 在环境目录里开的会话。
 
 命令行名称可以含中文，也可以用字母、数字及 `-`、`_`、`.`。开头须是字母或数字，名称不能全是数字，也不能与其他账号或 Cage 命令重名。改名后仍可用原编号、固定 ID 或已登记的邮箱运行 `cage account run`。登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
 

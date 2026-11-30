@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os/exec"
@@ -152,6 +153,8 @@ func (s *Server) hostCLI(w http.ResponseWriter, r *http.Request) {
 		err = s.hostCLILogin(r.Context(), c)
 	case "accounts", "account-status", "use-account", "rename-account", "resolve-name":
 		err = s.cliAccountCommand(r.Context(), c, input)
+	case "sessions":
+		err = s.cliSessionsCommand(r.Context(), c)
 	default:
 		err = errors.New("未知的终端操作")
 	}
@@ -298,6 +301,26 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		}
 		_, project = sharedRoot(runProjects{Groups: groups}, dir)
 	}
+	// Claude Code finds a conversation only in the directory it ran in. A
+	// conversation resumed by ID from elsewhere runs there; the environment
+	// folder (`cage run`) is Cage's own and is not made a project.
+	transfer := false
+	if value, resume := cliOption(in.Args, "--resume", "-r"); resume && !global && validCLIUUID(value) {
+		if hostDir, guestDir, inTransfer := s.locateConversation(ctx, value); guestDir != "" && guestDir != cwd {
+			dir, cwd, project, transfer = hostDir, guestDir, "", inTransfer
+			if !transfer {
+				if dir, err = validateWorkspace(hostDir, s.profile); err != nil {
+					return nil, err
+				}
+				groups, err := s.projectGroups()
+				if err != nil {
+					return nil, err
+				}
+				_, project = sharedRoot(runProjects{Groups: groups}, dir)
+			}
+			fmt.Fprintf(hostCLIOutput{c, 'e'}, "此会话在 %s 中运行过，已在该目录接回。\n", hostDir)
+		}
+	}
 	if !explicit && !cliInfo(in.Args) {
 		owner := project
 		if owner == "" {
@@ -349,7 +372,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 			s.releaseCLIUse(use)
 		}
 	}()
-	if !global {
+	if !global && !transfer {
 		if project == "" {
 			if err = s.shareCLIProject(ctx, dir); err != nil {
 				return nil, err
@@ -365,7 +388,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		}
 	}
 	args := in.Args
-	if !global {
+	if !global && !transfer {
 		args, err = s.cliArguments(args, dir, use)
 		if err != nil {
 			return nil, err
