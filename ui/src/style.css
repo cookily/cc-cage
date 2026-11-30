@@ -40,7 +40,7 @@
   --error: var(--danger);
   --inactive: #a3a3a3;
   --soft: var(--chrome);
-  --code-font-family: "SF Mono", Menlo, Consolas, monospace;
+  --code-font-family: "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
   --font-mono: var(--code-font-family);
   --font-code: var(--code-font-family);
   --accent-soft: color-mix(in srgb, var(--accent) 11%, transparent);

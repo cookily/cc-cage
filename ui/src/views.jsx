@@ -13,6 +13,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { claudeLoginLink, isClaudeLoginLink } from "./terminal-login-link.mjs";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
 import RFB from "../.generated/novnc/core/rfb.js";
 import { api, writeClipboard, nativeAvailable } from "./api";
 import { runtimeSocketURL } from "./client-context.mjs";
@@ -337,6 +338,10 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       minimumContrastRatio: 4.5,
       scrollback: 6000,
       theme: terminalTheme(theme, variant),
+      // Block elements and box drawing (Claude Code's logo, borders, quote
+      // bars) are drawn to fill the cell, not taken from the font. Consolas
+      // has no ▘▛▝▜▎, and line height 1.3 leaves a gap between rows.
+      customGlyphs: true,
       // terminal.unicode, for the Unicode 11 widths below.
       allowProposedApi: true,
     });
@@ -349,6 +354,14 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
     terminal.unicode.activeVersion = "11";
     terminal.loadAddon(new WebLinksAddon(activateLogin, { urlRegex: claudeLoginLink }));
     terminal.open(box.current);
+    // customGlyphs needs the WebGL renderer; the DOM renderer draws those
+    // characters from the font. Without WebGL, or after the browser drops
+    // the context (it keeps a limited number), xterm returns to the DOM.
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      terminal.loadAddon(webgl);
+    } catch {}
     instance.current = terminal;
     // The stream is replaced on every reconnect; the terminal and its screen
     // stay. offset is the absolute position of the next byte expected.

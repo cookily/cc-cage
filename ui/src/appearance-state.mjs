@@ -1,6 +1,6 @@
 export const systemUIFont =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif';
-export const systemCodeFont = '"SF Mono", Menlo, Consolas, monospace';
+export const systemCodeFont = '"SF Mono", Menlo, "Cascadia Mono", Consolas, monospace';
 import { presets } from "./appearance-presets.mjs";
 export {
   presets,
