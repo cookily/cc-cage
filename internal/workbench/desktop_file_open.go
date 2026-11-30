@@ -12,11 +12,8 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
-
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 type desktopFileOpen struct {
@@ -216,10 +213,5 @@ func openHostFile(path, action string) error {
 	if action == "reveal" {
 		return revealHostFile(ctx, path)
 	}
-	cmd := hostOpenCommand(ctx, runtime.GOOS, path, info.IsDir())
-	host.HideCommandWindow(cmd)
-	if err := cmd.Run(); err != nil {
-		return errors.New("无法打开本机文件或文件管理器，请检查默认应用和文件权限")
-	}
-	return nil
+	return launchHostFile(ctx, path, info.IsDir())
 }

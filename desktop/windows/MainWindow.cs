@@ -1,9 +1,23 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
 namespace Cage.Windows;
+
+internal sealed record SavedAppearance(
+    string Background,
+    string? Foreground,
+    bool Dark,
+    string? MenuBackground,
+    string? MenuForeground,
+    string? Muted,
+    string? Border,
+    string? Hover,
+    string? Selected,
+    string? Danger);
 
 internal sealed class MainWindow : Form
 {
@@ -15,9 +29,11 @@ internal sealed class MainWindow : Form
     private readonly Button existing = new() { Text = InterfaceLanguage.Text("打开现有环境保存文件"), AutoSize = true, Visible = false };
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
     private readonly NotifyIcon tray;
+    private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly AppUpdater updater;
     private int expectedPort;
-    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight;
+    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
+    private bool? lastPublishedVisible, lastPublishedFocused;
     private bool completingSmoke;
     // Set once the workbench page confirmed it runs on this controller.
     private volatile bool workbenchConfirmed;
@@ -47,9 +63,10 @@ internal sealed class MainWindow : Form
         Deactivate += (_, _) => { PublishFocus(false); Script("window.dispatchEvent(new Event('cage-window-deactivated'));"); };
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
         Text = "Cage lite";
-        chrome = WindowChrome.SystemDefault();
+        chrome = LoadSavedAppearance() ?? WindowChrome.SystemDefault();
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = chrome.Background;
+        web.DefaultBackgroundColor = chrome.Background;
         message.ForeColor = chrome.Foreground;
         Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
         status.Controls.AddRange([message, retry, existing, complete]);
@@ -66,17 +83,24 @@ internal sealed class MainWindow : Form
         AddTrayItem("打开 Cage lite", TrayIconKind.Open, (_, _) => RestoreWindow());
         AddTrayItem("重新加载界面", TrayIconKind.CheckUpdates, async (_, _) => await ReloadWorkbench());
         AddTrayItem("检查应用更新…", TrayIconKind.CheckUpdates, (_, _) => updater!.Handle("check"));
+        completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
+            RestoreWindow();
+            if (ConfirmStop()) await Bootstrap("--complete-update");
+        });
+        completeUpdateTrayItem.Visible = false;
         AddTrayItem("关于 Cage lite", TrayIconKind.About, (_, _) => MessageBox.Show(this,
             $"Cage lite {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
             InterfaceLanguage.Text("关于 Cage lite")));
         trayMenu.Items.Add(new ToolStripSeparator());
         AddTrayItem("退出 Cage lite…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
         trayMenu.Opening += (_, _) => {
+            completeUpdateTrayItem.Visible = controllerNeedsUpdate;
             foreach (ToolStripItem item in trayMenu.Items)
                 if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
             (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
         };
         tray = new NotifyIcon { Icon = Icon, Text = "Cage lite", Visible = true, ContextMenuStrip = trayMenu };
+        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
         tray.DoubleClick += (_, _) => RestoreWindow();
         tray.BalloonTipClicked += (_, _) => {
             RestoreWindow();
@@ -96,12 +120,45 @@ internal sealed class MainWindow : Form
         Resize += (_, _) => PublishVisibility(); VisibleChanged += (_, _) => PublishVisibility();
         FormClosing += (_, e) => {
             SaveWindowPlacement();
-            if (!allowQuit && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
+            if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
         FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
-        void AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false) =>
-            trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action).Tag =
-                new TrayItemMetadata(source, icon, destructive);
+        ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
+        {
+            var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
+            item.Tag = new TrayItemMetadata(source, icon, destructive);
+            return item;
+        }
+    }
+
+    private WindowChrome? LoadSavedAppearance()
+    {
+        try
+        {
+            var saved = JsonSerializer.Deserialize<SavedAppearance>(File.ReadAllText(Path.Combine(Backend.Root, "window-appearance.json")));
+            if (saved == null || !WindowChrome.TryParseHexColor(saved.Background, out var bg)) return null;
+            var fg = WindowChrome.TryParseHexColor(saved.Foreground, out var parsedFg) ? parsedFg : WindowChrome.ContrastingText(bg);
+            hasWorkbenchAppearance = true;
+            return WindowChrome.FromAppearance(
+                bg, fg, saved.Dark,
+                menuBackground: saved.MenuBackground, menuForeground: saved.MenuForeground,
+                muted: saved.Muted, border: saved.Border, hover: saved.Hover,
+                selected: saved.Selected, danger: saved.Danger);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static void SaveAppearance(SavedAppearance appearance)
+    {
+        try
+        {
+            Directory.CreateDirectory(Backend.Root);
+            File.WriteAllText(Path.Combine(Backend.Root, "window-appearance.json"), JsonSerializer.Serialize(appearance));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     protected override void OnLoad(EventArgs e)
@@ -110,11 +167,20 @@ internal sealed class MainWindow : Form
         WindowPlacement? saved = null;
         try { saved = JsonSerializer.Deserialize<WindowPlacement>(File.ReadAllText(Path.Combine(Backend.Root, "window-placement.json"))); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        var work = Screen.FromHandle(Handle).WorkingArea;
+        var targetScreen = saved is { Width: > 0, Height: > 0 }
+            ? Screen.FromRectangle(new Rectangle(saved.X, saved.Y, saved.Width, saved.Height))
+            : Screen.FromHandle(Handle);
+        var work = targetScreen.WorkingArea;
         MinimumSize = WindowLayout.Minimum(work, DeviceDpi);
         StartPosition = FormStartPosition.Manual;
         Bounds = WindowLayout.Bounds(work, DeviceDpi, saved);
         if (saved?.Maximized == true) WindowState = FormWindowState.Maximized;
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        MinimumSize = WindowLayout.Minimum(Screen.FromHandle(Handle).WorkingArea, e.DeviceDpiNew);
     }
 
     private void SaveWindowPlacement()
@@ -230,12 +296,21 @@ internal sealed class MainWindow : Form
         Close();
     }
     private void Action(string name) => Script("window.cageNativeAction?.(" + JsonSerializer.Serialize(name) + ")");
-    private void PublishFocus(bool focused) => Script($"window.cageWindowFocused = {(focused ? "true" : "false")}; window.dispatchEvent(new Event('cage-window-focus'));");
-    private void PublishVisibility()
+    private void PublishFocus(bool focused, bool force = false)
+    {
+        if (!force && lastPublishedFocused == focused) return;
+        lastPublishedFocused = focused;
+        Script($"window.cageWindowFocused = {(focused ? "true" : "false")}; window.dispatchEvent(new Event('cage-window-focus'));");
+    }
+    private void PublishVisibility(bool force = false)
     {
         var visible = Visible && WindowState != FormWindowState.Minimized;
-        Script($"window.cageWindowVisible = {(visible ? "true" : "false")}; window.dispatchEvent(new Event('cage-window-visibility'));");
-        PublishFocus(visible && Form.ActiveForm == this);
+        if (force || lastPublishedVisible != visible)
+        {
+            lastPublishedVisible = visible;
+            Script($"window.cageWindowVisible = {(visible ? "true" : "false")}; window.dispatchEvent(new Event('cage-window-visibility'));");
+        }
+        PublishFocus(visible && Form.ActiveForm == this, force);
     }
     private void PublishUpdate(Dictionary<string, object?> state) {
         if (state.TryGetValue("phase", out var phase) && phase as string == "failed") _ = Backend.Report("App update failed: " + state.GetValueOrDefault("message"));
@@ -285,15 +360,17 @@ internal sealed class MainWindow : Form
                 status.Show(); status.BringToFront();
                 retry.Hide(); existing.Hide(); complete.Hide();
                 Controls.Remove(web); web.Dispose();
-                web = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+                web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = (chrome ?? WindowChrome.SystemDefault()).Background };
                 Controls.Add(web); status.BringToFront();
             }
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Backend.Root, "webview2"));
             await web.EnsureCoreWebView2Async(environment);
+            web.DefaultBackgroundColor = (chrome ?? WindowChrome.SystemDefault()).Background;
             smokePhase = "webview_initialized";
             var core = web.CoreWebView2;
             core.Settings.AreDevToolsEnabled = false; core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false; core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsPinchZoomEnabled = false; core.Settings.IsSwipeNavigationEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false; core.Settings.IsGeneralAutofillEnabled = false;
             core.NavigationStarting += (_, e) => {
@@ -312,7 +389,15 @@ internal sealed class MainWindow : Form
                     : CoreWebView2PermissionState.Deny;
             };
             core.WebMessageReceived += Receive;
-            core.ProcessFailed += (_, _) => { webFailed = true; Error(InterfaceLanguage.Text("工作台显示进程已退出。后台任务保留，可重试连接。")); };
+            core.ProcessFailed += (_, e) => {
+                if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
+                    or CoreWebView2ProcessFailedKind.RenderProcessExited
+                    or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+                {
+                    webFailed = true;
+                    Error(InterfaceLanguage.Text("工作台显示进程已退出。后台任务保留，可重试连接。"));
+                }
+            };
             core.NavigationCompleted += async (_, e) => {
                 if (e.NavigationId == splashNavigation)
                 {
@@ -337,7 +422,7 @@ internal sealed class MainWindow : Form
                     }); return;
                 }
                 EndStartup();
-                status.Hide(); web.Show(); web.Focus(); PublishVisibility();
+                status.Hide(); web.Show(); web.Focus(); PublishVisibility(force: true);
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
             if (Program.SmokeOutput != null) await core.AddScriptToExecuteOnDocumentCreatedAsync(SmokeDiagnosticsScript);
@@ -506,6 +591,27 @@ internal sealed class MainWindow : Form
         finally { bootstrapping = false; }
     }
 
+    private DialogResult ShowPickerDialog(CommonDialog picker)
+    {
+        if (pickerOpen) throw new InvalidOperationException("已有文件选择窗口打开，请先完成或取消当前操作");
+        pickerOpen = true;
+        try { return picker.ShowDialog(this); }
+        finally { pickerOpen = false; }
+    }
+
+    private static void RestrictFileToCurrentUser(string path)
+    {
+        var user = WindowsIdentity.GetCurrent().User;
+        if (user == null) return;
+        var fileInfo = new FileInfo(path);
+        var security = fileInfo.GetAccessControl();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        foreach (FileSystemAccessRule existing in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            security.RemoveAccessRuleSpecific(existing);
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+        fileInfo.SetAccessControl(security);
+    }
+
     private object RememberFiles(string[] paths)
     {
         if (paths.Length is 0 or > 100) throw new InvalidDataException(InterfaceLanguage.Text("请选择 1 至 100 个文件"));
@@ -560,7 +666,7 @@ internal sealed class MainWindow : Form
                 case "exportDiagnostics":
                     using (var picker = new SaveFileDialog { Title = InterfaceLanguage.Text("导出诊断包"), Filter = InterfaceLanguage.Text("诊断包 (*.zip)") + "|*.zip", FileName = "cage-diagnostics.zip", DefaultExt = "zip", AddExtension = true })
                     {
-                        if (picker.ShowDialog(this) != DialogResult.OK) { result = new { canceled = true }; break; }
+                        if (ShowPickerDialog(picker) != DialogResult.OK) { result = new { canceled = true }; break; }
                         var connection = request.Text("connection_id");
                         var exported = await Backend.Json(["diagnostics", "--json", "--connection", string.IsNullOrEmpty(connection) ? "local" : connection, picker.FileName], lifetime.Token, TimeSpan.FromSeconds(60));
                         if (exported.Exit != 0) throw new IOException(exported.Data.Text("message"));
@@ -575,7 +681,7 @@ internal sealed class MainWindow : Form
                 case "importTheme":
                     using (var picker = new OpenFileDialog { Filter = InterfaceLanguage.Text("Cage lite 主题 (*.json)") + "|*.json", Title = InterfaceLanguage.Text("导入主题"), Multiselect = false })
                     {
-                        if (picker.ShowDialog(this) != DialogResult.OK) { result = ""; break; }
+                        if (ShowPickerDialog(picker) != DialogResult.OK) { result = ""; break; }
                         using var stream = File.OpenRead(picker.FileName);
                         if (stream.Length > 256 * 1024) throw new InvalidDataException("主题文件不能超过 256 KB");
                         using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(false, true));
@@ -587,8 +693,13 @@ internal sealed class MainWindow : Form
                     var key = request.Text("key");
                     if (key.Length != 71 || !System.Text.RegularExpressions.Regex.IsMatch(key, "^[A-F0-9]{8}(-[A-F0-9]{8}){7}$")) throw new InvalidDataException("恢复密钥格式无效");
                     using var picker = new SaveFileDialog { Filter = InterfaceLanguage.Text("文本文件 (*.txt)") + "|*.txt", Title = InterfaceLanguage.Text("保存账户恢复密钥"), FileName = "账户恢复密钥.txt", DefaultExt = "txt", AddExtension = true };
-                    if (picker.ShowDialog(this) != DialogResult.OK) { result = false; break; }
-                    try { File.WriteAllText(picker.FileName, key + "\n", new System.Text.UTF8Encoding(false)); result = true; }
+                    if (ShowPickerDialog(picker) != DialogResult.OK) { result = false; break; }
+                    try
+                    {
+                        File.WriteAllText(picker.FileName, key + "\n", new System.Text.UTF8Encoding(false));
+                        RestrictFileToCurrentUser(picker.FileName);
+                        result = true;
+                    }
                     catch { throw new IOException("恢复密钥未能保存，请检查保存位置的权限"); }
                     break;
                 }
@@ -599,7 +710,7 @@ internal sealed class MainWindow : Form
                     if (themeDocument.Text("format") != "cage-theme" || themeDocument.GetProperty("version").GetInt32() != 1) throw new InvalidDataException("主题文件格式无效");
                     using (var picker = new SaveFileDialog { Filter = InterfaceLanguage.Text("Cage lite 主题 (*.json)") + "|*.json", Title = InterfaceLanguage.Text("导出主题"), FileName = Path.GetFileName(request.Text("filename")), DefaultExt = "json", AddExtension = true })
                     {
-                        if (picker.ShowDialog(this) != DialogResult.OK) { result = false; break; }
+                        if (ShowPickerDialog(picker) != DialogResult.OK) { result = false; break; }
                         File.WriteAllText(picker.FileName, themeText, new System.Text.UTF8Encoding(false)); result = true;
                     }
                     break;
@@ -612,16 +723,16 @@ internal sealed class MainWindow : Form
                         Description = InterfaceLanguage.Text(accessMode == "write" ? "云端 Cage lite 可以读取、修改和删除所选项目中的文件。" : "云端 Cage lite 可以读取所选项目中的文件。"),
                         UseDescriptionForTitle = true, ShowNewFolderButton = false
                     };
-                    if (picker.ShowDialog(this) != DialogResult.OK) { result = new { canceled = true }; break; }
+                    if (ShowPickerDialog(picker) != DialogResult.OK) { result = new { canceled = true }; break; }
                     var response = await Backend.Json(["share-project", "--json", "--connection", connection, accessMode, picker.SelectedPath], lifetime.Token, TimeSpan.FromSeconds(90));
                     if (response.Exit != 0) throw new IOException(response.Data.Text("message"));
                     result = response.Data; break;
                 }
                 case "chooseFolder":
                     using (var picker = new FolderBrowserDialog { Description = InterfaceLanguage.Text(request.Text("purpose") == "environmentStorage" ? "请选择用于保存镜像和虚拟磁盘的空文件夹。" : "仅此文件夹会与 Cage lite 共享。请选择具体项目。"), UseDescriptionForTitle = true, ShowNewFolderButton = true })
-                        result = picker.ShowDialog(this) == DialogResult.OK ? picker.SelectedPath : "";
+                        result = ShowPickerDialog(picker) == DialogResult.OK ? picker.SelectedPath : "";
                     break;
-                case "clipboardRead": result = Clipboard.ContainsText() ? Clipboard.GetText() : ""; break;
+                case "clipboardRead": result = SharedClipboard.WithRetry(() => Clipboard.ContainsText() ? Clipboard.GetText() : ""); break;
                 case "clipboardRevision": result = SharedClipboard.Revision; break;
                 case "clipboardSyncCancel": SharedClipboard.Cancel(); result = true; break;
                 case "clipboardSyncRead": result = await SharedClipboard.Read(request, lifetime.Token); break;
@@ -650,7 +761,7 @@ internal sealed class MainWindow : Form
                         var fileName = Path.GetFileName(request.Text("name"));
                         foreach (var character in Path.GetInvalidFileNameChars()) fileName = fileName.Replace(character, '_');
                         using var picker = new SaveFileDialog { Title = InterfaceLanguage.Text("将下载另存为到本机"), FileName = fileName, OverwritePrompt = true, AddExtension = false };
-                        if (picker.ShowDialog(this) != DialogResult.OK) { result = new { canceled = true }; break; }
+                        if (ShowPickerDialog(picker) != DialogResult.OK) { result = new { canceled = true }; break; }
                         arguments.Add(picker.FileName);
                     }
                     var response = await Backend.Json(arguments.ToArray(), lifetime.Token, TimeSpan.FromMinutes(30));
@@ -658,22 +769,21 @@ internal sealed class MainWindow : Form
                     result = response.Data; break;
                 }
                 case "clipboardReadContent":
-                    if (Clipboard.ContainsFileDropList()) result = RememberFiles(Clipboard.GetFileDropList().Cast<string>().ToArray());
-                    else if (SharedClipboard.RichText(Clipboard.GetDataObject()) is { } copiedText) result = new { text = copiedText };
-                    else if (Clipboard.ContainsImage())
+                    if (SharedClipboard.WithRetry(Clipboard.ContainsFileDropList)) result = RememberFiles(SharedClipboard.WithRetry(() => Clipboard.GetFileDropList().Cast<string>().ToArray()));
+                    else if (SharedClipboard.RichText(SharedClipboard.WithRetry(Clipboard.GetDataObject)) is { } copiedText) result = new { text = copiedText };
+                    else if (SharedClipboard.ReadPngBytes() is { } pngBytes)
                     {
-                        using var clipboardImage = Clipboard.GetImage() ?? throw new InvalidDataException("无法读取剪贴板图片");
+                        if (pngBytes.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片不能超过 20 MB");
+                        using var pngStream = new MemoryStream(pngBytes);
+                        using var clipboardImage = Image.FromStream(pngStream);
                         if ((long)clipboardImage.Width * clipboardImage.Height > 40_000_000) throw new InvalidDataException("图片不能超过 4000 万像素");
-                        using var imageStream = new MemoryStream();
-                        clipboardImage.Save(imageStream, System.Drawing.Imaging.ImageFormat.Png);
-                        if (imageStream.Length > 20 * 1024 * 1024) throw new InvalidDataException("图片不能超过 20 MB");
-                        result = new { png = Convert.ToBase64String(imageStream.ToArray()) };
+                        result = new { png = Convert.ToBase64String(pngBytes) };
                     }
-                    else result = new { text = Clipboard.ContainsText() ? Clipboard.GetText() : "" };
+                    else result = new { text = SharedClipboard.WithRetry(() => Clipboard.ContainsText() ? Clipboard.GetText() : "") };
                     break;
                 case "chooseGuestMedia":
                     using (var picker = new OpenFileDialog { Title = InterfaceLanguage.Text("选择 Windows 11 x64 安装镜像"), Filter = InterfaceLanguage.Text("Windows ISO (*.iso)") + "|*.iso", Multiselect = false })
-                        result = picker.ShowDialog(this) == DialogResult.OK ? picker.FileName : "";
+                        result = ShowPickerDialog(picker) == DialogResult.OK ? picker.FileName : "";
                     break;
                 case "appReference":
                     var appReference = request.Text("kind") switch {
@@ -693,7 +803,7 @@ internal sealed class MainWindow : Form
                     result = true; break;
                 case "chooseUploadFiles":
                     using (var picker = new OpenFileDialog { Title = InterfaceLanguage.Text("选择本机文件"), Multiselect = request.TryGetProperty("multiple", out var multiple) && multiple.ValueKind == JsonValueKind.True, CheckFileExists = true })
-                        result = picker.ShowDialog(this) == DialogResult.OK ? RememberFiles(picker.FileNames) : new { canceled = true };
+                        result = ShowPickerDialog(picker) == DialogResult.OK ? RememberFiles(picker.FileNames) : new { canceled = true };
                     break;
                 case "uploadHostFiles":
                 {
@@ -711,7 +821,7 @@ internal sealed class MainWindow : Form
                     break;
                 }
                 case "clipboardWrite":
-                    if (request.Text("text") is { Length: > 0 } text) Clipboard.SetText(text); else Clipboard.Clear();
+                    SharedClipboard.WithRetry(() => { if (request.Text("text") is { Length: > 0 } text) Clipboard.SetText(text); else Clipboard.Clear(); });
                     result = true; break;
                 case "refreshLanguage":
                     await InterfaceLanguage.Refresh();
@@ -730,17 +840,28 @@ internal sealed class MainWindow : Form
                         ? fgColor : WindowChrome.ContrastingText(BackColor);
                     this.message.ForeColor = ink;
                     hasWorkbenchAppearance = true;
+                    var darkVariant = request.Text("variant") == "dark";
+                    var menuBackground = request.Text("menuBackground");
+                    var menuForeground = request.Text("menuForeground");
+                    var muted = request.Text("muted");
+                    var border = request.Text("border");
+                    var hover = request.Text("hover");
+                    var selectedColor = request.Text("selected");
+                    var danger = request.Text("danger");
                     chrome = WindowChrome.FromAppearance(
                         BackColor,
                         ink,
-                        request.Text("variant") == "dark",
-                        menuBackground: request.Text("menuBackground"),
-                        menuForeground: request.Text("menuForeground"),
-                        muted: request.Text("muted"),
-                        border: request.Text("border"),
-                        hover: request.Text("hover"),
-                        selected: request.Text("selected"),
-                        danger: request.Text("danger"));
+                        darkVariant,
+                        menuBackground: menuBackground,
+                        menuForeground: menuForeground,
+                        muted: muted,
+                        border: border,
+                        hover: hover,
+                        selected: selectedColor,
+                        danger: danger);
+                    SaveAppearance(new SavedAppearance(
+                        background, foreground, darkVariant,
+                        menuBackground, menuForeground, muted, border, hover, selectedColor, danger));
                     ApplyWindowChrome();
                     web.CoreWebView2.Profile.PreferredColorScheme = mode == "dark" ? CoreWebView2PreferredColorScheme.Dark : mode == "light" ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Auto;
                     result = true; break;

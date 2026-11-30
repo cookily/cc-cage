@@ -92,6 +92,7 @@ foreach (var (work, dpi) in new[] {
     Check(work.Contains(restored), "saved window is inaccessible after a monitor or DPI change");
 }
 Check(WindowLayout.Bounds(new(0, 0, 3840, 2080), 96, null).Width > 2500, "4K window stayed at a fixed 1280 pixels");
+Check(WindowLayout.Bounds(new(0, 0, 1920, 1040), 144, null).Width >= 1700, "1080p@150% initial window opened cramped");
 Check(WindowLayout.Bounds(new(0, 0, 3840, 2080), 192, new(100, 100, 1000, 700, 96, false)).Width == 2000,
     "restoring a user size did not account for the new monitor DPI");
 Console.WriteLine($"Windows window layout: {assertions} assertions passed.");
