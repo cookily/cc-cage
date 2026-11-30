@@ -111,6 +111,15 @@ func TestCoreLogNamesTheStepADialStoppedAt(t *testing.T) {
 		}
 		nodes[i] = s.Sources[i].Nodes[0].ID
 	}
+	// The controller can report the proxy group before the first request can
+	// traverse the core. A working node on the same loopback server provides
+	// a positive readiness check before we measure the deliberately bad nodes.
+	readyName := "ready"
+	readyNode := fmt.Sprintf("proxies: [{name: ready, type: hysteria2, server: %s, port: %d, password: %s, sni: %s, skip-cert-verify: true}]", protocolHost, hysteria, protocolPassword, protocolHost)
+	if err := s.Import(readyName, "", []byte(readyNode), readyName, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	readyID := s.Sources[len(cases)].Nodes[0].ID
 	s.Selected, s.Port = nodes[0], freeLocalPort(t, false)
 	prepareCoreSocket(t, profile)
 	raw, err := s.Runtime(profile)
@@ -154,11 +163,24 @@ func TestCoreLogNamesTheStepADialStoppedAt(t *testing.T) {
 		return API(ctx, profile, "GET", "/proxies/"+Group, nil, nil) == nil
 	})
 
+	clientFor := func(node string) *http.Client {
+		through := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", s.Port), User: url.UserPassword(nodeUser(node), s.nodePassword(node))}
+		return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(through), DisableKeepAlives: true}, Timeout: 20 * time.Second}
+	}
+	readyClient := clientFor(readyID)
+	waitForProtocol(t, "a request through the working loopback node", func() bool {
+		response, err := readyClient.Get(web.URL)
+		if err != nil {
+			return false
+		}
+		response.Body.Close()
+		return response.StatusCode == http.StatusNotFound
+	})
+
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			started := time.Now()
-			through := &url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", s.Port), User: url.UserPassword(nodeUser(nodes[i]), s.nodePassword(nodes[i]))}
-			client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(through), DisableKeepAlives: true}, Timeout: 20 * time.Second}
+			client := clientFor(nodes[i])
 			if response, err := client.Get(web.URL); err == nil {
 				_ = response.Body.Close()
 			}

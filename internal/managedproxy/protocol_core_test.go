@@ -30,8 +30,6 @@ import (
 // case: the server's listener and the node a user would import for it.
 type protocolCase struct {
 	name string
-	// Whether the listener answers over UDP instead of TCP.
-	udp bool
 	// The server's Mihomo listener, without its name, address and port.
 	listener string
 	// The node as a user imports it: a share link or a YAML proxy. PORT stands
@@ -95,7 +93,6 @@ private-key: ./key.pem`,
 	},
 	{
 		name: "hysteria2",
-		udp:  true,
 		listener: `type: hysteria2
 users: {u: ` + protocolPassword + `}
 certificate: ./cert.pem
@@ -104,7 +101,6 @@ private-key: ./key.pem`,
 	},
 	{
 		name: "tuic",
-		udp:  true,
 		listener: `type: tuic
 users: {` + protocolUUID + `: ` + protocolPassword + `}
 certificate: ./cert.pem
@@ -148,9 +144,16 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 	serverDir := t.TempDir()
 	writeProtocolCertificate(t, serverDir)
 	ports := map[string]int{}
+	var reservations []func()
 	listeners := []map[string]any{}
 	for _, c := range protocolCases {
-		ports[c.name] = freeLocalPort(t, c.udp)
+		port, release, err := reserveMixedPort()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		reservations = append(reservations, release)
+		ports[c.name] = port
 		listener := map[string]any{}
 		if err := yaml.Unmarshal([]byte(strings.ReplaceAll(c.listener, "REALITY_DEST", borrowed.Listener.Addr().String())), &listener); err != nil {
 			t.Fatal(c.name, err)
@@ -162,7 +165,16 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep every port distinct and available until the server can bind them.
+	for _, release := range reservations {
+		release()
+	}
 	serverLog := startProtocolCore(t, core, serverDir, serverConfig)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("protocol server log:\n%s", protocolLogTail(serverLog))
+		}
+	})
 	waitForProtocol(t, "the server's listeners", func() bool {
 		output, _ := os.ReadFile(serverLog)
 		for _, c := range protocolCases {

@@ -3,6 +3,7 @@ package managedproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -79,6 +80,13 @@ func TestHelperPreflightCore(t *testing.T) {
 		os.Exit(7)
 	}
 	defer ln.Close()
+	if mode != "control-only" {
+		mixed, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", cfg.MixedPort))
+		if err != nil {
+			os.Exit(8)
+		}
+		defer mixed.Close()
+	}
 	selected := ""
 	for _, g := range cfg.ProxyGroups {
 		if g.Name == Group && len(g.Proxies) > 0 {
@@ -237,6 +245,21 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	}
 	if _, err := os.Stat(sockDir); !os.IsNotExist(err) {
 		t.Fatalf("preflight socket dir left behind after Close: %v", err)
+	}
+
+	// The controller may report its mixed port after the actual listener closed.
+	if err := os.WriteFile(modeFile, []byte("control-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	unready, err := StartPreflight(ctx, profile, candidate)
+	if unready != nil {
+		unready.Close()
+		t.Fatal("returned a candidate endpoint without a listening proxy")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("control-only proxy: %v", err)
 	}
 
 	// Validation failure cleans up and returns the standard validation error.
