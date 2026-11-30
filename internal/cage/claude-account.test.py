@@ -911,11 +911,8 @@ else:
         changed = query(SWAP="1")
         self.assertEqual((changed["usage_status"], changed["reason"], changed["stage"]), ("identity_changed", "other_account", "after"))
         (self.home / "swapped").unlink()
-        # Recorded from an organization name, read back with an ID as well.
-        renamed = query(ORG_ID="org-uuid", ORG_NAME="test-org")
-        self.assertEqual(renamed["usage_status"], "partial")
-        self.assertEqual((renamed["org_id"], renamed["org_name"]), ("org-uuid", "test-org"))
-        other = query(ORG_ID="org-uuid", ORG_NAME="another-org")
+        # Another organization for the same email is another account.
+        other = query(ORG_ID="another-org")
         self.assertEqual((other["usage_status"], other["reason"]), ("identity_changed", "other_account"))
 
     def test_legacy_control_windows_and_row_fallback(self):

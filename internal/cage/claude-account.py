@@ -130,7 +130,7 @@ def identity(binary, env, cwd, settings=(), timeout=10, pass_fds=()):
     if not ok:
         return {"logged_in": False}
     return {"logged_in": True, "email": data.get("email"), "organization": data.get("orgId") or data.get("orgName"),
-            "org_id": data.get("orgId"), "org_name": data.get("orgName"), "plan": data.get("subscriptionType")}
+            "plan": data.get("subscriptionType")}
 
 
 def subject(summary):
@@ -139,21 +139,6 @@ def subject(summary):
     email = summary["email"].strip().lower()
     organization = (summary.get("organization") or "").strip()
     return hashlib.sha256(f"{email}\n{organization}".encode()).hexdigest()
-
-
-def identity_matches(summary, expected):
-    """Whether a reading names the expected account. An account recorded from
-    a CLI that reported only the organization name, or only its ID, matches a
-    reading that carries the other form as well."""
-    if subject(summary) == expected:
-        return True
-    if subject(summary) is None:
-        return False
-    email = summary["email"].strip().lower()
-    for organization in (summary.get("org_id"), summary.get("org_name")):
-        if isinstance(organization, str) and hashlib.sha256(f"{email}\n{organization.strip()}".encode()).hexdigest() == expected:
-            return True
-    return False
 
 
 def unverified(reason, stage):
@@ -491,7 +476,7 @@ def query_usage(binary, env, base, expected):
     with tempfile.TemporaryDirectory(prefix="claude-usage-") as cwd:
         try:
             summary = identity(binary, env, cwd, options, timeout=4)
-            if not identity_matches(summary, expected):
+            if subject(summary) != expected:
                 return identity_result(summary, "before")
             # Reserve time to recheck the actual identity after the command.
             timeout = min(8, deadline - time.monotonic() - 2)
@@ -500,7 +485,7 @@ def query_usage(binary, env, base, expected):
             except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
                 windows = None
             after = identity(binary, env, cwd, options, timeout=max(.1, min(4, deadline - time.monotonic())))
-            if not identity_matches(after, expected):
+            if subject(after) != expected:
                 return identity_result(after, "after")
             summary = after
             if windows:
@@ -512,7 +497,7 @@ def query_usage(binary, env, base, expected):
             # The CLI can print project/account data even on failure.
             # The host needs a reason category and only verified window data.
             pass
-    if identity_matches(summary, expected):
+    if subject(summary) == expected:
         previous = read_quota(base)
         if previous and previous["identity"] == expected:
             summary["quota"] = previous

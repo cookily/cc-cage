@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/diagnostics"
 )
 
 // The guest default directory is one mutable login slot. Every identity joined
@@ -90,6 +92,18 @@ func (s *Server) inspectClaudeDefault(parent context.Context, force bool) (claud
 	}
 	m.mu.Unlock()
 	reading, err := s.probeClaude(ctx, "default")
+	// As for the other accounts, a read that shows a ready shell login
+	// signed out is confirmed by a second read before it demotes it.
+	if err == nil && reading.subject() == "" && s.readyDefaultAccount() {
+		select {
+		case <-ctx.Done():
+		case <-time.After(claudeChangeConfirmDelay):
+		}
+		reading, err = s.probeClaude(ctx, "default")
+		if err == nil && reading.subject() == "" {
+			diagnostics.Log("warn", "accounts", "shell login confirmed signed out by recheck")
+		}
+	}
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -210,4 +224,21 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 		a.Notices = notices[a.guestID()]
 	}
 	return view, list, nil
+}
+
+// readyDefaultAccount reports whether a shell login account is in use.
+func (s *Server) readyDefaultAccount() bool {
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return false
+	}
+	for _, a := range list.Accounts {
+		if a.Source == "default" && a.Status == "ready" {
+			return true
+		}
+	}
+	return false
 }

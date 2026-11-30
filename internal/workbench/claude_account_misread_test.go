@@ -112,22 +112,6 @@ func TestRefreshMisreadIsRecheckedBeforeDemotion(t *testing.T) {
 	}
 }
 
-func TestObserveMatchesOrganizationNameOrID(t *testing.T) {
-	now := time.Now()
-	list := claudeAccountList{Accounts: []claudeAccount{{ID: "a", Source: "managed", Status: "ready", Email: "a@example.org", Organization: "Acme"}}}
-	both := claudeGuestSnapshot{LoggedIn: true, Email: "a@example.org", Organization: "uuid-1", OrgID: "uuid-1", OrgName: "Acme"}
-	if err := list.observe("a", both, now); err != nil || list.Accounts[0].Status != "ready" || list.Accounts[0].Organization != "Acme" {
-		t.Fatalf("ID and name reading: %+v %v", list.Accounts[0], err)
-	}
-	if !both.matches(claudeIdentityHash("a@example.org", "Acme")) || both.matches(claudeIdentityHash("a@example.org", "Other")) {
-		t.Fatal("subject match ignores the recorded organization form")
-	}
-	other := claudeGuestSnapshot{LoggedIn: true, Email: "a@example.org", Organization: "uuid-2", OrgID: "uuid-2", OrgName: "Other"}
-	if err := list.observe("a", other, now); err != nil || list.Accounts[0].Status != "changed" {
-		t.Fatalf("another organization: %+v %v", list.Accounts[0], err)
-	}
-}
-
 // Accounts outside allocation are rechecked in the background when a read
 // took them out, without the account panel open.
 func TestBackgroundRecheckRestoresAMisreadAccount(t *testing.T) {
@@ -160,5 +144,56 @@ func TestBackgroundRecheckRestoresAMisreadAccount(t *testing.T) {
 	w := request(s, "GET", "/api/claude-accounts", s.origin, "", true)
 	if json.Unmarshal(w.Body.Bytes(), &view) != nil || len(view.Accounts) != 2 {
 		t.Fatalf("panel: %s", w.Body)
+	}
+}
+
+func TestClaudePollIntervals(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		account    claudeAccount
+		background bool
+		interval   time.Duration
+		polled     bool
+	}{
+		{"panel, ready in allocation", claudeAccount{Status: "ready", Enabled: true, Source: "managed"}, false, time.Minute, true},
+		{"background, ready in allocation", claudeAccount{Status: "ready", Enabled: true, Source: "managed"}, true, claudeBackgroundReadyRecheck, true},
+		{"ready outside allocation", claudeAccount{Status: "ready", Source: "managed"}, true, 0, false},
+		{"panel, changed outside allocation", claudeAccount{Status: "changed", Source: "managed"}, false, claudeIdleRecheck, true},
+		{"background, changed", claudeAccount{Status: "changed", Enabled: true, Source: "managed"}, true, claudeBackgroundRecheck, true},
+		{"background, signed-out shell login", claudeAccount{Status: "signed_out", Source: "default"}, true, claudeBackgroundRecheck, true},
+		{"panel, ready shell login", claudeAccount{Status: "ready", Enabled: true, Source: "default"}, false, 0, false},
+		{"Desktop only", claudeAccount{Status: "signed_out", CodeUnlinked: true}, true, 0, false},
+	} {
+		interval, polled := claudePollInterval(c.account, c.background)
+		if interval != c.interval || polled != c.polled {
+			t.Errorf("%s: %v %t, want %v %t", c.name, interval, polled, c.interval, c.polled)
+		}
+	}
+}
+
+// A ready shell login read once as signed out is read again first.
+func TestShellLoginMisreadIsRechecked(t *testing.T) {
+	fastChangeConfirm(t)
+	s, _ := usageServer(t, 0)
+	person := claudeGuestSnapshot{LoggedIn: true, Email: "shell@example.org", Organization: "home"}
+	var reads atomic.Int32
+	var signedOut atomic.Int32
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		if reads.Add(1) <= signedOut.Load() {
+			return claudeGuestSnapshot{}, nil
+		}
+		return person, nil
+	}
+	if _, _, err := s.inspectClaudeDefault(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	reads.Store(0)
+	signedOut.Store(1)
+	if _, _, err := s.inspectClaudeDefault(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || len(list.Accounts) != 1 || list.Accounts[0].Status != "ready" || reads.Load() != 2 {
+		t.Fatalf("one misread changed the shell login: %+v %v after %d reads", list.Accounts, err, reads.Load())
 	}
 }

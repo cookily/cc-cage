@@ -392,6 +392,31 @@ func (s *Server) recoverClaudePending(ctx context.Context, id string, force bool
 }
 
 func (s *Server) pollClaudeAccounts(list claudeAccountList) {
+	s.pollClaudeAccountsFrom(list, false)
+}
+
+// claudePollInterval says whether and how often a poll reads an account.
+// The panel keeps its pace for accounts in allocation. In the background,
+// an account a misread took out (changed, signed out) is read every couple
+// of minutes, a ready one only rarely: launches verify identity themselves.
+func claudePollInterval(a claudeAccount, background bool) (time.Duration, bool) {
+	switch {
+	case a.CodeUnlinked:
+		return 0, false
+	case a.Status != "ready" && background:
+		return claudeBackgroundRecheck, true
+	case a.Status != "ready" && !a.Enabled:
+		return claudeIdleRecheck, true
+	case a.Source == "default" || !a.Enabled:
+		return 0, false
+	case background:
+		return claudeBackgroundReadyRecheck, true
+	default:
+		return time.Minute, true
+	}
+}
+
+func (s *Server) pollClaudeAccountsFrom(list claudeAccountList, background bool) {
 	s.mu.Lock()
 	ready := s.ready && !s.closing
 	s.mu.Unlock()
@@ -410,13 +435,8 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 	var oldest time.Time
 	for _, a := range list.Accounts {
 		attempt := m.attempted[a.ID]
-		// Accounts outside allocation are read only to restore one that a
-		// misread took out (changed, signed out), and less often.
-		interval := time.Minute
-		if !a.Enabled {
-			interval = claudeIdleRecheck
-		}
-		if m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && a.Source != "default" && !a.CodeUnlinked && (a.Enabled || a.Status != "ready") && now.Sub(attempt) >= interval && (id == "" || attempt.Before(oldest)) {
+		interval, polled := claudePollInterval(a, background)
+		if polled && m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && now.Sub(attempt) >= interval && (id == "" || attempt.Before(oldest)) {
 			id, oldest = a.ID, attempt
 		}
 	}
@@ -431,8 +451,9 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 		return
 	}
 	guestID := id
+	shellLogin := false
 	if a := list.find(id); a != nil {
-		guestID = a.guestID()
+		guestID, shellLogin = a.guestID(), a.Source == "default"
 	}
 	call := m.claim(id)
 	m.mu.Unlock()
@@ -443,6 +464,12 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 	}
 	go func() {
 		defer finish()
+		if shellLogin {
+			// The shell login is observed, and archived, through its own path.
+			_, _, err := s.inspectClaudeDefault(ctx, true)
+			m.finish(id, call, err)
+			return
+		}
 		s.runClaudeRefresh(ctx, id, guestID, call, false)
 	}()
 }
@@ -725,22 +752,23 @@ func (s *Server) refreshWouldDemote(id string, reading claudeGuestSnapshot) bool
 		return false
 	}
 	email := reading.email()
-	return email == "" || !strings.EqualFold(a.Email, email) || !reading.sameOrganization(a.Organization)
+	return email == "" || !strings.EqualFold(a.Email, email) || a.Organization != strings.TrimSpace(reading.Organization)
 }
 
 const (
-	claudeBackgroundRecheck = 2 * time.Minute
-	claudeIdleRecheck       = 5 * time.Minute
+	claudeBackgroundRecheck      = 2 * time.Minute
+	claudeIdleRecheck            = 5 * time.Minute
+	claudeBackgroundReadyRecheck = 10 * time.Minute
 )
 
-// recheckClaudeAccounts runs one account poll while no account panel is
-// open; the panel keeps polling on its own requests.
+// recheckClaudeAccounts runs one background account poll; the panel keeps
+// polling on its own requests.
 func (s *Server) recheckClaudeAccounts() {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
 	m.mu.Unlock()
 	if err == nil {
-		s.pollClaudeAccounts(list)
+		s.pollClaudeAccountsFrom(list, true)
 	}
 }
