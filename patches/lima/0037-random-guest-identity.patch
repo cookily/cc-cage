@@ -28,46 +28,6 @@ index 1254443..1314442 100644
  	for i, nw := range instConfig.Networks {
  		if i == firstUsernetIndex {
  			continue
-diff --git a/pkg/driver/krunkit/krunkit_darwin_arm64.go b/pkg/driver/krunkit/krunkit_darwin_arm64.go
-index eb77f67..34e291e 100644
---- a/pkg/driver/krunkit/krunkit_darwin_arm64.go
-+++ b/pkg/driver/krunkit/krunkit_darwin_arm64.go
-@@ -114,7 +114,7 @@ func Cmdline(inst *limatype.Instance) (*exec.Cmd, error) {
- func buildNetworkArgs(inst *limatype.Instance) ([]string, error) {
- 	var args []string
- 
--	// Configure default usernetwork with limayaml.MACAddress(inst.Dir) for eth0 interface
-+	// Configure default usernetwork with limayaml.GuestMACAddress(inst.Config, inst.Dir) for eth0 interface
- 	firstUsernetIndex := limayaml.FirstUsernetIndex(inst.Config)
- 	if firstUsernetIndex == -1 {
- 		// slirp network using gvisor netstack
-@@ -127,7 +127,7 @@ func buildNetworkArgs(inst *limatype.Instance) ([]string, error) {
- 			return nil, err
- 		}
- 
--		args = append(args, "--device", fmt.Sprintf("virtio-net,type=unixgram,fd=%d,mac=%s", client.Fd(), limayaml.MACAddress(inst.Dir)))
-+		args = append(args, "--device", fmt.Sprintf("virtio-net,type=unixgram,fd=%d,mac=%s", client.Fd(), limayaml.GuestMACAddress(inst.Config, inst.Dir)))
- 	}
- 
- 	for _, nw := range inst.Networks {
-@@ -144,7 +144,7 @@ func buildNetworkArgs(inst *limatype.Instance) ([]string, error) {
- 				if err != nil {
- 					return nil, err
- 				}
--				mac = limayaml.MACAddress(inst.Dir)
-+				mac = limayaml.GuestMACAddress(inst.Config, inst.Dir)
- 			case networks.ModeShared, networks.ModeBridged:
- 				socketVMNetInstalled, err := nwCfg.IsDaemonInstalled(networks.SocketVMNet)
- 				if err != nil {
-@@ -201,7 +201,7 @@ func startUsernet(ctx context.Context, inst *limatype.Instance) (*usernet.Client
- 		FdSocket: krunkitSock,
- 		Async:    true,
- 		DefaultLeases: map[string]string{
--			networks.SlirpIPAddress: limayaml.MACAddress(inst.Dir),
-+			networks.SlirpIPAddress: limayaml.GuestMACAddress(inst.Config, inst.Dir),
- 		},
- 		Subnet: networks.SlirpNetwork,
- 	})
 diff --git a/pkg/driver/qemu/qemu.go b/pkg/driver/qemu/qemu.go
 index 7c09a48..4f2fa75 100644
 --- a/pkg/driver/qemu/qemu.go
