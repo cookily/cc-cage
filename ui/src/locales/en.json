@@ -4582,6 +4582,7 @@
   "远程连接不可用，无法导出云端诊断包": "The remote connection isn't available, so cloud diagnostics can't be exported",
   "无法创建诊断导出会话，请重新打开 Cage lite": "Can't create a diagnostics export session. Reopen Cage lite",
   "诊断包导出未完成，请重新打开 Cage lite 后重试": "The diagnostics export didn't finish. Reopen Cage lite and try again",
+  "导出诊断包失败：{0}": "Couldn't export diagnostics: {0}",
   "当前后台尚不支持诊断导出，请重启应用": "The running background service doesn't support diagnostics export yet. Restart the app",
   "诊断包超过允许大小": "The diagnostics package exceeds the allowed size",
   "诊断包未完整生成，请重新导出": "The diagnostics package wasn't fully generated. Export again",
