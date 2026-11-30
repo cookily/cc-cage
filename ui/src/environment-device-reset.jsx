@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { SafetyMessage } from "./safety-message";
@@ -6,6 +7,18 @@ import { activeInterfaceLanguage, translate, useTranslation } from "./interface-
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { batchRestoreNotice } from "./device-reset-restore.mjs";
 import "./environment-device-reset.css";
+
+// The last reset's summary stays until it is closed, and comes back with the
+// next reset (user, 2026-11-30: 「加个关闭按钮」).
+const summaryClosedKey = "cage-device-reset-summary-closed";
+const summaryKey = (result) => (result ? `${result.mode}:${result.completed_at}` : "");
+function readSummaryClosed() {
+  try {
+    return localStorage.getItem(summaryClosedKey) || "";
+  } catch {
+    return "";
+  }
+}
 
 const customTextFields = [
   ["hostname", "主机名", "留空使用随机 PC 名称", 15],
@@ -81,6 +94,17 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   const lastResult = info?.last_result;
   const skippedItems = lastResult?.skipped_items || [];
   const resetIncomplete = lastResult?.incomplete || skippedItems.length > 0;
+  const [summaryClosed, setSummaryClosed] = useState(readSummaryClosed);
+  const showSummary = lastResult && !resetIncomplete && summaryKey(lastResult) !== summaryClosed;
+  function closeSummary() {
+    const key = summaryKey(lastResult);
+    setSummaryClosed(key);
+    try {
+      localStorage.setItem(summaryClosedKey, key);
+    } catch {
+      // Closed for this view only.
+    }
+  }
   const uncheckedIdentity = mode === "quick" && targets.some((t) => t.affects_identity && !selectedItems.includes(t.id));
 
   function updateCustomField(key, next) {
@@ -506,15 +530,20 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
               )}
             </div>
           )}
-          {lastResult && !resetIncomplete && (
+          {showSummary && (
             <div role="status" className="cache-result" aria-label={tr("最近一次换机摘要")}>
-              <strong>
-                {info.last_result.mode === "rebuild"
-                  ? tr("已完成彻底换新机")
-                  : tr("已完成原地快速换机")}
-                {" · "}
-                {new Date(info.last_result.completed_at * 1000).toLocaleString(activeInterfaceLanguage())}
-              </strong>
+              <div className="device-reset-summary-head">
+                <strong>
+                  {info.last_result.mode === "rebuild"
+                    ? tr("已完成彻底换新机")
+                    : tr("已完成原地快速换机")}
+                  {" · "}
+                  {new Date(info.last_result.completed_at * 1000).toLocaleString(activeInterfaceLanguage())}
+                </strong>
+                <button type="button" className="device-reset-summary-close" aria-label={tr("关闭")} title={tr("关闭")} onClick={closeSummary}>
+                  <X size={15} />
+                </button>
+              </div>
               <div className="device-reset-diff">
                 <div className="device-reset-diff-row">
                   <span>{tr("主机名")}</span>

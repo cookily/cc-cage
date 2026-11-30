@@ -294,6 +294,28 @@ for (const runtimeKind of ["vz", "qemu", "container"]) {
     await panel.getByRole("button", { name: "前往切换代理节点", exact: true }).click();
     await page.getByText("测试节点").first().waitFor();
 
+    // 7. The summary closes, and stays closed after a reload.
+    const openResetPanel = async () => {
+      await page
+        .getByRole("navigation", { name: "设置分组" })
+        .getByRole("button", { name: "环境与恢复", exact: true })
+        .click();
+      await panel.getByText("DESKTOP-7Q4N8K2").first().waitFor();
+    };
+    await openResetPanel();
+    const summary = panel.getByRole("status", { name: "最近一次换机摘要" });
+    await summary.waitFor();
+    if (screenshotDir && runtimeKind === "qemu") {
+      await summary.scrollIntoViewIfNeeded();
+      await summary.screenshot({ path: path.join(screenshotDir, "device-reset-summary.png") });
+    }
+    await summary.getByRole("button", { name: "关闭", exact: true }).click();
+    await summary.waitFor({ state: "detached" });
+    await page.reload();
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await openResetPanel();
+    assert.equal(await summary.count(), 0, "a closed summary came back after a reload");
+
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ runtimeKind, passed: true, apiCalls: calls.length }));
   } finally {

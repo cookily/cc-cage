@@ -15,6 +15,9 @@
 .environment-device-reset label.device-reset-irreversible > input { flex: 0 0 auto; width: auto; margin-top: 3px; }
 .environment-device-reset label.device-reset-irreversible small { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; font-weight: 400; }
 .device-reset-warning { font-size: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; }
+.device-reset-summary-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.device-reset-summary-close { flex: 0 0 auto; display: inline-grid; place-items: center; width: 28px; height: 28px; min-height: 0; margin: -6px -8px 0 0; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); }
+.device-reset-summary-close:hover { background: var(--hover); color: var(--strong); }
 .device-reset-diff { display: grid; gap: 6px; margin: 8px 0; font-size: 13px; }
 .device-reset-diff-row { display: flex; justify-content: space-between; gap: 10px; }
 .device-reset-proxy-tip { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
