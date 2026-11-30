@@ -37,6 +37,11 @@ internal sealed class MainWindow : Form
     private TrayEnvironment trayEnvironment = TrayEnvironment.Unknown;
     private string trayStatus = "", trayNetwork = "";
     private string? trayUpdateVersion;
+    // The tray icon shown, by state (Resources/tray-*.ico), and whether the
+    // window is showing a connection error.
+    private string? trayIconState;
+    private readonly Dictionary<string, Icon> trayIcons = new();
+    private bool trayError;
     private readonly AppUpdater updater;
     private int expectedPort;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, completingUpdate, initializing, webFailed, quitProbeInFlight, pickerOpen;
@@ -129,6 +134,7 @@ internal sealed class MainWindow : Form
             trayClicked = null;
         };
         tray = new NotifyIcon { Icon = Icon, Text = "Cage lite", Visible = true, ContextMenuStrip = trayMenu };
+        UpdateTrayIcon();
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
         tray.DoubleClick += (_, _) => RestoreWindow();
         tray.BalloonTipClicked += (_, _) => {
@@ -153,7 +159,10 @@ internal sealed class MainWindow : Form
             // tray: closing would end the backend in the middle of it.
             if (!allowQuit && (completingUpdate || web.Visible && !webFailed) && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => {
+            lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose();
+            foreach (var icon in trayIcons.Values) icon.Dispose();
+        };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
@@ -366,6 +375,34 @@ internal sealed class MainWindow : Form
         updateTrayItem.Text = newer == null ? InterfaceLanguage.Text("检查更新") : InterfaceLanguage.Format("有新版本 {0}", newer);
     }
 
+    // The tray icon follows the environment: the crab alone, grey when
+    // stopped, with a dot while busy (orange), on an error (red) or when a
+    // newer release is out (blue) (user, 2026-12-01: T3). Its tooltip names
+    // the state as the menu's header does.
+    private void UpdateTrayIcon()
+    {
+        if (InvokeRequired) { BeginInvoke(UpdateTrayIcon); return; }
+        if (tray == null) return;
+        var state = trayError ? "error"
+            : trayEnvironment is TrayEnvironment.Starting or TrayEnvironment.Stopping or TrayEnvironment.Busy ? "busy"
+            : trayUpdateVersion != null ? "update"
+            : trayEnvironment == TrayEnvironment.Stopped ? "stopped"
+            : "running";
+        var status = trayEnvironment == TrayEnvironment.Unknown ? ""
+            : trayNetwork.Length > 0 ? trayStatus + " · " + trayNetwork : trayStatus;
+        var text = status.Length > 0 ? "Cage lite · " + status : "Cage lite";
+        tray.Text = text.Length > 127 ? text[..127] : text;
+        if (state == trayIconState) return;
+        if (!trayIcons.TryGetValue(state, out var icon))
+        {
+            using var stream = typeof(MainWindow).Assembly.GetManifestResourceStream($"Cage.Tray.tray-{state}.ico");
+            if (stream == null) return;
+            trayIcons[state] = icon = new Icon(stream, SystemInformation.SmallIconSize);
+        }
+        trayIconState = state;
+        tray.Icon = icon;
+    }
+
     private static TrayEnvironment ParseTrayEnvironment(string value) => value switch {
         "running" => TrayEnvironment.Running,
         "stopped" => TrayEnvironment.Stopped,
@@ -379,6 +416,7 @@ internal sealed class MainWindow : Form
         var updatePhase = state.GetValueOrDefault("phase") as string;
         var latest = state.GetValueOrDefault("latestVersion") as string;
         trayUpdateVersion = latest is { Length: > 0 } && updatePhase is "available" or "ready" or "manual" or "downloading" or "downloaded" or "verifying" or "installing" ? latest : null;
+        UpdateTrayIcon();
         if (state.TryGetValue("phase", out var phase) && phase as string == "failed") _ = Backend.Report("App update failed: " + state.GetValueOrDefault("message"));
         Script("window.dispatchEvent(new CustomEvent('cage-app-update',{detail:" + JsonSerializer.Serialize(state) + "}));");
     }
@@ -393,6 +431,8 @@ internal sealed class MainWindow : Form
     {
         _ = Backend.Report(text);
         trayEnvironment = TrayEnvironment.Unknown;
+        trayError = true;
+        UpdateTrayIcon();
         EndStartup();
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
@@ -447,7 +487,7 @@ internal sealed class MainWindow : Form
                 }
                 if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) e.Cancel = true;
                 // A new workbench page reports the environment again.
-                else trayEnvironment = TrayEnvironment.Unknown;
+                else { trayEnvironment = TrayEnvironment.Unknown; UpdateTrayIcon(); }
             };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.DownloadStarting += (_, e) => e.Cancel = true;
@@ -946,6 +986,8 @@ internal sealed class MainWindow : Form
                     trayEnvironment = ParseTrayEnvironment(request.Text("environment"));
                     trayStatus = Short(request.Text("status"));
                     trayNetwork = Short(request.Text("network"));
+                    trayError = false;
+                    UpdateTrayIcon();
                     result = true; break;
                 }
                 case "accountDevice":
