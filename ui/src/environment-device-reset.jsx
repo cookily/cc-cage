@@ -232,7 +232,9 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
   async function deleteRecord(kind, id) {
     const confirmed = await onConfirm({
       title: kind === "archive" ? "永久删除这份旧环境归档？" : "永久删除这批恢复副本？",
-      body: "删除后将立即释放磁盘空间，且无法再从该归档回滚。当前正在使用的环境和宿主机项目文件不受影响。",
+      body: kind === "archive"
+        ? "删除后将立即释放磁盘空间，且无法再从该归档回滚。当前正在使用的环境和宿主机项目文件不受影响。"
+        : "删除后将立即释放磁盘空间，这批资料无法再恢复。当前正在使用的环境和宿主机项目文件不受影响。",
       confirm: "确认永久删除",
     });
     if (!confirmed) return;
