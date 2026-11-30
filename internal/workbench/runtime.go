@@ -215,13 +215,22 @@ func (s *Server) monitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	skipped := 0
-	var accountsChecked time.Time
+	var accountsChecked, historySynced time.Time
 	for ctx.Err() == nil {
 		// One read misjudged as a sign-out or another account used to stay
 		// until the account panel was opened; recheck in the background.
 		if time.Since(accountsChecked) >= claudeBackgroundRecheck {
 			accountsChecked = time.Now()
 			s.recheckClaudeAccounts()
+		}
+		s.mu.Lock()
+		running := s.ready && !s.closing
+		s.mu.Unlock()
+		if !running {
+			historySynced = time.Time{} // a restarted environment mounts again
+		} else if time.Since(historySynced) >= claudeHistorySync {
+			historySynced = time.Now()
+			s.syncSharedHistory()
 		}
 		timing := s.startMonitorTiming()
 		if s.op.TryLock() {

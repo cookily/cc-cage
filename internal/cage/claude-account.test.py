@@ -61,7 +61,8 @@ printf '%s\\n' "$@"
         self.email = "owner@example.test"
         self.subject = hashlib.sha256((self.email + "\ntest-org").encode()).hexdigest()
         self.env = {"HOME": str(self.home), "PATH": os.defpath, "TEST_EMAIL": self.email,
-                    "ACCOUNT_SUBJECT": self.subject, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.scratch)}
+                    "ACCOUNT_SUBJECT": self.subject, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.scratch),
+                    "CAGE_SHARED_HISTORY": "off"}
 
     def run_helper(self, mode, account, *args, data=None, env=None, check=True, cwd=None):
         return subprocess.run([sys.executable, str(source), mode, account, *args], env=env or self.env,
@@ -945,7 +946,8 @@ class SharedPluginsMcpAndMemoryTests(unittest.TestCase):
         fake.parent.mkdir(parents=True)
         fake.write_text("#!/bin/sh\nexit 0\n")
         fake.chmod(0o700)
-        self.env = {"HOME": str(self.home), "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.home)}
+        self.env = {"HOME": str(self.home), "PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(self.home),
+                    "CAGE_SHARED_HISTORY": "off"}
         fixture = patch.dict(os.environ, self.env, clear=True)
         fixture.start()
         self.addCleanup(fixture.stop)
@@ -2046,6 +2048,103 @@ def numpy_base36(value):
         digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
         if not value:
             return digits
+
+
+class SharedHistoryTests(unittest.TestCase):
+    """One conversation history for all accounts (2026-11-30)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        fixture = patch.dict(os.environ, {"HOME": str(self.home), "PATH": os.defpath}, clear=True)
+        fixture.start()
+        self.addCleanup(fixture.stop)
+        self.base = helper.profile(FIRST)
+        self.config = helper.config_directory(self.base)
+        self.shared = self.home / ".claude"
+        self.mounted = set()
+        self.calls = []
+
+        def mount_command(*args):
+            self.calls.append(args)
+            if args[1] == "--bind":
+                self.mounted.add(Path(args[3]))
+            else:
+                self.mounted.discard(Path(args[1]))
+
+        for name, value in (("history_mounts_enabled", lambda: True), ("mount_command", mount_command),
+                            ("history_shared", lambda local, shared: Path(local) in self.mounted)):
+            patcher = patch.object(helper, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_merge_links_account_history_and_keeps_both_versions(self):
+        local, shared = self.config / "projects" / "-p", self.shared / "projects" / "-p"
+        own = self.write(local / "a.jsonl", "A\n")
+        self.write(local / "b.jsonl", "bbbb\n")
+        self.write(local / "c.jsonl", "c\n")
+        nested = self.write(local / "a" / "subagents" / "x.jsonl", "x\n")
+        self.write(shared / "b.jsonl", "b\n")
+        self.write(shared / "c.jsonl", "cccc\n")
+        backup = self.base / "history-merge-backup" / "projects"
+        helper.merge_history(self.config / "projects", self.shared / "projects", backup)
+        self.assertTrue(os.path.samefile(own, shared / "a.jsonl"))
+        self.assertTrue(os.path.samefile(nested, shared / "a" / "subagents" / "x.jsonl"))
+        # The longer copy of a session is the one continued; the other is kept.
+        self.assertEqual((shared / "b.jsonl").read_text(), "bbbb\n")
+        self.assertEqual((backup / "-p" / "b.jsonl").read_text(), "b\n")
+        self.assertEqual((shared / "c.jsonl").read_text(), "cccc\n")
+        self.assertEqual((backup / "-p" / "c.jsonl").read_text(), "c\n")
+        # Nothing leaves the account folder: an older Cage still finds it.
+        self.assertEqual(sorted(p.name for p in local.iterdir()), ["a", "a.jsonl", "b.jsonl", "c.jsonl"])
+
+    def test_share_mounts_both_folders_unless_kept_separate(self):
+        self.write(self.config / "projects" / "-p" / "own.jsonl", "own\n")
+        self.assertTrue(helper.share_history(self.base))
+        self.assertEqual(self.calls, [
+            ("/usr/bin/mount", "--bind", str(self.shared / "projects"), str(self.config / "projects")),
+            ("/usr/bin/mount", "--bind", str(self.shared / "file-history"), str(self.config / "file-history")),
+        ])
+        self.assertTrue((self.shared / "projects" / "-p" / "own.jsonl").is_file())
+        self.calls.clear()
+        self.assertTrue(helper.share_history(self.base))  # already mounted
+        self.assertEqual(self.calls, [])
+        self.assertEqual(helper.history_mode("history-isolate", [FIRST]), {FIRST: "isolated"})
+        self.assertTrue((self.base / helper.HISTORY_ISOLATED).exists())
+        self.assertEqual([c[0] for c in self.calls], ["/usr/bin/umount", "/usr/bin/umount"])
+        self.calls.clear()
+        self.assertFalse(helper.share_history(self.base))
+        self.assertEqual(helper.history_mode("history-share", [FIRST]), {FIRST: "isolated"})
+        self.assertEqual(self.calls, [])
+        self.assertEqual(helper.history_mode("history-join", [FIRST]), {FIRST: "shared"})
+        self.assertFalse((self.base / helper.HISTORY_ISOLATED).exists())
+        self.assertEqual(helper.history_mode("history-share", [SECOND]), {SECOND: "absent"})
+        with self.assertRaises(ValueError):
+            helper.history_mode("history-share", ["default"])
+
+    def test_failed_mount_leaves_history_private(self):
+        def refuse(*args):
+            raise OSError("sudo: a password is required")
+        with patch.object(helper, "mount_command", refuse):
+            self.assertFalse(helper.share_history(self.base))
+        self.assertEqual(self.mounted, set())
+
+    def test_discarded_login_never_follows_a_mount(self):
+        self.config.mkdir(parents=True)
+        self.mounted.add(self.config / "projects")
+        self.assertFalse(helper.discard_login(self.base))
+        self.assertTrue(self.base.is_dir())
+
+    def test_only_the_installed_helper_mounts(self):
+        patch.stopall()
+        with patch.dict(os.environ, {"HOME": str(self.home), "PATH": os.defpath}, clear=True):
+            self.assertFalse(helper.history_mounts_enabled())
 
 
 if __name__ == "__main__":

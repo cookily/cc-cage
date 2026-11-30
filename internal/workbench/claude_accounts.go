@@ -45,8 +45,11 @@ type claudeAccount struct {
 	CheckedAt               int64        `json:"checked_at,omitempty"`
 	UsageStatus             string       `json:"usage_status,omitempty"`
 	UsageReason             string       `json:"usage_reason,omitempty"`
-	UsageCheckedAt          int64        `json:"usage_checked_at,omitempty"`
-	UsageChecking           bool         `json:"usage_checking,omitempty"`
+	// The account keeps its own conversation folders instead of the history
+	// shared by all accounts (「单独保存历史」).
+	HistoryIsolated bool  `json:"history_isolated,omitempty"`
+	UsageCheckedAt  int64 `json:"usage_checked_at,omitempty"`
+	UsageChecking   bool  `json:"usage_checking,omitempty"`
 }
 
 type claudeQuota struct {
@@ -109,6 +112,7 @@ func (p claudeScheduling) valid() bool {
 
 type claudeAccountManager struct {
 	usageProbe      func(context.Context, string, string) (claudeGuestSnapshot, error)
+	historyCommand  func(context.Context, string, []string) (map[string]string, error)
 	usageActive     map[string]*claudeUsageCall
 	panelRunning    bool
 	panelUntil      time.Time

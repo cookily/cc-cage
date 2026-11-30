@@ -160,6 +160,155 @@ def identity_result(summary, stage):
     return result
 
 
+# One conversation history for all accounts (user decision, 2026-11-30): an
+# account's projects/ and file-history/ are bind mounts of ~/.claude's, so a
+# new login, another account or a shell's own `claude` all list and resume
+# the same conversations. Credentials and settings stay per account. A
+# 「单独保存历史」 account keeps a marker and its own folders.
+HISTORY_DIRS = ("projects", "file-history")
+HISTORY_ISOLATED = "history-isolated"
+
+
+def history_mounts_enabled():
+    # Only the helper installed in a Cage environment mounts. Tests and CI run
+    # it from a checkout, where sudo would really mount into temporary homes.
+    if os.name == "nt" or os.environ.get("CAGE_SHARED_HISTORY") == "off":
+        return False
+    return Path(__file__).resolve() == Path("/usr/local/libexec/claude-account")
+
+
+def history_isolated(base):
+    return (base / HISTORY_ISOLATED).exists()
+
+
+def history_shared(local, shared):
+    try:
+        return local.is_dir() and shared.is_dir() and os.path.samefile(local, shared)
+    except OSError:
+        return False
+
+
+def link_or_copy(source, target):
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+
+
+def same_content(first, second):
+    try:
+        if os.path.samefile(first, second):
+            return True
+        if first.stat().st_size != second.stat().st_size:
+            return False
+        with first.open("rb") as a, second.open("rb") as b:
+            while True:
+                x, y = a.read(1 << 20), b.read(1 << 20)
+                if x != y:
+                    return False
+                if not x:
+                    return True
+    except OSError:
+        return False
+
+
+def merge_history(local, shared, backup):
+    """Link an account's own history into the shared folder. Nothing is moved
+    out of the account folder, so a Cage without the mounts still finds it.
+    Two different files under one name (a session continued in two places)
+    keep the longer one in the shared folder and the other in the backup."""
+    for entry in sorted(local.iterdir()):
+        target = shared / entry.name
+        if entry.is_symlink():
+            continue
+        if entry.is_dir():
+            if target.is_symlink() or (os.path.lexists(target) and not target.is_dir()):
+                continue
+            target.mkdir(mode=PRIVATE_MODE, exist_ok=True)
+            merge_history(entry, target, backup / entry.name)
+        elif entry.is_file():
+            if not os.path.lexists(target):
+                link_or_copy(entry, target)
+            elif target.is_file() and not target.is_symlink() and not same_content(entry, target):
+                backup.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+                kept = backup / entry.name
+                if entry.stat().st_size > target.stat().st_size:
+                    if not os.path.lexists(kept):
+                        os.replace(target, kept)
+                    else:
+                        target.unlink()
+                    link_or_copy(entry, target)
+                elif not os.path.lexists(kept):
+                    link_or_copy(entry, kept)
+
+
+def mount_command(*args):
+    result = subprocess.run(["/usr/bin/sudo", "-n", *args], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10)
+    if result.returncode != 0:
+        raise OSError(result.stderr.decode(errors="replace").strip() or "mount command failed")
+
+
+def share_history(base):
+    """Mount the shared history into the account, merging it first. Returns
+    whether both folders are shared; a failure leaves them private."""
+    if not history_mounts_enabled() or base.name == DEFAULT or history_isolated(base):
+        return False
+    config = config_directory(base)
+    common = Path.home() / ".claude"
+    lock_dir = shared_root()
+    lock_dir.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+    with (lock_dir / "history.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for name in HISTORY_DIRS:
+            local, shared = config / name, common / name
+            shared.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+            if history_shared(local, shared):
+                continue
+            if local.is_symlink() or (os.path.lexists(local) and not local.is_dir()):
+                return False
+            local.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+            merge_history(local, shared, base / "history-merge-backup" / name)
+            try:
+                mount_command("/usr/bin/mount", "--bind", str(shared), str(local))
+            except (OSError, subprocess.SubprocessError):
+                return False
+    return True
+
+
+def release_history(base):
+    """Unmount the shared history from the account; its own folders return."""
+    config = config_directory(base)
+    common = Path.home() / ".claude"
+    for name in HISTORY_DIRS:
+        local = config / name
+        while history_shared(local, common / name):
+            mount_command("/usr/bin/umount", str(local))
+
+
+def history_mode(mode, accounts):
+    result = {}
+    for account_id in accounts:
+        base = profile(account_id)
+        if account_id == DEFAULT:
+            raise ValueError("the shell login keeps the shared history itself")
+        if mode == "history-isolate":
+            base.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
+            (base / HISTORY_ISOLATED).touch(mode=0o600)
+            release_history(base)
+            result[account_id] = "isolated"
+            continue
+        if mode == "history-join":
+            (base / HISTORY_ISOLATED).unlink(missing_ok=True)
+        if not config_directory(base).is_dir():
+            result[account_id] = "absent"
+        elif history_isolated(base):
+            result[account_id] = "isolated"
+        else:
+            result[account_id] = "shared" if share_history(base) else "failed"
+    return result
+
+
 def recover_login(binary, target, source_id, expected, *, archive=False):
     """Recover a missing file-backed login without moving an account's history."""
     if target.name == DEFAULT or (source_id == DEFAULT and not archive) or source_id == target.name:
@@ -282,6 +431,9 @@ def discard_login(base):
         raise ValueError("the default login has no private profile")
     if not os.path.lexists(base):
         return False
+    common = Path.home() / ".claude"
+    if any(history_shared(config_directory(base) / name, common / name) for name in HISTORY_DIRS):
+        return False  # rmtree would follow the mount into the shared history
     if not unused_login_profile(base):
         return False
     # Login configuration and backups can also contain user settings. Move the
@@ -2716,6 +2868,9 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 result[candidate] = listed
         print(json.dumps(result, ensure_ascii=False))
         return 0
+    if mode in ("history-share", "history-join", "history-isolate"):
+        print(json.dumps(history_mode(mode, [account_id, *rest])))
+        return 0
     base = profile(account_id)
     if mode == "discard-login":
         # Must run before the profile directory is created below.
@@ -2735,6 +2890,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         # Desktop starts its own CLI without arguments; prepare the profile.
         if account_id != DEFAULT:
             shared_profile_resources(base, desktop=True)
+            share_history(base)
         return 0
     elif mode == "statusline":
         base.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
@@ -2834,6 +2990,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         # Like Desktop, the native CLI must see the account's shared defaults
         # through its profile even for subcommands that accept no extra flags.
         shared_profile_resources(base, desktop=(mode == "native"))
+        share_history(base)
         if mode == "run":
             if not settings_flags(rest) and not has_status_line(base):
                 rest = ["--settings", json.dumps({"statusLine": status_line(_runtime["command_text"](__file__, ["statusline", account_id]))}), *rest]

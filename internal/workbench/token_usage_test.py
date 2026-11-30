@@ -63,6 +63,19 @@ class UsageTests(unittest.TestCase):
             self.assertNotIn(b"project/session", path.read_bytes())
             if os.name != "nt": self.assertEqual(path.stat().st_mode & 0o077, 0)
 
+    def test_shared_history_is_read_once_under_the_default(self):
+        # An account that mounts ~/.claude's history shows the same files;
+        # read under both, every request would turn "unknown" (2026-11-30).
+        row = self.row()
+        self.write([row])
+        account = self.accounts / ("a" * 24) / "config/projects"
+        self.write([row], account / "project/session.jsonl")
+        shared = lambda local, common: Path(local) == account
+        with patch.object(usage, "shares_history", shared):
+            days = self.collect()["days"]
+        self.assertEqual([d["source"] for d in days], ["default"])
+        self.assertEqual(sum(d["requests"] for d in days), 1)
+
     def test_append_partial_line_replacement_and_malformed_records(self):
         row = self.row()
         self.path.write_text(json.dumps(row)[:-6])

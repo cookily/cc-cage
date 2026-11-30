@@ -137,6 +137,7 @@ def target_paths(work_home: Path, browser_home: Path):
             (work_home, work_home / ".claude"),
             (work_home, work_home / ".claude.json"),
             (work_home, work_home / ".claude-accounts"),
+            (work_home, work_home / ".local" / "share" / "workbench" / "claude-accounts"),
             (work_home, work_home / ".local" / "share" / "cage" / "claude-accounts"),
             (work_home, work_home / ".cache" / "claude-cli-nodejs"),
             (work_home, work_home / ".cache" / "claude"),
@@ -159,6 +160,36 @@ def target_paths(work_home: Path, browser_home: Path):
             (browser_home, browser_home / ".local" / "state"),
         ],
     }
+
+
+HISTORY_DIRS = ("projects", "file-history")
+
+
+def _shares_history(local: Path, common: Path) -> bool:
+    try:
+        return local.is_dir() and common.is_dir() and os.path.samefile(local, common)
+    except OSError:
+        return False
+
+
+def release_history_mounts(accounts: Path, common: Path) -> bool:
+    """Account folders mount the shared history in ~/.claude (2026-11-30).
+    Unmount them before an account folder is moved or deleted, so neither
+    reaches through a mount into the shared history. False if one stays."""
+    if not accounts.is_dir() or accounts.is_symlink():
+        return True
+    released = True
+    for account in accounts.iterdir():
+        for name in HISTORY_DIRS:
+            local = account / "config" / name
+            for _ in range(4):
+                if not _shares_history(local, common / name):
+                    break
+                subprocess.run(["umount", str(local)], check=False,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if _shares_history(local, common / name):
+                released = False
+    return released
 
 
 def _rmtree_readonly(path: Path):
@@ -445,6 +476,10 @@ class DeviceResetter:
                     had_failure = True
                     continue
                 if not path.exists():
+                    continue
+                if path.name == "claude-accounts" and not release_history_mounts(path, self.work_home / ".claude"):
+                    item_error = "账号的共用历史仍在使用，已跳过账号目录"
+                    had_failure = True
                     continue
                 try:
                     st = path.lstat()

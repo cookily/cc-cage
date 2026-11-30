@@ -57,11 +57,23 @@ def private_directory(path):
 
 
 def sources(home, accounts):
-    yield "default", home / ".claude"
+    default = home / ".claude"
+    yield "default", default
     if accounts.is_dir() and ordinary(accounts):
         for entry in sorted(accounts.iterdir()):
             if ACCOUNT.fullmatch(entry.name) and ordinary(entry):
+                # An account that mounts the shared history shows the same
+                # transcripts as the default; read them once, under it.
+                if shares_history(entry / "config" / "projects", default / "projects"):
+                    continue
                 yield entry.name, entry / "config"
+
+
+def shares_history(local, shared):
+    try:
+        return local.is_dir() and shared.is_dir() and os.path.samefile(local, shared)
+    except OSError:
+        return False
 
 
 def transcripts(config):

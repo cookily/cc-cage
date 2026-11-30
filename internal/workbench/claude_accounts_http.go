@@ -40,6 +40,7 @@ type claudeAccountInput struct {
 	HandoffGroup            *string           `json:"handoff_group"`
 	Scheduling              *claudeScheduling `json:"scheduling"`
 	Order                   []string          `json:"order"`
+	HistoryIsolated         *bool             `json:"history_isolated,omitempty"`
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +74,8 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		_, err = s.cancelClaudeDraft(input.ID)
 	case "delete":
 		_, err = s.deleteClaudeAccount(r.Context(), input.ID)
+	case "history":
+		err = s.setClaudeHistory(r.Context(), input.ID, input.HistoryIsolated)
 	case "usage_panel":
 		view, list, viewErr := s.claudePanelView(r.Context())
 		if viewErr != nil {

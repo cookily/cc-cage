@@ -1,0 +1,189 @@
+package workbench
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sylvinus/agent-vm/internal/diagnostics"
+)
+
+// One conversation history for all accounts (user decision, 2026-11-30).
+// In the environment, an account's projects/ and file-history/ are bind
+// mounts of ~/.claude's (claude-account share_history), so every login and
+// every entry point (workbench, cage claude, cage run, a shell's claude)
+// lists and resumes the same conversations. An account set to keep its
+// history separate (HistoryIsolated) keeps its own folders.
+
+// claudeHistorySync is how often the controller makes the environment's
+// mounts match the account list; launches also mount on their own.
+const claudeHistorySync = 10 * time.Minute
+
+// historyAccounts splits the accounts whose history lives in their own
+// directory into shared and separate ones. The shell login is the shared
+// folder itself, and a Desktop-only identity has no Code history.
+func (list claudeAccountList) historyAccounts() (shared, separate []string) {
+	for _, a := range list.Accounts {
+		if a.Source != "managed" || a.CodeUnlinked || !validClaudeGuestID(a.guestID()) || a.guestID() == "default" {
+			continue
+		}
+		if a.HistoryIsolated {
+			separate = append(separate, a.guestID())
+		} else {
+			shared = append(shared, a.guestID())
+		}
+	}
+	return shared, separate
+}
+
+// runHistoryCommand runs a claude-account history mode for these guest
+// profiles and returns each one's result ("shared", "isolated", "absent",
+// "failed").
+func (s *Server) runHistoryCommand(ctx context.Context, mode string, guests []string) (map[string]string, error) {
+	if hook := s.claudeAccounts.historyCommand; hook != nil {
+		return hook(ctx, mode, guests)
+	}
+	data, err := s.guest(ctx, "exec /usr/local/libexec/claude-account "+mode+" "+strings.Join(guests, " "))
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]string
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, errors.New("environment components predate the shared history")
+	}
+	return result, nil
+}
+
+// syncSharedHistory mounts the shared history for every account that uses
+// it and keeps the others separate. Failures leave folders as they were.
+func (s *Server) syncSharedHistory() {
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	m.mu.Unlock()
+	if err != nil {
+		return
+	}
+	shared, separate := list.historyAccounts()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for mode, guests := range map[string][]string{"history-share": shared, "history-isolate": separate} {
+		if len(guests) == 0 {
+			continue
+		}
+		result, err := s.runHistoryCommand(ctx, mode, guests)
+		if err != nil {
+			diagnostics.Log("warn", "accounts", fmt.Sprintf("shared history %s: %v", mode, err))
+			continue
+		}
+		for guest, state := range result {
+			if state == "failed" {
+				diagnostics.Log("warn", "accounts", fmt.Sprintf("shared history for account %s stays private", shortAccountID(guest)))
+			}
+		}
+	}
+}
+
+// setClaudeHistory switches an account between the shared history and its
+// own folders. The folders are remounted, so nothing may be using them.
+func (s *Server) setClaudeHistory(ctx context.Context, id string, isolated *bool) error {
+	if isolated == nil || !validClaudeID(id) {
+		return errors.New("请选择要切换的账号和历史保存方式")
+	}
+	s.mu.Lock()
+	ready := s.ready && !s.closing
+	s.mu.Unlock()
+	if !ready {
+		return errors.New("请先启动环境，再切换历史保存方式")
+	}
+	if !s.op.TryLock() {
+		return errors.New("环境正在处理其他操作，请稍后重试")
+	}
+	defer s.op.Unlock()
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return err
+	}
+	a := list.find(id)
+	if a == nil {
+		return errors.New("未找到 Claude 账号，请刷新面板")
+	}
+	if a.Source != "managed" || a.CodeUnlinked {
+		return errors.New("普通终端登录和只登录 Desktop 的账号没有单独的历史目录")
+	}
+	if a.HistoryIsolated == *isolated {
+		return nil
+	}
+	for _, session := range s.terminals.snapshot() {
+		if session["claude_account_id"] == id && session["closed"] == false {
+			return errors.New("请先结束该账号的终端，再切换历史保存方式")
+		}
+	}
+	if s.activeAccountRuns()[id] > 0 {
+		return errors.New("请等待该账号的 CLI 任务结束，再切换历史保存方式")
+	}
+	mode, want := "history-join", "shared"
+	if *isolated {
+		mode, want = "history-isolate", "isolated"
+	}
+	result, err := s.runHistoryCommand(ctx, mode, []string{a.guestID()})
+	if err != nil || result[a.guestID()] != want && result[a.guestID()] != "absent" {
+		diagnostics.Log("warn", "accounts", fmt.Sprintf("switch history of account %s to %s: %v %v", shortAccountID(id), want, result, err))
+		return errors.New("切换历史保存方式失败，原因是该账号的历史目录仍在使用。解决建议：关闭该账号的 Desktop 后重试")
+	}
+	a.HistoryIsolated = *isolated
+	return s.saveClaudeAccounts(list)
+}
+
+// preferDiscovered picks, among copies of one conversation that the shared
+// history shows under several accounts, the one the record should follow:
+// a running or connected copy, then the record's own directory, then an
+// account that can run it, then the first.
+func preferDiscovered(items []terminalConversation, record *mobileRecord, list claudeAccountList) terminalConversation {
+	best, bestScore := items[0], -1
+	for _, item := range items {
+		score := 0
+		switch {
+		case item.Connection != "" || item.Running:
+			score = 3
+		case record != nil && record.GuestConfig != "" && item.Config == record.GuestConfig:
+			score = 2
+		default:
+			if selection, _ := matchDiscoveredAccount(list, item.Config); selection.ID != "" {
+				if a := list.find(selection.ID); a != nil && a.Status == "ready" {
+					score = 1
+				}
+			}
+		}
+		if score > bestScore {
+			best, bestScore = item, score
+		}
+	}
+	return best
+}
+
+// dedupeDiscovered keeps one entry per conversation.
+func dedupeDiscovered(found []terminalConversation, known map[string]*mobileRecord, list claudeAccountList) []terminalConversation {
+	groups := map[string][]terminalConversation{}
+	var order []string
+	for _, item := range found {
+		if _, seen := groups[item.CLIID]; !seen {
+			order = append(order, item.CLIID)
+		}
+		groups[item.CLIID] = append(groups[item.CLIID], item)
+	}
+	if len(order) == len(found) {
+		return found
+	}
+	out := make([]terminalConversation, 0, len(order))
+	for _, id := range order {
+		out = append(out, preferDiscovered(groups[id], known[id], list))
+	}
+	return out
+}

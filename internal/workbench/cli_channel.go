@@ -373,6 +373,9 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 			known[execution.CLIID] = record
 		}
 	}
+	// The shared history shows a conversation under every account that
+	// mounts it; follow one copy per conversation.
+	found = dedupeDiscovered(found, known, list)
 	for _, item := range found {
 		var workspace, matched string
 		for guest, path := range workspaces {
