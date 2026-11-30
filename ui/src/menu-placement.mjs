@@ -1,0 +1,28 @@
+import { useLayoutEffect } from "react";
+
+// Places a position:fixed popup under its anchor button, right edges aligned,
+// or above the button when there is no room below. The popup is placed again
+// whenever its size changes (a list opening inside it, a second step).
+// It writes left/top/visibility on the element directly, before paint, so the
+// popup can take focus in the same commit; give it visibility:hidden in CSS.
+export function useAnchoredPlacement(ref, anchor) {
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !anchor?.isConnected) return undefined;
+    const place = () => {
+      if (!anchor.isConnected) return;
+      const box = anchor.getBoundingClientRect();
+      const { width, height } = element.getBoundingClientRect();
+      const left = Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8));
+      const below = box.bottom + 6;
+      const top = below + height <= window.innerHeight - 8 ? below : Math.max(8, box.top - height - 6);
+      element.style.left = `${Math.round(left)}px`;
+      element.style.top = `${Math.round(top)}px`;
+      element.style.visibility = "visible";
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, anchor]);
+}

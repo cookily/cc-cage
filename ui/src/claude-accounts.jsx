@@ -2,11 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { Check, Globe2, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
+import { AddAccountMenu, SchedulingMenu } from "./account-menus";
 import crabIcon from "./claude-account-crab.svg";
 import "./claude-accounts.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { accountName, privacyMasked, usePrivacyMask } from "./privacy-mask.mjs";
-import { SWITCH_POLICIES } from "./session-account";
 
 // Ordinary reads never start an upstream usage query.
 export function useClaudeAccounts() {
@@ -456,10 +456,10 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
   const masked = usePrivacyMask();
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
   const [busy, setBusy] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [schedulingOpen, setSchedulingOpen] = useState(false);
+  // One toolbar menu at a time: { kind: "scheduling" | "add", anchor }.
+  const [menu, setMenu] = useState(null);
   const [node, setNode] = useState("");
-  const nodeAvailable = !node || proxySources.some(source => source.nodes.some(n => n.id === node && !n.blocked_reason));
+  const exitChoice = Boolean(desktopNetwork && proxySources.length);
   const [requestingUsage, setRequestingUsage] = useState(false);
   const [actionError, setActionError] = useState("");
   const visibleProfiles = useMemo(() => detected ? [detected, ...(accounts || [])] : accounts, [accounts, detected]);
@@ -505,6 +505,20 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
     try { await operation(); }
     catch (e) { setActionError(e.message); }
     finally { setBusy(false); }
+  };
+  const addDisabled = busy || !!enrollmentID || environmentBusy || !!environment;
+  // The add menu must not come back by itself when adding is possible again.
+  useEffect(() => {
+    if (addDisabled) setMenu(current => current?.kind === "add" ? null : current);
+  }, [addDisabled]);
+  const toggleMenu = (kind, event) => {
+    const anchor = event.currentTarget;
+    setMenu(current => current?.kind === kind ? null : { kind, anchor });
+  };
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const startLogin = () => {
+    setMenu(null);
+    perform(() => login(undefined, exitChoice ? node : ""));
   };
   const cancelDraft = async (profile) => {
     const last = accounts.length === 1;
@@ -554,46 +568,21 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
         )}
       </div>
       <div className="claude-toolbar-actions">
-        <button type="button" className={`claude-scheduling-trigger ${schedulingOpen ? "open" : ""}`} aria-expanded={schedulingOpen} onClick={() => setSchedulingOpen(!schedulingOpen)}>
+        <button type="button" className="claude-scheduling-trigger" aria-haspopup="menu" aria-expanded={menu?.kind === "scheduling"}
+          onClick={event => toggleMenu("scheduling", event)}>
           <SlidersHorizontal size={14} />
           <span>{store.scheduling.mode === "sequential" ? tr("顺序优先") : tr("均衡分配")}</span>
         </button>
-        <button className="primary" disabled={busy || !!enrollmentID || environmentBusy || !!environment}
-          aria-expanded={adding} onClick={() => setAdding(!adding)}><Plus size={15} />{tr("添加账号")}</button>
+        <button type="button" className="primary" disabled={addDisabled}
+          aria-haspopup={exitChoice ? "menu" : undefined} aria-expanded={exitChoice ? menu?.kind === "add" : undefined}
+          onClick={event => exitChoice ? toggleMenu("add", event) : startLogin()}><Plus size={15} />{tr("添加账号")}</button>
       </div>
     </div>
-    {schedulingOpen && (
-      <div className="claude-scheduling-card">
-        <div className="claude-scheduling-grid">
-          <label>{tr("新会话分配")}<InlineSelect aria-label={tr("新会话分配")} value={store.scheduling.mode} disabled={busy}
-            onValueChange={mode => perform(() => load({action:"scheduling",scheduling:{...store.scheduling,mode}}))}>
-            <option value="balanced">{tr("均衡分配")}</option><option value="sequential">{tr("按列表顺序优先")}</option>
-          </InlineSelect></label>
-          <label>{tr("新会话切换授权")}<InlineSelect aria-label={tr("新会话切换授权")} value={store.scheduling.switch_policy} disabled={busy}
-            onValueChange={switch_policy => perform(() => load({action:"scheduling",scheduling:{...store.scheduling,switch_policy}}))}>
-            {SWITCH_POLICIES.map(([value, name]) => <option key={value} value={value}>{tr(name)}</option>)}
-          </InlineSelect></label>
-        </div>
-        {store.scheduling.mode === "sequential" && accounts?.length > 1 && <div className="claude-account-order" aria-label={tr("账号优先顺序")}>
-          {accounts.map((profile,index) => <div key={profile.id}><span>{index+1}. {accountCaption(profile, masked)}</span>
-            <button disabled={busy || index===0} aria-label={tr("提高 {0} 的优先级", accountCaption(profile, masked))} onClick={() => {
-              const order=accounts.map(a=>a.id); [order[index-1],order[index]]=[order[index],order[index-1]];
-              perform(() => load({action:"scheduling",scheduling:store.scheduling,order}));
-            }}>{tr("上移")}</button></div>)}
-        </div>}
-      </div>
-    )}
-    {adding && <form className="claude-add-form" onSubmit={e=>{
-      e.preventDefault();
-      if (nodeAvailable) perform(async()=>{await login(undefined,node);setAdding(false);});
-    }}>
-      {desktopNetwork && !!proxySources.length && <label>{tr("账号出口")}<InlineSelect aria-label={tr("新账号出口")} value={node} onValueChange={setNode}>
-        <option value="">{tr("跟随环境出口")}</option>
-        {proxySources.map(source=><optgroup key={source.id} label={source.name}>{source.nodes.map(n=><option value={n.id} key={n.id} disabled={Boolean(n.blocked_reason)}>{n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}</option>)}</optgroup>)}
-      </InlineSelect></label>}
-      <div><button className="primary" disabled={busy || !!environment || !nodeAvailable}>{tr("开始授权")}</button>
-        <button type="button" onClick={()=>setAdding(false)}>{tr("取消")}</button></div>
-    </form>}
+    {menu?.kind === "scheduling" && <SchedulingMenu anchor={menu.anchor} onClose={closeMenu} scheduling={store.scheduling} busy={busy}
+      accounts={(accounts || []).map(profile => ({ id: profile.id, caption: accountCaption(profile, masked) }))}
+      onChange={(scheduling, order) => perform(() => load({ action: "scheduling", scheduling, ...(order ? { order } : {}) }))} />}
+    {menu?.kind === "add" && !addDisabled && <AddAccountMenu anchor={menu.anchor} onClose={closeMenu} proxySources={proxySources}
+      node={node} onNode={setNode} disabled={busy} onStart={startLogin} />}
     {enrollmentID && <div className="claude-add-profile"><span role="status">{tr("正在等待 Claude 授权…")}</span><button onClick={() => perform(cancelLogin)}>{tr("取消授权")}</button></div>}
     {(actionError || error) && <p className="account-error" role="alert">{actionError || error}</p>}
     {loginNotice && <p className="claude-profile-note" role="status">{loginNotice}</p>}

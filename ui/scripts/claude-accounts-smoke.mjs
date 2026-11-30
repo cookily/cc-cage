@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createWorkbench, chooseInline } from "./workbench-fixture.mjs";
+import { createWorkbench } from "./workbench-fixture.mjs";
 
 // Drives the shared workbench with an isolated account registry. No real credentials or VM.
 const { browser, page, state, errors } = await createWorkbench();
@@ -242,14 +242,13 @@ try {
   const launchClaude = async (account, handoff = false, expectedDefault) => {
     await plus.click();
     await page.getByRole("menuitem", { name: /Claude 终端$/ }).press("Enter");
-    const picker = page.getByRole("combobox", {name:"启动账号"});
+    // 启动账号 is a radio list in the popup, not a nested dropdown.
+    const picker = page.getByRole("radiogroup", {name:"启动账号"});
     if (expectedDefault) {
-      await picker.click();
-      await page.getByRole("option", { selected: true }).and(page.locator(`[data-value="${expectedDefault}"]`)).waitFor();
-      assert.equal(await page.getByRole("option", { name: "自动选择账号" }).getAttribute("aria-disabled"), String(expectedDefault !== "auto"));
-      await picker.press("Escape");
+      await picker.getByRole("radio", { checked: true }).and(page.locator(`[data-value="${expectedDefault}"]`)).waitFor();
+      assert.equal(await picker.getByRole("radio", { name: "自动选择账号" }).isDisabled(), expectedDefault !== "auto");
     }
-    if (account) await chooseInline(picker, account);
+    if (account) await picker.locator(`[role="radio"][data-value="${account}"]`).click();
     const checkbox = page.getByRole("checkbox", {name:"额度用尽后自动接续"});
     assert.equal(await checkbox.isChecked(), false);
     if (handoff) {
@@ -297,9 +296,10 @@ try {
 
   await openAccounts();
   assert.equal(await page.getByRole("textbox", { name: "账号名称" }).count(), 0);
+  // No account exit to choose here: 添加账号 starts the authorization itself.
   await page.getByRole("button", { name: "添加账号", exact: true }).click();
-  await page.getByRole("button", {name: "开始授权"}).click();
   await page.getByText("正在等待 Claude 授权…").waitFor();
+  assert.equal(await page.getByRole("menu").count(), 0);
   assert.equal(await page.getByRole("tab", {name:/新账号登录/}).count(), 0);
   assert.deepEqual(starts[1], { kind: "claude-login", background_login: true, login_proxy_node: "" });
   assert.equal(profiles.length, 0, "opening a login terminal must not create a pool account");

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createWorkbench, chooseInline } from "./workbench-fixture.mjs";
+import { createWorkbench } from "./workbench-fixture.mjs";
 
 const parts = [];
 for await (const chunk of process.stdin) parts.push(chunk);
@@ -34,7 +34,7 @@ try {
   });
   await page.locator(`[data-terminal-location=${JSON.stringify(input.project)}]`).click();
   await page.getByRole("menuitem", {name:/Claude 终端$/}).click();
-  await chooseInline(page.getByRole("combobox", {name:"启动账号"}), "auto");
+  await page.getByRole("radiogroup", {name:"启动账号"}).locator('[role="radio"][data-value="auto"]').click();
   await page.getByRole("button", {name:"创建 Claude Code 终端"}).click();
   await page.getByText("正在准备 Claude 会话…", { exact: true }).waitFor();
   await page.locator(".terminal-host").waitFor({ state: "visible" });

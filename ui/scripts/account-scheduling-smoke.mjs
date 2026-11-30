@@ -28,42 +28,48 @@ try{
       if(body.order)profiles=body.order.map(id=>profiles.find(a=>a.id===id));
     }
     if(body?.action==="update")Object.assign(profiles.find(a=>a.id===body.id),body);
-    return route.fulfill({json:{accounts:profiles,scheduling,detection_status:"offline"}});
+    return route.fulfill({json:{accounts:profiles,scheduling,detection_status:"signed_out"}});
   });
 
+  const starts=[];
+  await page.route("**/api/terminals",async route=>{
+    const body=route.request().postDataJSON();
+    if(!body)return route.fallback();
+    starts.push(body);
+    return route.fulfill({json:{id:"login-1",title:"登录",kind:body.kind,background_login:true}});
+  });
+  Object.assign(state.status,{ready:true,vm_running:true,account_desktops_supported:true});
+  await page.reload();
   await page.getByRole("button",{name:"Claude 账号管理",exact:true}).click();
+  // 均衡分配 opens a menu under the button; focus starts on the checked item.
   await page.getByRole("button",{name:"均衡分配",exact:true}).click();
-  const select=page.getByRole("combobox",{name:"新会话分配",exact:true});
-  const policy=page.getByRole("combobox",{name:"新会话切换授权",exact:true});
-  // The list floats over the card: opening it moves no other control
-  // (2026-11-30: an in-flow list stretched the card and centered its neighbour).
-  // allSettled: an animation cancelled meanwhile rejects its finished promise.
-  const settled=()=>page.evaluate(()=>Promise.allSettled(document.getAnimations().map(a=>a.finished)));
-  await settled();
-  const before=await policy.boundingBox();
-  const own=await select.boundingBox();
-  await select.click();
-  const list=page.getByRole("listbox",{name:"新会话分配选项"});
-  await list.waitFor();await settled();
-  assert.deepEqual(await policy.boundingBox(),before,"opening a list must not move the other select");
-  assert.deepEqual(await select.boundingBox(),own,"opening a list must not move its own select");
-  assert.ok((await list.boundingBox()).y>=own.y+own.height,"the list opens below its select");
-  await select.press("Escape");
-  const policyOwn=await policy.boundingBox();
-  await policy.click();
-  await page.getByRole("listbox",{name:"新会话切换授权选项"}).waitFor();await settled();
-  assert.deepEqual(await select.boundingBox(),own,"the switch-policy list must not move the allocation select");
-  assert.deepEqual(await policy.boundingBox(),policyOwn);
-  await policy.press("Escape");
-  await select.click();
-  await select.press("End");await select.press("Enter");
+  const menu=page.getByRole("menu",{name:"新会话分配",exact:true});
+  await menu.getByRole("menuitemradio",{name:"均衡分配",exact:true,checked:true}).waitFor();
+  await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-checked")==="true");
+  await page.keyboard.press("ArrowDown");await page.keyboard.press("Enter");
+  await menu.getByRole("menuitemradio",{name:"按列表顺序优先",exact:true,checked:true}).waitFor();
   assert.equal(scheduling.mode,"sequential");
-  // 账号优先顺序: 「上移」 raises 账号 B above 账号 A.
-  await page.getByRole("button",{name:/^提高 .*账号 B 的优先级$/}).click();
-  await page.waitForFunction(()=>/1\. .*账号 B/.test(document.querySelector(".claude-account-order")?.innerText || ""));
+  await menu.getByRole("menuitem",{name:"提高 账号 B 的优先级",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector("article.claude-profile")?.getAttribute("aria-label")==="账号 B");
   assert.equal(profiles[0].id,"b");
-  await policy.click();await page.getByRole("option",{name:"自动换账号继续",exact:true}).click();
+  await menu.getByRole("menuitemradio",{name:"自动换账号继续",exact:true}).click();
+  await menu.getByRole("menuitemradio",{name:"自动换账号继续",exact:true,checked:true}).waitFor();
   assert.equal(scheduling.switch_policy,"allow");
+  // Only one toolbar menu at a time: 添加账号 closes 均衡分配.
+  await page.getByRole("button",{name:"添加账号",exact:true}).click();
+  const add=page.getByRole("menu",{name:"添加账号",exact:true});
+  await add.waitFor();
+  assert.equal(await page.getByRole("menu").count(),1);
+  await add.getByRole("menuitemradio",{name:"跟随环境出口",exact:true,checked:true}).waitFor();
+  await add.getByRole("menuitemradio",{name:"测试节点",exact:true}).click();
+  await add.getByRole("menuitem",{name:"开始授权",exact:true}).click();
+  await page.getByText("正在等待 Claude 授权…").waitFor();
+  assert.equal(await page.getByRole("menu").count(),0);
+  assert.deepEqual(starts,[{kind:"claude-login",background_login:true,login_proxy_node:"fixture-node"}]);
+  await page.getByRole("button",{name:"顺序优先",exact:true}).click();
+  await menu.waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("menu").count(),0);
   const accountA = page.getByRole("article",{name:"账号 A",exact:true});
   await accountA.getByRole("button",{name:"设置",exact:true}).click();
   await accountA.getByRole("textbox",{name:"账号 A 的接续分组"}).fill("本人账号");
@@ -104,5 +110,5 @@ try{
   assert.ok(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await phone.screenshot({path:fileURLToPath(new URL("session-account-phone.png",out))});
   assert.deepEqual(errors,[]);assert.deepEqual(phoneErrors,[]);
-  console.log("Scheduling: inline mouse/keyboard selection, ordering, group persistence, session authorization and explicit mobile switch passed.");
+  console.log("Scheduling: menu mouse/keyboard selection, one menu at a time, add-account exit, ordering, group persistence, session authorization and explicit mobile switch passed.");
 }finally{await browser.close();}

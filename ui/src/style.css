@@ -2253,47 +2253,11 @@ svg {
   color: var(--muted);
   cursor: progress;
 }
-.terminal-create-menu {
-  position: static;
-  width: min(100%, 184px);
-  min-width: 0;
-  margin: 3px 0;
-  box-shadow: none;
-}
-.terminal-create-form {
-  display: grid;
-  width: min(100%, 272px);
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--paper);
-}
-.terminal-create-form > label:first-child {display:grid;gap:4px;}
-.terminal-create-form > small {color:var(--muted);}
-.sidebar-project > .terminal-create-menu { margin-inline-start: auto; }
-/* In a pane header the menu floats over the page instead of growing the
-   header and pushing the terminal or page down. */
-.chrome > .terminal-create-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  inset-inline-end: 8px;
-  z-index: 16;
-  margin: 0;
-  box-shadow: var(--shadow-md);
-}
-.terminal-create-menu button {
-  gap: 10px;
-  white-space: nowrap;
-}
-.terminal-create-menu button:hover,
-.terminal-create-menu button:focus-visible {
-  background: var(--hover);
-}
-.terminal-create-menu svg {
-  color: var(--muted);
-  flex: none;
-}
+/* 新建终端: a popup-menu (popup-menu.css) under the button that opened it. */
+.terminal-create-popup { min-width: 196px; }
+.terminal-create-menu { display: grid; gap: 1px; }
+.terminal-create-form { gap: 0; }
+.terminal-create-form .popup-menu-footer { margin-top: 2px; padding-top: 4px; border-top: 0; }
 .terminal-limit-note {
   margin: 0;
   padding: 6px 10px 8px;
