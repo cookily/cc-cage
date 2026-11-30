@@ -3,6 +3,7 @@ package workbench
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -145,5 +146,26 @@ func TestDiagnosticMergeRejectsPathsOutsideFixedExport(t *testing.T) {
 		if _, err := diagnosticBundleWithDesktop(input.Bytes(), t.TempDir()); err == nil {
 			t.Fatalf("untrusted ZIP entry accepted: %q", name)
 		}
+	}
+}
+
+type failingDiagnosticBody struct{}
+
+func (failingDiagnosticBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (failingDiagnosticBody) Close() error             { return nil }
+
+// A link that drops mid-body stays a connection failure (502 in the
+// gateway); only a bundle the merge refuses is reported with its reason.
+func TestDiagnosticMergeErrorsKeepLinkFailuresSeparate(t *testing.T) {
+	s := &Server{profile: t.TempDir()}
+	request := &http.Request{URL: &url.URL{Path: "/api/diagnostics/export"}}
+	err := s.addDesktopDiagnosticResponse(&http.Response{Body: failingDiagnosticBody{}, Header: make(http.Header), Request: request})
+	var merge diagnosticMergeError
+	if err == nil || errors.As(err, &merge) {
+		t.Fatalf("read failure = %v, want a plain error", err)
+	}
+	err = s.addDesktopDiagnosticResponse(&http.Response{Body: io.NopCloser(strings.NewReader("not a zip")), Header: make(http.Header), Request: request})
+	if !errors.As(err, &merge) {
+		t.Fatalf("invalid bundle = %v, want a merge error", err)
 	}
 }

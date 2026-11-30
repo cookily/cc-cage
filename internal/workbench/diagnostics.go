@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/sylvinus/agent-vm/internal/diagnostics"
@@ -177,9 +178,10 @@ func exportDiagnostics(configPath, connectionID, destination string, agentLocal 
 		defer response.Body.Close()
 		if response.StatusCode != 200 {
 			// The backend names what failed; a generic line hid a merge
-			// failure behind "reopen Cage lite", which could not help.
+			// failure behind "reopen Cage lite", which could not help. Only
+			// Cage's own reasons are shown; raw Go or HTTP text is not.
 			detail, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
-			if reason, _, _ := strings.Cut(strings.TrimSpace(string(detail)), "\n"); reason != "" && utf8.ValidString(reason) {
+			if reason, _, _ := strings.Cut(strings.TrimSpace(string(detail)), "\n"); utf8.ValidString(reason) && strings.ContainsFunc(reason, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
 				return fmt.Errorf("导出诊断包失败：%s", strings.TrimSpace(reason))
 			}
 			return errors.New("诊断包导出未完成，请重新打开 Cage lite 后重试")

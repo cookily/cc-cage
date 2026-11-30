@@ -83,14 +83,14 @@ func (s *Server) addDesktopDiagnosticResponse(response *http.Response) error {
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxDiagnosticBundle+1))
 	response.Body.Close()
 	if err != nil {
-		return err
+		return err // The link dropped: the gateway reports it as one.
 	}
 	if int64(len(data)) > MaxDiagnosticBundle {
-		return errors.New("诊断包超过允许大小")
+		return diagnosticMergeError{errors.New("诊断包超过允许大小")}
 	}
 	data, err = diagnosticBundleWithDesktop(data, s.profile)
 	if err != nil {
-		return err
+		return diagnosticMergeError{err}
 	}
 	response.Body = io.NopCloser(bytes.NewReader(data))
 	response.ContentLength = int64(len(data))

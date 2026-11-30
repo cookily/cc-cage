@@ -354,10 +354,7 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 			response.Header.Del("Access-Control-Allow-Origin")
 			response.Header.Set("X-Content-Type-Options", "nosniff")
 			if response.StatusCode == http.StatusOK && response.Request.URL.Path == "/api/diagnostics/export" && strings.HasPrefix(response.Header.Get("Content-Type"), "application/zip") {
-				if err := s.addDesktopDiagnosticResponse(response); err != nil {
-					return diagnosticMergeError{err}
-				}
-				return nil
+				return s.addDesktopDiagnosticResponse(response)
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {
 				return errors.New("remote redirects are refused")
