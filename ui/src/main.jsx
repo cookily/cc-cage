@@ -2012,7 +2012,7 @@ function App() {
   return (
     <SafetyChecklistContext.Provider value={() => setSafetyOpen(true)}>
     <div className={`app ${sidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-      <TitleBar home={!managementPage && showHome} sidebarWidth={sidebarCollapsed ? 0 : shownSidebarWidth}
+      <TitleBar home={!managementPage && showHome} sidebarWidth={sidebarCollapsed ? 0 : shownSidebarWidth} settingsOpen={settingsOpen}
         onHome={() => { setManagementPage(""); setDesktopOpen(false); setHome(true); }}
         collapsed={sidebarCollapsed} onToggleSidebar={() => persist("cage-sidebar-collapsed", !sidebarCollapsed, setSidebarCollapsed)} />
       <div

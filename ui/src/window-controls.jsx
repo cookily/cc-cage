@@ -21,7 +21,7 @@ function windowCommand(operation) {
   Promise.resolve(native.postMessage({ action: "windowControl", operation })).catch(() => {});
 }
 
-export function TitleBar({ home, onHome, collapsed, onToggleSidebar, sidebarWidth }) {
+export function TitleBar({ home, onHome, collapsed, onToggleSidebar, sidebarWidth, settingsOpen }) {
   const tr = useTranslation();
   const enabled = customWindowFrame();
   const [maximized, setMaximized] = useState(false);
@@ -38,7 +38,10 @@ export function TitleBar({ home, onHome, collapsed, onToggleSidebar, sidebarWidt
   // Dragging, double-click to maximize and the right-click system menu come
   // from WebView2 itself (app-region: drag), as on a system title bar.
   return <header className="titlebar" style={sidebarWidth ? { "--sidebar-width": `${sidebarWidth}px` } : undefined}>
-    <div className={`titlebar-start${collapsed ? " collapsed" : ""}`}>
+    {/* While settings is open its own ‹ and 设置 are drawn into this slot
+        (settings.jsx); the workbench's logo row steps aside. */}
+    <div id="titlebar-slot" className="titlebar-slot" />
+    {!settingsOpen && <div className={`titlebar-start${collapsed ? " collapsed" : ""}`}>
       <button type="button" className={`sidebar-brand titlebar-brand ${home ? "selected" : ""}`} onClick={onHome}
         aria-label={tr("工作台")} aria-current={home ? "page" : undefined} title={tr("工作台")}>
         <CageLogo className="brand-logo" />
@@ -48,7 +51,7 @@ export function TitleBar({ home, onHome, collapsed, onToggleSidebar, sidebarWidt
         aria-label={collapsed ? tr("展开侧栏") : tr("收起侧栏")} title={collapsed ? tr("展开侧栏") : tr("收起侧栏")}>
         {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
       </button>
-    </div>
+    </div>}
     <div className="titlebar-drag" />
     <div className="window-controls" role="group" aria-label={tr("窗口")}>
       <button type="button" aria-label={tr("最小化")} title={tr("最小化")} onClick={() => windowCommand("minimize")}>

@@ -8,6 +8,7 @@ import { LanguageSettings } from "./language-settings";
 import { clientKeyboard, isRemoteClient, saveClientKeyboard } from "./client-context.mjs";
 import { shortcut, usesControl } from "./platform.mjs";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bell,
   ChevronDown,
@@ -16,7 +17,7 @@ import {
   FolderOpen,
   Check,
   RotateCcw,
-  ArrowLeft,
+  ChevronLeft,
   Settings,
   SlidersHorizontal,
   Palette,
@@ -394,19 +395,25 @@ export function SettingsPanel({
       previous?.focus?.();
     };
   }, []);
+  // ‹ and 设置. With the Windows App's own title bar they sit in its slot, as
+  // the workbench's logo row does; the same button keeps focus and handler.
+  const settingsHeading = <>
+    <button
+      id="settings-back"
+      className="back-to-workspace"
+      aria-label={tr("返回工作台")}
+      title={tr("返回工作台")}
+      onClick={close}
+    >
+      <ChevronLeft size={20} />
+    </button>
+    <h2>{tr("设置")}</h2>
+  </>;
+  const titleSlot = document.documentElement.dataset.windowFrame === "custom" ? document.getElementById("titlebar-slot") : null;
   return (
     <section className="settings-page" aria-label={tr("设置")}>
       <aside ref={sidebar} className="settings-sidebar">
-        <button
-          id="settings-back"
-          className="back-to-workspace"
-          aria-label={tr("返回工作台")}
-          title={tr("返回工作台")}
-          onClick={close}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h2>{tr("设置")}</h2>
+        {titleSlot ? createPortal(<div className="titlebar-settings">{settingsHeading}</div>, titleSlot) : settingsHeading}
         <nav aria-label={tr("设置分组")}>
           {sectionGroups.map((group, groupIndex) => (
             <div className="settings-nav-group" key={groupIndex}>
