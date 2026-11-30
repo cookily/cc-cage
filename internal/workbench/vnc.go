@@ -43,7 +43,7 @@ func (s *Server) vnc(w http.ResponseWriter, r *http.Request) {
 		}
 		address = state.VNCAddress
 	}
-	remote, e := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(r.Context(), "tcp", address)
+	remote, e := (&net.Dialer{Timeout: 6 * time.Second}).DialContext(r.Context(), "tcp", address)
 	if e != nil {
 		http.Error(w, "画面连接暂时不可用", 502)
 		return
@@ -120,7 +120,7 @@ func (s *Server) streamVNC(w http.ResponseWriter, r *http.Request, reader io.Rea
 			}
 			// Allow short input bursts to drain. A stalled guest still has a
 			// bounded queue and cannot hide a client disconnect indefinitely.
-			timer := time.NewTimer(time.Second)
+			timer := time.NewTimer(3 * time.Second)
 			select {
 			case input <- b:
 				timer.Stop()

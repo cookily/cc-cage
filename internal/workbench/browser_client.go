@@ -29,9 +29,15 @@ type browserClient struct {
 func newBrowserClient(parent context.Context) *browserClient {
 	ctx, cancel := context.WithCancel(parent)
 	return &browserClient{ctx: ctx, cancel: cancel, http: &http.Client{
-		Transport:     &http.Transport{Proxy: nil, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 4, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext},
+		Transport:     &http.Transport{Proxy: nil, IdleConnTimeout: 90 * time.Second, MaxIdleConnsPerHost: 4, DialContext: (&net.Dialer{Timeout: 8 * time.Second}).DialContext},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") },
 	}}
+}
+
+func (c *browserClient) closeIdle() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
 }
 
 func (c *browserClient) close() {

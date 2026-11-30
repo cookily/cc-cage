@@ -163,3 +163,7 @@ func (s *Server) closeService() error {
 func (s *Server) controlContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(s.lifetimeContext(), 5*time.Second)
 }
+
+func (s *Server) attachContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(s.lifetimeContext(), 15*time.Second)
+}

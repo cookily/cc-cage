@@ -20,13 +20,13 @@ var guestSessionServer string
 
 const (
 	guestSessionReady   = "CAGE-GUEST-SESSION 1"
-	guestSessionIdle    = 30 * time.Second
-	guestSessionRetry   = 30 * time.Second
-	guestSessionStartup = 5 * time.Second
+	guestSessionIdle    = 120 * time.Second
+	guestSessionRetry   = 5 * time.Second
+	guestSessionStartup = 10 * time.Second
 	// guestSessionTimeouts consecutive timed-out requests, with no reply in
 	// between, mark the transport as stalled: the connection is closed and
 	// callers use connections of their own until guestSessionRetry passes.
-	guestSessionTimeouts = 2
+	guestSessionTimeouts = 3
 )
 
 // guestSessionOutputMaximum matches OUTPUT_MAXIMUM in guest-session.py.

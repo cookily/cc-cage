@@ -128,7 +128,7 @@ func (s *Server) attach() error {
 	if err := s.requireCurrentLinuxTransferMount(); err != nil {
 		return err
 	}
-	ctx, cancel := s.controlContext()
+	ctx, cancel := s.attachContext()
 	defer cancel()
 	if containerenv.Configured(s.profile) {
 		environment, err := containerenv.Load(s.profile)
@@ -184,6 +184,7 @@ func (s *Server) attach() error {
 		}
 		return err
 	}
+	s.closeIdleBrowserConnections()
 	if _, err = s.guestAPI(ctx, credentials.Token, "GET", "/health", nil); err != nil {
 		return err
 	}
@@ -211,11 +212,46 @@ func (s *Server) attach() error {
 	s.browserViews.background(s.changeBrowserVisibility)
 	return nil
 }
+const monitorHealthFailureThreshold = 2
+
+func (s *Server) checkEnvironmentHealth(token string) error {
+	ctx, cancel := s.controlContext()
+	_, err := s.guestAPI(ctx, token, "GET", "/health", nil)
+	cancel()
+	if err == nil {
+		return nil
+	}
+	// A pooled SSH -W tunnel can go stale silently after host sleep/wake or
+	// QEMU/AV stalls on Windows. Flush idle connections and retry once on a
+	// fresh tunnel before counting the tick as failed.
+	s.closeIdleBrowserConnections()
+	retryCtx, retryCancel := s.controlContext()
+	defer retryCancel()
+	_, err = s.guestAPI(retryCtx, token, "GET", "/health", nil)
+	return err
+}
+
+func (s *Server) monitorHealthTick(token string, healthFailures *int) {
+	if err := s.checkEnvironmentHealth(token); err != nil {
+		*healthFailures++
+		if *healthFailures >= monitorHealthFailureThreshold || !s.vmRunning() {
+			s.mu.Lock()
+			s.ready = false
+			s.mu.Unlock()
+			*healthFailures = 0
+		}
+		return
+	}
+	*healthFailures = 0
+	s.ensureHostTools()
+}
+
 func (s *Server) monitor(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	skipped := 0
 	var accountsChecked, historySynced time.Time
+	healthFailures := 0
 	for ctx.Err() == nil {
 		// One read misjudged as a sign-out or another account used to stay
 		// until the account panel was opened; recheck in the background.
@@ -241,18 +277,10 @@ func (s *Server) monitor(ctx context.Context) {
 				token := s.credentials.Token
 				s.mu.Unlock()
 				if !ready {
+					healthFailures = 0
 					_ = s.attach()
 				} else {
-					ctx, cancel := s.controlContext()
-					_, err := s.guestAPI(ctx, token, "GET", "/health", nil)
-					cancel()
-					if err != nil {
-						s.mu.Lock()
-						s.ready = false
-						s.mu.Unlock()
-					} else {
-						s.ensureHostTools()
-					}
+					s.monitorHealthTick(token, &healthFailures)
 				}
 				timing.stage("environment_health")
 			} else {

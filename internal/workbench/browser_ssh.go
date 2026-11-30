@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"time"
 )
 
 // Browser control goes through this instance's authenticated SSH connection.
@@ -15,6 +16,7 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 	}
 	processContext, cancel := context.WithCancel(lifetime)
 	cmd := s.sshCommand(processContext, "-T", "-W", "127.0.0.1:18500", s.sshTarget())
+	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -27,14 +29,12 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 		return nil, err
 	}
 	local, remote := net.Pipe()
-	conn := &browserSSHConnection{Conn: local, cancel: cancel}
+	conn := &browserSSHConnection{Conn: local, cancel: cancel, closers: []io.Closer{input, output}}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	if err := cmd.Start(); err != nil {
 		conn.Close()
 		remote.Close()
-		input.Close()
-		output.Close()
 		return nil, err
 	}
 	written := make(chan struct{})
@@ -59,11 +59,17 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 
 type browserSSHConnection struct {
 	net.Conn
-	cancel context.CancelFunc
-	once   sync.Once
+	cancel  context.CancelFunc
+	closers []io.Closer
+	once    sync.Once
 }
 
 func (c *browserSSHConnection) Close() error {
-	c.once.Do(c.cancel)
+	c.once.Do(func() {
+		c.cancel()
+		for _, closer := range c.closers {
+			_ = closer.Close()
+		}
+	})
 	return c.Conn.Close()
 }

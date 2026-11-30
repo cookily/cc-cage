@@ -110,6 +110,13 @@ func (s *Server) browserClient() *browserClient {
 	return s.browserControl
 }
 
+func (s *Server) closeIdleBrowserConnections() {
+	s.mu.Lock()
+	client := s.browserControl
+	s.mu.Unlock()
+	client.closeIdle()
+}
+
 func (s *Server) guestAPI(ctx context.Context, token, method, path string, body []byte) ([]byte, error) {
 	return s.browserClient().request(ctx, token, method, path, body)
 }

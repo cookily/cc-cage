@@ -1147,6 +1147,15 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 	}
 	if issue == "" {
 		browser, e := s.browserObservation(ctx, cfg, false)
+		if e != nil {
+			s.closeIdleBrowserConnections()
+			timing.stage("browser_settings_retry")
+			select {
+			case <-ctx.Done():
+			case <-time.After(guestProbeRetryDelay):
+				browser, e = s.browserObservation(ctx, cfg, false)
+			}
+		}
 		timing.stage("browser_settings")
 		if e != nil {
 			issue = "浏览器时区或语言的运行状态无法确认，请重新检测"
