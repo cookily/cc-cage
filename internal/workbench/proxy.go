@@ -69,24 +69,83 @@ type proxyInput struct {
 // in use (user, 2026-12-01: an update must not cut off what is running). The
 // download waits in memory, like pendingProxyRefresh, and is applied once
 // the core carries no connection, or at once when the network is not open.
+// updated is the source's last update when it was put off: any update since
+// (by hand, Ferry's, a confirmed one) makes this download stale.
 type deferredProxyRefresh struct {
 	sourceID, sourceURL string
+	updated             time.Time
 	data                []byte
 	usage               string
 	fetched             time.Time
 }
 
-// proxyCarriesConnections says the running core has a connection open. An
-// unanswered question counts as in use: the health check deals with a core
-// that does not answer. Tests replace it.
+// proxyCarriesConnections says the running core has a connection open. A
+// core that does not answer carries none worth waiting for: the update goes
+// in. Tests replace it.
 var proxyCarriesConnections = func(ctx context.Context, profile string) bool {
 	var reply struct {
 		Connections []json.RawMessage `json:"connections"`
 	}
 	if err := managedproxy.API(ctx, profile, "GET", "/connections", nil, &reply); err != nil {
-		return true
+		return false
 	}
 	return len(reply.Connections) > 0
+}
+
+// refreshChangesNodesInUse says an update changes a node something uses
+// now: a fixed hop of the environment's route, its exit (Ferry moving the
+// route to a new exit, say), or an account's exit or 前置. Such an update is
+// not put off, even while the core is busy: the old node may be gone. The
+// candidates of an auto 前置 may wait; its group fails over by itself.
+func (s *Server) refreshChangesNodesInUse(next managedproxy.Store) bool {
+	saved, err := managedproxy.Load(s.profile)
+	if err != nil {
+		return true
+	}
+	fixed := func(p managedproxy.Store) ([]string, error) {
+		hops, err := p.ResolveRoute()
+		ids := make([]string, len(hops))
+		for i, hop := range hops {
+			ids[i] = hop.NodeID
+			if hop.Relay != nil {
+				ids[i] = "group:" + hop.GroupName
+			}
+		}
+		return ids, err
+	}
+	before, err := fixed(saved)
+	if err != nil {
+		return true
+	}
+	after, err := fixed(next)
+	if err != nil || !slices.Equal(before, after) {
+		return true
+	}
+	used := slices.Clone(before)
+	if list, err := s.loadClaudeAccounts(); err == nil {
+		for _, a := range list.Accounts {
+			used = append(used, a.ProxyNodeID, a.ProxyViaID)
+		}
+		used = append(used, list.PendingProxyNode, list.PendingProxyVia)
+	}
+	for _, id := range used {
+		if id == "" || strings.HasPrefix(id, "group:") {
+			continue
+		}
+		old, had := saved.Find(id)
+		now, has := next.Find(id)
+		if had != has {
+			return true
+		}
+		// Compared as stored: a saved config reads numbers back as float64,
+		// a downloaded one has them as int.
+		before, err1 := json.Marshal(old.Config)
+		after, err2 := json.Marshal(now.Config)
+		if had && (err1 != nil || err2 != nil || !bytes.Equal(before, after)) {
+			return true
+		}
+	}
+	return false
 }
 
 // proxyInUse says applying new nodes now would cut something off: the
@@ -607,7 +666,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 					}
 				}()
 			} else if in.deferred != nil {
-				if in.deferred.sourceID != src.ID || in.deferred.sourceURL != src.URL {
+				if in.deferred.sourceID != src.ID || in.deferred.sourceURL != src.URL || !in.deferred.updated.Equal(src.Updated) {
 					return errors.New("订阅来源已变更，请重新更新")
 				}
 				data, usage = in.deferred.data, in.deferred.usage
@@ -761,9 +820,17 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				s.setMessage("订阅已更新，节点没有变化")
 				return nil
 			}
-			if in.scheduled && s.proxyInUse() {
+			if in.scheduled && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
 				src := p.Sources[index]
-				s.deferredProxyRefresh = &deferredProxyRefresh{sourceID: src.ID, sourceURL: src.URL, data: refreshData, usage: refreshUsage, fetched: time.Now()}
+				d := &deferredProxyRefresh{sourceID: src.ID, sourceURL: src.URL, data: refreshData, usage: refreshUsage, fetched: time.Now()}
+				if saved, err := managedproxy.Load(s.profile); err == nil {
+					for _, old := range saved.Sources {
+						if old.ID == src.ID {
+							d.updated = old.Updated
+						}
+					}
+				}
+				s.deferredProxyRefresh = d
 				s.setMessage("订阅有更新，空闲时应用")
 				diagnostics.Log("info", "proxy", "subscription update deferred until the core is idle")
 				return nil
@@ -1160,10 +1227,20 @@ func (s *Server) refreshProxySubscriptions() {
 	if err != nil {
 		return
 	}
+	// An account route an earlier job kept from applying goes in first.
+	if s.accountRoutesPending.Swap(false) {
+		if _, err := s.submitJob("proxy", s.applyAccountRoutes); err != nil {
+			s.accountRoutesPending.Store(true)
+		}
+		return
+	}
 	// A put-off update goes in once nothing would be cut off. Until then no
-	// other subscription is downloaded; a newer download replaces it.
+	// other subscription is downloaded; a newer download replaces it. An
+	// update of the source since (by hand, Ferry's) makes it stale.
 	if d := s.deferredProxyRefresh; d != nil {
-		index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool { return src.ID == d.sourceID && src.URL == d.sourceURL })
+		index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool {
+			return src.ID == d.sourceID && src.URL == d.sourceURL && src.Updated.Equal(d.updated)
+		})
 		if index < 0 {
 			s.deferredProxyRefresh = nil
 		} else if time.Since(d.fetched) < time.Duration(max(p.Sources[index].Interval, 1))*time.Hour {

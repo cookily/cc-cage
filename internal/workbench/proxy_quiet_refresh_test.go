@@ -93,8 +93,11 @@ func TestScheduledRefreshWithSameNodesKeepsTheCore(t *testing.T) {
 	}
 }
 
+// The route's own node (qa) stays; a node nothing uses comes and goes.
+const spareNodeAdded = `proxies: [{name: qa, type: socks5, server: 192.0.2.1, port: 1}, {name: spare, type: socks5, server: 192.0.2.2, port: 1}]`
+
 func TestScheduledRefreshWaitsUntilTheCoreIsIdle(t *testing.T) {
-	s, gate, starts, busy := quietRefreshServer(t, `proxies: [{name: qa, type: socks5, server: 192.0.2.1, port: 1, password: rotated-test-value}]`)
+	s, gate, starts, busy := quietRefreshServer(t, spareNodeAdded)
 	runScheduledRefresh(t, s)
 	if *starts != 0 || gate.Status().Mode != cage.GateOpen {
 		t.Fatal("a scheduled update cut off the network in use")
@@ -125,8 +128,41 @@ func TestScheduledRefreshWaitsUntilTheCoreIsIdle(t *testing.T) {
 		t.Fatal("the applied update stayed pending")
 	}
 	p, _ := managedproxy.Load(s.profile)
-	if p.Revision == "test-revision" || p.Sources[0].Nodes[0].Config["password"] != "rotated-test-value" {
+	if p.Revision == "test-revision" || len(p.Sources[0].Nodes) != 2 {
 		t.Fatal("the deferred nodes were not applied")
+	}
+}
+
+// A change to a node in use (here the environment's exit) does not wait: the
+// old node may be gone.
+func TestScheduledRefreshOfANodeInUseAppliesAtOnce(t *testing.T) {
+	s, _, starts, _ := quietRefreshServer(t, `proxies: [{name: qa, type: socks5, server: 192.0.2.1, port: 1, password: rotated-test-value}]`)
+	runScheduledRefresh(t, s)
+	if *starts != 1 || s.deferredProxyRefresh != nil {
+		t.Fatalf("a changed exit waited for the core to be idle: %d core starts", *starts)
+	}
+}
+
+// An update of the source since the download was put off (by hand, say)
+// makes it stale: it is dropped, never applied over the newer nodes.
+func TestPutOffUpdateIsDroppedAfterANewerOne(t *testing.T) {
+	s, _, starts, busy := quietRefreshServer(t, spareNodeAdded)
+	runScheduledRefresh(t, s)
+	if s.deferredProxyRefresh == nil {
+		t.Fatal("not put off")
+	}
+	p, _ := managedproxy.Load(s.profile)
+	p.Sources[0].Updated = time.Now()
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	*busy = false
+	runScheduledRefresh(t, s)
+	if *starts != 0 || s.deferredProxyRefresh != nil {
+		t.Fatalf("a stale download was applied: %d core starts", *starts)
+	}
+	if p, _ := managedproxy.Load(s.profile); len(p.Sources[0].Nodes) != 1 {
+		t.Fatal("the stale download replaced the newer nodes")
 	}
 }
 

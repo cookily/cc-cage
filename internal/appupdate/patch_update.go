@@ -13,10 +13,16 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
-// stageName is the patched folder in the download task directory; the
-// native App passes it to the update installer and removes it with that
-// directory.
-const stageName = "stage"
+// stageName is the patched folder in the patch's download task directory
+// (patchJob); the native App passes it to the update installer and removes
+// it with that directory.
+const (
+	stageName = "stage"
+	patchJob  = "download-patch"
+	// patchSkip names the release whose patch did not apply here: its next
+	// attempts go straight to the full installer.
+	patchSkip = "patch-skip.txt"
+)
 
 const installIdentity = "io.github.lee-xeo.claude-cage"
 
@@ -44,13 +50,17 @@ func fetchPatch(ctx context.Context, client *http.Client, configPath string, c c
 	if err != nil {
 		return state, err
 	}
+	skip := filepath.Join(filepath.Dir(configPath), "updates", patchSkip)
+	if data, err := os.ReadFile(skip); err == nil && strings.TrimSpace(string(data)) == c.Version {
+		return state, errors.New("the patch of this release did not apply here before")
+	}
 	metadata, cancel := context.WithTimeout(ctx, metadataTimeout)
 	patchDigest, updaterDigest, err := patchDigests(metadata, client, c)
 	cancel()
 	if err != nil {
 		return state, err
 	}
-	job, err := updateJob(configPath)
+	job, err := updateJob(configPath, patchJob)
 	if err != nil {
 		return state, err
 	}
@@ -84,6 +94,10 @@ func fetchPatch(ctx context.Context, client *http.Client, configPath string, c c
 	_ = os.Remove(archive)
 	if err != nil {
 		_ = os.Remove(updater)
+		// Its digest was right: the same patch fails the same way again.
+		if ctx.Err() == nil {
+			_ = os.WriteFile(skip, []byte(c.Version), 0o600)
+		}
 		return state, err
 	}
 	state.Phase, state.Message, state.ArchivePath, state.SHA256, state.StagePath = "downloaded", "下载摘要已校验，正在验证应用", updater, updaterDigest, stage

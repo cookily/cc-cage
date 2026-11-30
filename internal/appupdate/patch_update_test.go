@@ -102,7 +102,7 @@ func TestPatchUpdateStagesTheNewFolderBesideTheUpdater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := filepath.Join(filepath.Dir(configPath), "updates", "download-resume")
+	job := filepath.Join(filepath.Dir(configPath), "updates", patchJob)
 	if state.Phase != "downloaded" || state.ArchivePath != filepath.Join(job, "Cage-setup.exe") || state.StagePath != filepath.Join(job, stageName) {
 		t.Fatalf("%+v", state)
 	}
@@ -119,8 +119,14 @@ func TestPatchUpdateStagesTheNewFolderBesideTheUpdater(t *testing.T) {
 		t.Fatalf("phases %v", phases)
 	}
 
+	// A partial full installer beside it is left alone.
+	full := filepath.Join(filepath.Dir(configPath), "updates", "download-resume")
+	os.MkdirAll(full, 0o700)
+	partial := filepath.Join(full, "Cage-setup.exe."+strings.Repeat("b", 16)+".part")
+	os.WriteFile(partial, []byte("300 of 400 MB"), 0o600)
+
 	// An installation that is not the patch's old version: no stage, no
-	// updater left for the full installer to be confused with.
+	// updater left behind, and the next attempt skips the patch.
 	os.WriteFile(filepath.Join(oldDir, "Cage.exe"), []byte("changed"), 0o600)
 	if _, err := fetchPatch(context.Background(), client, configPath, c, State{}, func(State) {}); err == nil {
 		t.Fatal("patched a different installation")
@@ -129,5 +135,16 @@ func TestPatchUpdateStagesTheNewFolderBesideTheUpdater(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(job, left)); !os.IsNotExist(err) {
 			t.Errorf("%s left behind", left)
 		}
+	}
+	if _, err := os.Stat(partial); err != nil {
+		t.Fatal("the full installer's partial download was removed")
+	}
+	downloads := 0
+	counting := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		downloads++
+		return client.Transport.RoundTrip(r)
+	})}
+	if _, err := fetchPatch(context.Background(), counting, configPath, c, State{}, func(State) {}); err == nil || downloads != 0 {
+		t.Fatalf("the patch that did not apply was tried again: %v, %d downloads", err, downloads)
 	}
 }

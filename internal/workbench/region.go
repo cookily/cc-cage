@@ -51,7 +51,8 @@ func accountRegionOverrides(profile, nodeID string, preferences Preferences) (tz
 	}
 	if country == "" {
 		if store, err := managedproxy.Load(profile); err == nil {
-			if policy, ok := store.ExitPolicies[nodeID]; ok {
+			// A route through a chosen 前置 has its exit's policy.
+			if policy, ok := store.ExitPolicies[store.AccountExit(nodeID)]; ok {
 				country = strings.ToUpper(strings.TrimSpace(policy.CountryCode))
 			}
 		}

@@ -593,7 +593,9 @@ func (s *Server) setLoginDraftNode(id, node, via string) error {
 	if err := s.saveClaudeAccounts(list); err != nil {
 		return err
 	}
-	s.applyAccountRouteSoon(managedproxy.AccountRouteID(node, via))
+	if node != "" {
+		s.applyAccountRoutesSoon()
+	}
 	return nil
 }
 
@@ -621,12 +623,16 @@ func (s *Server) accountRoutes(p managedproxy.Store) ([]string, []managedproxy.A
 			vias = append(vias, v)
 		}
 	}
-	if list, err := s.loadClaudeAccounts(); err == nil {
-		for _, a := range list.Accounts {
-			add(a.ProxyNodeID, a.ProxyViaID)
-		}
-		add(list.PendingProxyNode, list.PendingProxyVia)
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		// Not readable now: keep the pairs of the last apply rather than
+		// dropping every chosen 前置 from the core.
+		return s.ferryRelaySources(p), p.AccountVias
 	}
+	for _, a := range list.Accounts {
+		add(a.ProxyNodeID, a.ProxyViaID)
+	}
+	add(list.PendingProxyNode, list.PendingProxyVia)
 	return s.ferryRelaySources(p), vias
 }
 
@@ -638,10 +644,11 @@ func (s *Server) ferryRelaySources(p managedproxy.Store) []string {
 	return nil
 }
 
-// accountRouteApplied says the running core has the account's route as the
+// accountRouteApplied says the running core has this account route as the
 // store would render it now: a chosen 前置 registered, a Ferry exit going
-// through the environment's. Otherwise an apply starts and the account is
-// asked to wait for it, rather than going out another way.
+// through the environment's 前置. Otherwise an apply starts (or waits for the
+// job running now) and the account is asked to wait for it, rather than going
+// out another way. Other accounts' routes do not matter here.
 func (s *Server) accountRouteApplied(route string) error {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
@@ -651,30 +658,60 @@ func (s *Server) accountRouteApplied(route string) error {
 	if err != nil {
 		return nil // the gate reports a route that is not applied
 	}
-	ferry := s.ferryRelaySources(p)
-	if p.HasAccountRoute(route) && slices.Equal(p.ViaRelaySources, ferry) {
+	want := p
+	want.ViaRelaySources = s.ferryRelaySources(p)
+	exit := p.AccountExit(route)
+	if p.HasAccountRoute(route) && p.RelayedNode(exit) == want.RelayedNode(exit) {
 		return nil
 	}
-	s.applyAccountRouteSoon(route)
+	s.applyAccountRoutesSoon()
 	return managedproxy.ErrAccountViaNotApplied
 }
 
-// applyAccountRouteSoon applies the store again (the core restarts, as for a
-// change of the environment's route) when the running core lacks the route.
-// A job running now keeps it from starting; the next use of the account asks
-// again.
-func (s *Server) applyAccountRouteSoon(route string) {
+// accountRoutesStale says the running core lacks an account route the
+// store would render now (accountRoutes).
+func (s *Server) accountRoutesStale() bool {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
-		return
+		return false
 	}
 	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
-	if err != nil || p.HasAccountRoute(route) && slices.Equal(p.ViaRelaySources, s.ferryRelaySources(p)) {
+	if err != nil {
+		return false // nothing applied: the next apply renders them
+	}
+	ferry, vias := s.accountRoutes(p)
+	if !slices.Equal(p.ViaRelaySources, ferry) {
+		return true
+	}
+	for _, v := range vias {
+		if !slices.Contains(p.AccountVias, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyAccountRoutesSoon applies the store again (the core restarts, as for a
+// change of the environment's route) when the running core lacks an account
+// route. While another job runs (an account's Desktop starting, say) it is
+// queued, and the network monitor starts it once that job ends
+// (refreshProxySubscriptions).
+func (s *Server) applyAccountRoutesSoon() {
+	if !s.accountRoutesStale() {
 		return
 	}
-	_, _ = s.submitJob("proxy", func() error {
-		return proxyActionFailure("restart", s.changeProxy("restart", proxyInput{}, nil))
-	})
+	if _, err := s.submitJob("proxy", s.applyAccountRoutes); err != nil {
+		s.accountRoutesPending.Store(true)
+	}
+}
+
+// applyAccountRoutes is the job: a restart of the core with every account
+// route, unless an apply since did it.
+func (s *Server) applyAccountRoutes() error {
+	if !s.accountRoutesStale() {
+		return nil
+	}
+	return proxyActionFailure("restart", s.changeProxy("restart", proxyInput{}, nil))
 }
 
 // The caller holds the operation and account locks, also used by terminal admission.
@@ -734,7 +771,7 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 	if node != "" {
 		// Runs once this request has saved the account and let go of the
 		// operation lock.
-		s.applyAccountRouteSoon(a.route())
+		s.applyAccountRoutesSoon()
 	}
 	return nil
 }

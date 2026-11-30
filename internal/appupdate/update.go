@@ -176,12 +176,12 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	if err != nil {
 		return state, err
 	}
-	job, err := updateJob(configPath)
+	job, err := updateJob(configPath, "download-resume")
 	if err != nil {
 		return state, err
 	}
-	// A folder a failed patch left goes; this installer brings its own.
-	_ = os.RemoveAll(filepath.Join(job, stageName))
+	// What a patch left (its folder is beside the full installer's) goes.
+	_ = os.RemoveAll(filepath.Join(filepath.Dir(job), patchJob))
 	archive := filepath.Join(job, localName)
 	state.Phase, state.Message, state.TotalBytes = "downloading", "正在下载更新", c.Archive.Size
 	report(state)
@@ -199,10 +199,12 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	return state, nil
 }
 
-// updateJob is the download task directory. One stable directory lets an
-// interrupted transfer continue after a retry or an App restart. The native
-// App removes it after verification.
-func updateJob(configPath string) (string, error) {
+// updateJob is a download task directory: download-resume for the full
+// installer, download-patch for a patch. One stable directory lets an
+// interrupted transfer continue after a retry or an App restart; download
+// clears other unfinished files in it, so the two never share one. The
+// native App removes the one it installs from after verification.
+func updateJob(configPath, name string) (string, error) {
 	directory := filepath.Join(filepath.Dir(configPath), "updates")
 	if err := host.EnsurePrivateDir(directory); err != nil {
 		return "", errors.New("无法创建私有更新目录")
@@ -210,7 +212,7 @@ func updateJob(configPath string) (string, error) {
 	if st, e := os.Lstat(directory); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		return "", errors.New("更新目录必须是私有普通目录")
 	}
-	job := filepath.Join(directory, "download-resume")
+	job := filepath.Join(directory, name)
 	if err := host.EnsurePrivateDir(job); err != nil {
 		return "", errors.New("无法创建更新下载任务")
 	}

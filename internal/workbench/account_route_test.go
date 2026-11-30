@@ -3,6 +3,8 @@ package workbench
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -93,6 +95,63 @@ func TestAccountExitChecksItsRelay(t *testing.T) {
 	}
 	if _, err := s.loadClaudeAccounts(); err == nil {
 		t.Fatal("a 前置 without an exit was accepted")
+	}
+}
+
+// The core restarts only for an account route it lacks; one that cannot
+// start during another job waits for the network monitor.
+func TestAccountRoutesRestartTheCoreOnlyWhenMissing(t *testing.T) {
+	s, ids := accountRouteServer(t)
+	cfg, _ := loadConfig(s.configPath)
+	p, _ := managedproxy.Load(s.profile)
+	p.Revision = "account-routes"
+	p.ViaRelaySources = []string{"ferry"}
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ProxyURL, cfg.ProxyRevision = p.Endpoint(), p.Revision
+	if err := writePrivate(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if s.accountRoutesStale() {
+		t.Fatal("stale with no account 前置")
+	}
+	// An exit without a 前置, and back to the environment: nothing to apply.
+	if err := s.accountRouteApplied(ids["qa"]); err != nil {
+		t.Fatal(err)
+	}
+	list := claudeAccountList{Accounts: []claudeAccount{}, PendingLogin: routePending}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	s.setJobForTest(Job{ID: "busy", Kind: "start", Running: true})
+	if err := s.setLoginDraftNode(routePending, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if s.accountRoutesPending.Load() {
+		t.Fatal("the environment's exit asked for a core restart")
+	}
+	// A chosen 前置 the core lacks, during another job: queued.
+	if err := s.setLoginDraftNode(routePending, ids["qa"], ids["hk"]); err != nil {
+		t.Fatal(err)
+	}
+	if !s.accountRoutesStale() || !s.accountRoutesPending.Load() {
+		t.Fatal("a missing account route was not queued")
+	}
+	if err := s.accountRouteApplied(managedproxy.AccountRouteID(ids["qa"], ids["hk"])); !errors.Is(err, managedproxy.ErrAccountViaNotApplied) {
+		t.Fatalf("missing route: %v", err)
+	}
+	// Other accounts' routes do not block this one.
+	if err := s.accountRouteApplied(ids["qa"]); err != nil {
+		t.Fatalf("an account without a 前置 was held up: %v", err)
+	}
+	// An unreadable account list keeps the pairs the store has.
+	p.AccountVias = []managedproxy.AccountVia{{Exit: ids["qa"], Via: ids["jp"]}}
+	if err := os.WriteFile(filepath.Join(s.profile, "claude-accounts.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, vias := s.accountRoutes(p); !slices.Equal(vias, p.AccountVias) {
+		t.Fatalf("pairs dropped: %v", vias)
 	}
 }
 

@@ -117,6 +117,7 @@ type Server struct {
 	conversationViews                                map[string]conversationView // guarded by conversationMu
 	conversationGeneration                           atomic.Uint64
 	historySyncing                                   atomic.Bool              // one background shared-history sync at a time
+	accountRoutesPending                             atomic.Bool              // an account route waits for the core to restart (applyAccountRoutesSoon)
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses
 	monitorTimingMu                                  sync.Mutex
 	monitorTimingLogs                                map[string]monitorTimingLog
