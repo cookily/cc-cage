@@ -91,11 +91,11 @@ try {
     await desktop.screenshot({path:path.join(process.env.CAGE_TEST_CAPTURE,"desktop-paused.png")});
     await phone.screenshot({path:path.join(process.env.CAGE_TEST_CAPTURE,"mobile-paused.png")});
   }
-  await phone.getByRole("button",{name:/会话绑定/}).click();
+  await phone.getByRole("button",{name:/换账号$/}).click();
   await phone.locator(".session-account-options").getByText("Claude 已暂停", {exact:true}).waitFor();
   await phone.getByRole("checkbox",{name:"允许将此会话历史交给所选账号"}).check();
-  assert.equal(await phone.getByRole("button",{name:"切换并恢复历史"}).isDisabled(), true);
-  await phone.getByRole("button",{name:/会话绑定/}).click();
+  assert.equal(await phone.getByRole("button",{name:"换账号继续"}).isDisabled(), true);
+  await phone.getByRole("button",{name:/换账号$/}).click();
   await Promise.all([mobileButton.click(), desktopButton.click()]);
   for (const page of [phone, desktop])
     await page.getByRole("alert").filter({hasText:"原终端正在处理其他任务"}).waitFor();

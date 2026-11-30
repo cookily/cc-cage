@@ -22,7 +22,9 @@ export const ExpandSidebar = ({ onClick }) => { const tr = useTranslation(); ret
 export const ExpandPane = ({ onClick }) => { const tr = useTranslation(); return  <button className="icon-button expand-pane"
   aria-label={tr("退出分屏")} title={tr("在整个工作区显示此页")} onClick={onClick}><Maximize2 size={14} /></button>; };
 
-export function TerminalHeader({ tab, contentWorkspace, project, metadata, terminalDetail, terminalDetailHint,
+// account: the Claude terminal's account control (session-account.jsx) in
+// place of the plain terminalDetail.
+export function TerminalHeader({ tab, contentWorkspace, project, metadata, terminalDetail, terminalDetailHint, account,
   onHome, canSplit, onSplit, busy, onClose, sidebarButton, exitButton, location, triggerRef, menu }) {
   const tr = useTranslation();
   // Matches closeTab: only a running conversation terminal is archived; an ended one is just closed.
@@ -46,7 +48,7 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
             <span className="current-title" title={tabName(tab, metadata, project, tr)}>
               {tabName(tab, metadata, project, tr)}
             </span>
-            {terminalDetail && <span className="terminal-detail" title={terminalDetailHint}>{terminalDetail}</span>}
+            {account || terminalDetail && <span className="terminal-detail" title={terminalDetailHint}>{terminalDetail}</span>}
           </>
         )}
       </div>

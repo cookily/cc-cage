@@ -57,11 +57,11 @@ try{
   await select.click();
   await select.press("End");await select.press("Enter");
   assert.equal(scheduling.mode,"sequential");
-  const priorityHandle = {name:"账号优先顺序 · 账号 B", exact:true};
-  await page.getByRole("button",priorityHandle).press("ArrowUp");
-  await page.getByRole("article").first().getByRole("button",priorityHandle).waitFor();
+  // 账号优先顺序: 「上移」 raises 账号 B above 账号 A.
+  await page.getByRole("button",{name:/^提高 .*账号 B 的优先级$/}).click();
+  await page.waitForFunction(()=>/1\. .*账号 B/.test(document.querySelector(".claude-account-order")?.innerText || ""));
   assert.equal(profiles[0].id,"b");
-  await policy.click();await page.getByRole("option",{name:"额度耗尽后自动接续",exact:true}).click();
+  await policy.click();await page.getByRole("option",{name:"自动换账号继续",exact:true}).click();
   assert.equal(scheduling.switch_policy,"allow");
   const accountA = page.getByRole("article",{name:"账号 A",exact:true});
   await accountA.getByRole("button",{name:"设置",exact:true}).click();
@@ -89,15 +89,15 @@ try{
   const folder=drawer.getByRole("button",{name:"项目 .claude-cage-workspace",exact:true});
   if(await folder.getAttribute("aria-expanded")==="false")await folder.click();
   await phone.getByRole("button",{name:"调度验证",exact:true}).click();
-  await phone.getByRole("button",{name:"账号 A · 会话绑定",exact:true}).click();
-  const switchButton=phone.getByRole("button",{name:"切换并恢复历史",exact:true});
+  await phone.getByRole("button",{name:"账号 A · 换账号",exact:true}).click();
+  const switchButton=phone.getByRole("button",{name:"换账号继续",exact:true});
   assert.equal(await switchButton.isDisabled(),true);
-  await phone.getByRole("combobox",{name:"此会话切换授权"}).click();
-  await phone.getByRole("option",{name:"始终等待原账号",exact:true}).click();
+  await phone.getByRole("combobox",{name:"额度用完时"}).click();
+  await phone.getByRole("option",{name:"等待原账号",exact:true}).click();
   assert.equal(session.switch_policy,"wait");
   await phone.getByRole("checkbox",{name:"允许将此会话历史交给所选账号"}).check();
   await switchButton.click();
-  await phone.getByRole("button",{name:"账号 B · 会话绑定",exact:true}).waitFor();
+  await phone.getByRole("button",{name:"账号 B · 换账号",exact:true}).waitFor();
   assert.equal(switchCalls.length,1);assert.equal(switchCalls[0].confirm,true);assert.equal(switchCalls[0].target,"b");
   assert.equal(switchCalls[0].continue,false,"switching must not imply task continuation");
   assert.ok(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));

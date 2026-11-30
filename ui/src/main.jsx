@@ -30,7 +30,7 @@ import { api, normalizeURL, native, nativeAvailable } from "./api";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { ProductName } from "./product-name.jsx";
-import { RemoteView, TerminalView, Modal } from "./views";
+import { RemoteView, TerminalView, Modal, terminalAccountRequest } from "./views";
 import { usePasswordVault } from "./password-vault";
 import { SettingsPanel } from "./settings";
 import { SetupProgress } from "./setup-progress";
@@ -1806,9 +1806,13 @@ function App() {
     const detail = tab?.terminalKind === "claude-login" ? tr("登录 · {0}", account || tr("新账号"))
       : account ? tab.claude_account_source === "default" ? tr("Claude · {0}（启动时账号）", account) : `Claude · ${account}` : "";
     const location = tab ? `heading-${tab.id}` : "heading";
+    const hint = tab?.claude_account_source === "default"
+      ? "此终端按启动时的普通终端登录标记。若普通终端已换号，请重新打开工作会话确认身份。" : detail;
     return <TerminalHeader tab={tab} project={tr(projectName(path, groups, tr("新项目")))} metadata={metadata}
-      contentWorkspace={path} terminalDetail={detail} terminalDetailHint={tab?.claude_account_source === "default"
-        ? "此终端按启动时的普通终端登录标记。若普通终端已换号，请重新打开工作会话确认身份。" : detail}
+      contentWorkspace={path} terminalDetail={detail} terminalDetailHint={hint}
+      account={tab?.cli_session_id && tab.terminalKind !== "claude-login" && <SessionAccount header id={tab.cli_session_id}
+        label={detail || tr("Claude 账号")} hint={tr(hint)} request={terminalAccountRequest} paused={tab.paused} onConfirm={confirm}
+        onChanged={view => { if (view?.desktop_terminal_id && view.desktop_terminal_id !== tab.sessionId) void openSessionTerminal({id:tab.cli_session_id}); }} />}
       busy={busy} onHome={() => setHome(true)} canSplit={running && tab && !tab.closed}
       onSplit={(side, anchor) => newSplit(tab, side, anchor)}
       sidebarButton={(!firstSplitPane || tab.id === firstSplitPane) && sidebarButton(paneSide(tab.id))}
@@ -2266,7 +2270,6 @@ function App() {
                           visible={visible && windowVisible && !settingsOpen && !managementPage}
                           focused={active === tab.id}
                           onStatus={notify}
-                          onAccountChanged={view => { if (view?.desktop_terminal_id && view.desktop_terminal_id !== tab.sessionId) void openSessionTerminal({id:tab.cli_session_id}); }}
                         />
                       </div>
                     </section>;
@@ -2697,6 +2700,7 @@ function App() {
             <SessionAccount
               id={sessionAccount.id}
               request={desktopSessionRequest}
+              onConfirm={confirm}
               defaultOpen
               onChanged={async (view) => {
                 sessionsChanged();

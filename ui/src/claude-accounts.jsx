@@ -6,6 +6,7 @@ import crabIcon from "./claude-account-crab.svg";
 import "./claude-accounts.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { accountName, privacyMasked, usePrivacyMask } from "./privacy-mask.mjs";
+import { SWITCH_POLICIES } from "./session-account";
 
 // Ordinary reads never start an upstream usage query.
 export function useClaudeAccounts() {
@@ -567,7 +568,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
           </InlineSelect></label>
           <label>{tr("新会话切换授权")}<InlineSelect aria-label={tr("新会话切换授权")} value={store.scheduling.switch_policy} disabled={busy}
             onValueChange={switch_policy => perform(() => load({action:"scheduling",scheduling:{...store.scheduling,switch_policy}}))}>
-            <option value="ask">{tr("每次询问")}</option><option value="allow">{tr("额度耗尽后自动接续")}</option><option value="wait">{tr("始终等待原账号")}</option>
+            {SWITCH_POLICIES.map(([value, name]) => <option key={value} value={value}>{tr(name)}</option>)}
           </InlineSelect></label>
         </div>
         {store.scheduling.mode === "sequential" && accounts?.length > 1 && <div className="claude-account-order" aria-label={tr("账号优先顺序")}>
