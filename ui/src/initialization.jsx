@@ -342,7 +342,8 @@ function Initialization({ initial, onComplete }) {
       // A dropped chain (not paired again): 继续安装 would fail again until a
       // node is applied in the 网络代理 step.
       try {
-        const job = await refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }));
+        // A Ferry chain is paired again only: 继续安装 stays the user's.
+        const job = await refreshSource(setupApi, failure?.target, name === "refresh-host", name === "refresh-node", (options) => confirm({ ...options, title: tr(options.title) }), { recheck: false });
         if (job?.routeDropped) setStep("proxy");
         return job;
       } catch (error) {

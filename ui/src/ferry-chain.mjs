@@ -1,4 +1,13 @@
 import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { hopsFromProxy } from "./relay-group.mjs";
+
+// ferryUsageExpired: the subscription's Subscription-Userinfo expire is past.
+// Ferry still serves the subscription of an expired or disabled user
+// (disabled: expire=1), but its nodes refuse them.
+export function ferryUsageExpired(usage, now = Date.now()) {
+  const at = Number(/(?:^|;\s*)expire=(\d+)/.exec(usage || "")?.[1] || 0);
+  return at > 0 && at * 1000 <= now;
+}
 
 // RELAY_SOURCE is the name the Ferry steps import the relay subscription as
 // (the backend's ferryRelaySourceName).
@@ -144,14 +153,19 @@ export async function restoreFerryChain(api, runJob) {
   return chosen;
 }
 
-// ferryChainInUse: the applied route is a Ferry chain, a 前置 node and then
-// an exit of the Ferry source, as restoreFerryChain builds it. The Ferry
-// source is the one ferry.json names (known.source), else one named Ferry.
+// ferryChainInUse: the applied route is a Ferry chain, a 前置 and then an
+// exit of the Ferry source, and Ferry still lets this computer use it, as
+// the card's canRestore and the backend's ferryRouteInUse read it: not after
+// the account expired or was disabled, nor signed out of a limited account,
+// nor on shared exits Ferry no longer serves. The Ferry source is the one
+// ferry.json names (known.source), else one named Ferry.
 export function ferryChainInUse(proxy, known) {
   const sources = proxy?.sources || [];
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote);
-  const route = proxy?.route || [];
-  return Boolean(ferrySource && proxy?.selected && route.length > 1 && (ferrySource.nodes || []).some((node) => node.id === proxy.selected));
+  if (!ferrySource || ferryUsageExpired(ferrySource.usage) || known?.account_off || known?.revoked || known?.subscription_off) return false;
+  // proxy.route names an auto 前置 by its core group: read the saved hops.
+  const route = hopsFromProxy(proxy) || proxy?.route || [];
+  return Boolean(proxy?.selected && route.length > 1 && (ferrySource.nodes || []).some((node) => node.id === proxy.selected));
 }
 
 // ferryStoppedPartWay: a 从 Ferry 配置 stopped part way — the relay

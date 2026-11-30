@@ -6,19 +6,14 @@ import { api } from "./api";
 import { useAccount } from "./account";
 import { FerryMark, FerrySetup, RELAY_SOURCE } from "./ferry-setup.jsx";
 import { exitRegion } from "./relay-pick.mjs";
-import { restoreFerryChain } from "./ferry-chain.mjs";
+import { ferryUsageExpired, restoreFerryChain } from "./ferry-chain.mjs";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { hopsFromProxy, isGroup } from "./relay-group.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// The subscription's Subscription-Userinfo expire is past: Ferry still serves
-// the subscription of an expired or disabled user (disabled: expire=1), but
-// its nodes refuse them.
-const usageExpired = (usage) => {
-  const at = Number(/(?:^|;\s*)expire=(\d+)/.exec(usage || "")?.[1] || 0);
-  return at > 0 && at * 1000 <= Date.now();
-};
+// The subscription's expiry is past (ferryUsageExpired).
+const usageExpired = (usage) => ferryUsageExpired(usage);
 
 async function proxyJob(action, input, tr) {
   const job = await api(`/proxy/${action}`, input);

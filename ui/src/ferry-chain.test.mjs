@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, ferryStoppedPartWay, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, ferryChainInUse, ferryStoppedPartWay, ferryUsageExpired, orderedExits, restoreFerryChain, routeIs } from "./ferry-chain.mjs";
 
 // The customer's case (2026-11-29): Ferry lists its VLESS exit first, which
 // no paid airport node carries; the Shadowsocks exit works.
@@ -179,4 +179,24 @@ test("a Ferry first run stopped part way: the relay imported, the route not at a
   const real = { id: "ferry-src", name: "Ferry", remote: true, nodes: [{ id: "f2" }] };
   assert.equal(ferryStoppedPartWay({ sources: [relay, own, real], selected: "f2" }, "ferry-src", storage), false);
   assert.equal(ferryStoppedPartWay({ sources: [relay, own, real], selected: "m1" }, "ferry-src", storage), true);
+});
+
+// The chain in use: a 前置 (a node or an auto group in the saved hops) and a
+// Ferry exit, on an account Ferry still serves (as the card's canRestore).
+test("ferryChainInUse reads the saved hops and leaves out accounts Ferry no longer serves", () => {
+  const sources = [{ id: "air", name: RELAY_SOURCE, remote: true, nodes: relays }, { id: "f", name: "Ferry", remote: true, nodes: ferryNodes }];
+  const known = { source: "f" };
+  assert.equal(ferryChainInUse({ sources, selected: "ss", route: ["au", "ss"] }, known), true);
+  assert.equal(ferryChainInUse({ sources, selected: "ss", route: ["ss"] }, known), false);
+  assert.equal(ferryChainInUse({ sources, selected: "au", route: ["hk", "au"] }, known), false);
+  const auto = { sources, selected: "ss", route: ["CAGE-RELAY-0", "ss"], route_hops: [{ relay: { strategy: "url-test", source_id: "air" } }, { node_id: "ss" }] };
+  assert.equal(ferryChainInUse(auto, known), true);
+  for (const off of [{ account_off: "disabled" }, { revoked: 1 }, { subscription_off: true }]) {
+    assert.equal(ferryChainInUse({ sources, selected: "ss", route: ["au", "ss"] }, { ...known, ...off }), false, JSON.stringify(off));
+  }
+  const expired = [sources[0], { ...sources[1], usage: "upload=0; download=0; expire=1" }];
+  assert.equal(ferryChainInUse({ sources: expired, selected: "ss", route: ["au", "ss"] }, known), false);
+  assert.equal(ferryUsageExpired("expire=1"), true);
+  assert.equal(ferryUsageExpired("expire=4102444800"), false);
+  assert.equal(ferryUsageExpired(""), false);
 });

@@ -108,10 +108,10 @@ test("refreshSource without a confirmation keeps the update refused", async () =
   assert.equal(posted.length, 1);
 });
 
-// A Ferry chain (a 前置 node, then a Ferry exit) whose 前置 node the airport
-// subscription dropped: the confirmation says the chain is paired again,
-// and after the update it is, from the updated nodes (restoreFerry).
-test("refreshSource pairs a Ferry chain again after the confirmed update", async () => {
+// A fake backend with a Ferry chain (a 前置 node, then a Ferry exit) whose
+// 前置 node the airport subscription dropped. vmRunning: the environment
+// runs but is not ready (an install that failed after the VM started).
+function ferryBackend({ vmRunning = false, known = {} } = {}) {
   // A relay in the exit's region is kept at once (applyWorkingChain).
   const relays = [{ id: "au", name: "🇦🇺 AU 01" }, { id: "jp", name: "🇯🇵 JP" }];
   const proxy = {
@@ -125,11 +125,11 @@ test("refreshSource pairs a Ferry chain again after the confirmed update", async
   let last = null, id = 0;
   const api = async (path, body) => {
     if (path === "/proxy") return proxy;
-    if (path === "/ferry") return { source: "f", exits: [{ name: "🇦🇺 AU", region: "AU" }] };
+    if (path === "/ferry") return { source: "f", exits: [{ name: "🇦🇺 AU", region: "AU" }], ...known };
     if (path === "/proxy/delay" && body.node_ids) return { results: [{ node_id: "au", delay: 80 }, { node_id: "jp", delay: 120 }] };
     if (path === "/proxy/delay") return { delay: 200 };
-    if (path === "/status") return { job: last, vm_running: false };
-    if (path === "/proxy/refresh" || path === "/proxy/route") {
+    if (path === "/status") return { job: last, vm_running: vmRunning, ready: false };
+    if (path === "/proxy/refresh" || path === "/proxy/route" || path === "/start" || path === "/safety/check") {
       posted.push([path, body]);
       if (path === "/proxy/route") { proxy.route = body.node_ids; proxy.selected = body.node_ids.at(-1); }
       id += 1;
@@ -140,14 +140,43 @@ test("refreshSource pairs a Ferry chain again after the confirmed update", async
     }
     throw new Error(path);
   };
+  const paths = () => posted.map(([path, body]) => path + " " + (body?.confirm_refresh || (body?.node_ids || []).join(">") || body?.id || ""));
+  return { api, paths };
+}
+
+// The confirmation says the chain is paired again, and after the update it
+// is, from the updated nodes (restoreFerry).
+test("refreshSource pairs a Ferry chain again after the confirmed update", async () => {
+  const { api, paths } = ferryBackend();
   const asked = [];
   const job = await refreshSource(api, "air", false, false, async (options) => { asked.push(options); return true; });
   assert.deepEqual(asked, [FERRY_ROUTE_REMOVED_CONFIRM]);
-  assert.deepEqual(posted.map(([path, body]) => path + " " + (body.confirm_refresh || (body.node_ids || []).join(">") || body.id)), [
-    "/proxy/refresh air",
-    "/proxy/refresh j1",
-    "/proxy/route au>ss",
-  ]);
+  assert.deepEqual(paths(), ["/proxy/refresh air", "/proxy/refresh j1", "/proxy/route au>ss"]);
   assert.equal(job.ferryRepaired, true);
   assert.equal(job.routeDropped, undefined);
+});
+
+// In the first-run wizard (recheck false) the chain is paired again only:
+// a running environment that is not ready is not started (cage-4d).
+test("refreshSource in the wizard pairs the Ferry chain again without starting the environment", async () => {
+  const wizard = ferryBackend({ vmRunning: true });
+  await refreshSource(wizard.api, "air", false, false, async () => true, { recheck: false });
+  assert.deepEqual(wizard.paths(), ["/proxy/refresh air", "/proxy/refresh j1", "/proxy/route au>ss"]);
+  // Elsewhere the network is checked again after the repair.
+  const workbench = ferryBackend({ vmRunning: true });
+  await refreshSource(workbench.api, "air", false, false, async () => true);
+  assert.equal(workbench.paths().at(-1), "/start ");
+});
+
+// An account Ferry no longer serves is not a chain to pair again: the plain
+// confirmation, and the route stays dropped.
+test("refreshSource keeps the plain confirmation when Ferry no longer serves the account", async () => {
+  for (const known of [{ account_off: "disabled" }, { revoked: 1 }, { subscription_off: true }]) {
+    const { api, paths } = ferryBackend({ known });
+    const asked = [];
+    const job = await refreshSource(api, "air", false, false, async (options) => { asked.push(options); return true; });
+    assert.deepEqual(asked, [ROUTE_REMOVED_CONFIRM], JSON.stringify(known));
+    assert.equal(job.routeDropped, true);
+    assert.deepEqual(paths(), ["/proxy/refresh air", "/proxy/refresh j1"]);
+  }
 });

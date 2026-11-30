@@ -94,13 +94,17 @@ export async function confirmRouteRemoved(api, confirm) {
 }
 
 // repairAfterRouteDropped: after a confirmed update the route is gone. A
-// Ferry chain is paired again from the updated nodes and the network
-// checked; anything else waits for the user to apply a node. A failed
-// repair throws with routeDropped, so the page still leads to the nodes.
-export async function repairAfterRouteDropped(api, ferry, job) {
+// Ferry chain is paired again from the updated nodes and, with recheck, the
+// network checked; anything else waits for the user to apply a node. The
+// first-run wizard passes recheck false: there a check of a running
+// environment that is not ready would start it, which is the install's
+// own step (cage-4d). A failed repair throws with routeDropped, so the page
+// still leads to the nodes.
+export async function repairAfterRouteDropped(api, ferry, job, { recheck = true } = {}) {
   if (!ferry) return job && { ...job, routeDropped: true };
   try {
-    await restoreFerry(api);
+    if (recheck) await restoreFerry(api);
+    else await restoreFerryChain(api, async (action, input) => ended(await waitForJob(api, (await api(`/proxy/${action}`, input)).id)));
   } catch (error) {
     throw Object.assign(error, { routeDropped: true });
   }
@@ -114,7 +118,7 @@ export async function repairAfterRouteDropped(api, ferry, job) {
 // failed job), dropping the route; the job comes back with routeDropped, as
 // the page must then lead to choosing a node. Without confirm, or on no, the
 // update stays refused.
-export async function refreshSource(api, id, host = false, node = false, confirm) {
+export async function refreshSource(api, id, host = false, node = false, confirm, { recheck = true } = {}) {
   if (!id) throw new Error("订阅来源不存在");
   const body = { id, host_download: Boolean(host), via_node: Boolean(node) };
   const job = await waitForJob(api, (await api("/proxy/refresh", body)).id);
@@ -122,7 +126,7 @@ export async function refreshSource(api, id, host = false, node = false, confirm
     const { ferry, ok } = await confirmRouteRemoved(api, confirm);
     if (!ok) return TOOL_CANCELED;
     const dropped = ended(await waitForJob(api, (await api("/proxy/refresh", { id, confirm_refresh: job.id })).id));
-    return repairAfterRouteDropped(api, ferry, dropped);
+    return repairAfterRouteDropped(api, ferry, dropped, { recheck });
   }
   return ended(job);
 }

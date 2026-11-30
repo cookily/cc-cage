@@ -147,6 +147,9 @@ type exitProbeStageTiming struct {
 	ttfbMS     int64
 	proxyError bool
 	tlsError   bool
+	// answered: the target's TLS finished or its first byte came, so the
+	// request got past the proxy.
+	answered bool
 }
 
 type exitProbeResult struct {
@@ -221,7 +224,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if !result.timing.tlsError || !connectionInterrupted(result.err) {
 			allHandshakeInterruptions = false
 		}
-		if result.timing.stage == "response" || result.timing.ttfbMS > 0 {
+		if result.timing.answered {
 			targetAnswered = true
 		}
 		if !result.timing.tlsError {
@@ -479,6 +482,7 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 			}
 			if err == nil {
 				tlsDone = true
+				timing.answered = true
 				timing.stage = "response"
 			}
 		},
@@ -494,6 +498,7 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 			mu.Lock()
 			defer mu.Unlock()
 			gotFirstByte = true
+			timing.answered = true
 			if !wroteRequest.IsZero() {
 				timing.ttfbMS = time.Since(wroteRequest).Milliseconds()
 			} else if !connectStart.IsZero() {

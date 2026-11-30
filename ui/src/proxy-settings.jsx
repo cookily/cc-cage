@@ -297,7 +297,9 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     try {
       if (ferry) {
         setPending("ferry-repair");
-        await repairAfterRouteDropped(api, true, {});
+        // In the first-run wizard only the chain: the step does not start
+        // the install (initializing).
+        await repairAfterRouteDropped(api, true, {}, { recheck: !initializing });
         setNotice("");
         await reload();
         return true;
