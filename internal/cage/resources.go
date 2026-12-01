@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -48,14 +49,33 @@ func vmCPULimit(goos string, cpus int) int {
 	return cpus
 }
 
+// resourceProbe runs every two seconds in one shell that stays open, so its
+// variables last. Each run starts a single program (it used to be eight); the
+// disk and the programs using most memory are read once a minute (30 runs).
+// A program is named by its comm only: arguments can hold private data.
 const resourceProbe = `LC_ALL=C; export LC_ALL
-awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print $1,$2}' /proc/meminfo
-awk '/^(oom_kill|balloon_inflate|balloon_deflate) / {print $1,$2}' /proc/vmstat
-printf 'page_size '; getconf PAGESIZE
-cat /proc/pressure/memory
-head -n 1 /proc/stat
-df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}'
-printf 'boot '; cat /proc/sys/kernel/random/boot_id`
+probes=$((${probes:-0} + 1))
+[ -n "${page_size:-}" ] || page_size=$(getconf PAGESIZE)
+awk '
+$1 ~ /^(MemTotal|MemAvailable|SwapTotal|SwapFree|AnonPages|Shmem|SUnreclaim|KernelStack|PageTables|Percpu):$/ { print $1, $2 }
+$1 ~ /^(oom_kill|balloon_inflate|balloon_deflate)$/ { print $1, $2 }
+' /proc/meminfo /proc/vmstat
+printf 'page_size %s\n' "$page_size"
+if [ -r /proc/pressure/memory ]; then
+  while IFS= read -r line; do printf '%s\n' "$line"; done < /proc/pressure/memory
+fi
+IFS= read -r line < /proc/stat; printf '%s\n' "$line"
+if [ "$((probes % 30))" -eq 1 ]; then
+  disk=$(df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}')
+  programs=$(cat /proc/[0-9]*/status 2>/dev/null | awk '
+/^Name:/ { sub(/^Name:[ \t]*/, ""); gsub(/[^A-Za-z0-9_.:+-]/, "_"); name = $0; anon = 0 }
+/^RssAnon:/ { anon = $2; count[name]++; total[name] += anon; if (anon > most[name]) most[name] = anon }
+/^VmSwap:/ { total[name] += $2; swap[name] += $2 }
+END { for (name in count) print "program", total[name], name, count[name], swap[name] + 0, most[name] }
+' | sort -k 2,2nr | head -n 6)
+fi
+printf '%s\n%s\n' "$disk" "$programs"
+IFS= read -r line < /proc/sys/kernel/random/boot_id; printf 'boot %s\n' "$line"`
 
 type ResourceSample struct {
 	Total             uint64  `json:"total_bytes"`
@@ -70,6 +90,81 @@ type ResourceSample struct {
 	DiskAvail         uint64  `json:"disk_avail_bytes,omitempty"`
 	Boot              string  `json:"boot_id"`
 	cpuTotal, cpuIdle uint64
+	// For the log only (memoryUseLog): parts of the used memory by their
+	// /proc/meminfo name, and the programs using most of it.
+	parts    map[string]uint64
+	programs []memoryProgram
+}
+
+// memoryProgram is every process with one comm: their anonymous memory with
+// swap, the part that is swapped out, and the largest process (without swap).
+type memoryProgram struct {
+	name              string
+	count             uint64
+	total, swap, most uint64
+}
+
+var memoryProgramName = regexp.MustCompile(`^[A-Za-z0-9_.:+-]{1,64}$`)
+
+func parseMemoryProgram(f []string) (memoryProgram, bool) {
+	if len(f) != 6 || !memoryProgramName.MatchString(f[2]) {
+		return memoryProgram{}, false
+	}
+	var n [4]uint64
+	for i, field := range []string{f[1], f[3], f[4], f[5]} {
+		v, err := strconv.ParseUint(field, 10, 64)
+		if err != nil || v > 1<<40 {
+			return memoryProgram{}, false
+		}
+		n[i] = v
+	}
+	return memoryProgram{name: f[2], count: n[1], total: n[0] << 10, swap: n[2] << 10, most: n[3] << 10}, true
+}
+
+// memoryUseLog writes what uses the environment's memory to the diagnostics
+// log: once it has settled after a start, and whenever it has grown. Logs of
+// one run whose memory reached its limit named no owner (2026-12-01).
+type memoryUseLog struct {
+	boot        string
+	first, last time.Time
+	low         uint64
+}
+
+const (
+	memoryUseSettled = 5 * time.Minute
+	memoryUseGrowth  = 256 << 20
+	memoryUsePause   = 10 * time.Minute
+)
+
+// line is the entry due now, or "". low is the least used since the last one.
+func (l *memoryUseLog) line(now time.Time, s ResourceSample) string {
+	if l.boot != s.Boot {
+		*l = memoryUseLog{boot: s.Boot, first: now}
+	}
+	used := s.Total - s.Available + s.SwapTotal - s.SwapFree
+	if l.last.IsZero() {
+		if now.Sub(l.first) < memoryUseSettled {
+			return ""
+		}
+	} else {
+		l.low = min(l.low, used)
+		if used < l.low+memoryUseGrowth || now.Sub(l.last) < memoryUsePause {
+			return ""
+		}
+	}
+	l.last, l.low = now, used
+	var b strings.Builder
+	fmt.Fprintf(&b, "memory use (MiB) used=%d swap=%d", used>>20, (s.SwapTotal-s.SwapFree)>>20)
+	for _, name := range []string{"AnonPages", "Shmem", "SUnreclaim", "KernelStack", "PageTables", "Percpu"} {
+		if value, ok := s.parts[name]; ok {
+			fmt.Fprintf(&b, " %s=%d", name, value>>20)
+		}
+	}
+	b.WriteString("; programs, with swap:")
+	for _, p := range s.programs {
+		fmt.Fprintf(&b, " %s x%d=%d (swap %d, largest %d)", p.name, p.count, p.total>>20, p.swap>>20, p.most>>20)
+	}
+	return b.String()
 }
 
 func parseResources(data []byte) (ResourceSample, error) {
@@ -113,6 +208,17 @@ func parseResources(data []byte) (ResourceSample, error) {
 				s.SwapFree = n << 10
 			case "oom_kill":
 				s.OOMKills = n
+			}
+		case "AnonPages", "Shmem", "SUnreclaim", "KernelStack", "PageTables", "Percpu":
+			if err == nil && n <= 1<<40 {
+				if s.parts == nil {
+					s.parts = map[string]uint64{}
+				}
+				s.parts[key] = n << 10
+			}
+		case "program":
+			if p, ok := parseMemoryProgram(f); ok && len(s.programs) < 6 {
+				s.programs = append(s.programs, p)
 			}
 		case "some":
 			for _, value := range f[1:] {
@@ -248,6 +354,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 			status.AutomaticAtStart = err == nil && allocation.Automatic
 		}
 		var previous ResourceSample
+		var useLog memoryUseLog
 		var bootTotal uint64
 		var lastError string
 		ticker := time.NewTicker(2 * time.Second)
@@ -319,6 +426,9 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 					p.idleSince = time.Time{}
 				}
 				target = p.next(now, sample, status.HostPressure)
+				if line := useLog.line(now, sample); line != "" {
+					diagnostics.Log("info", "resources", line)
+				}
 				previous = sample
 			}
 			if ctx.Err() != nil {

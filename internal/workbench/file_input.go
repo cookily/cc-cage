@@ -172,6 +172,10 @@ func (s *Server) mergeDesktopFilePoll(raw map[string]any) map[string]any {
 		"downloads": []any{},
 		"opens":     []any{},
 	}
+	// Whether any Desktop runs: without one, the app asks less often. The
+	// brokers' own answers say nothing about it.
+	running, _ := raw["available"].(bool)
+	merged["running"] = running
 	sources, ok := raw["sources"].(map[string]any)
 	if !ok || len(sources) == 0 {
 		return merged

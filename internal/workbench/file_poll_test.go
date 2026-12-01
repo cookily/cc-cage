@@ -275,3 +275,24 @@ func TestOpenDownloadedFileAcceptsCaseInsensitiveParentOnNoCaseFS(t *testing.T) 
 		f.Close()
 	}
 }
+
+// Without a Desktop the app asks less often. The brokers' answers carry no
+// "available", so it cannot tell that one runs.
+func TestDesktopFilePollSaysWhetherADesktopRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		want      bool
+	}{
+		{"none", `{"available":false,"sources":{}}`, false},
+		{"running", `{"available":true,"sources":{"default":{"uploads":[],"downloads":[],"opens":[]}}}`, true},
+		{"running, its broker did not answer", `{"available":true,"sources":{}}`, true},
+	} {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(tc.raw), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := (&Server{}).mergeDesktopFilePoll(raw)["running"]; got != tc.want {
+			t.Errorf("%s: running=%v", tc.name, got)
+		}
+	}
+}

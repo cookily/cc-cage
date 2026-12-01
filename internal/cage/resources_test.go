@@ -2,11 +2,14 @@ package cage
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +148,88 @@ func TestResourcesRejectIncompleteOrImpossibleObservation(t *testing.T) {
 	for _, invalid := range []string{strings.Replace(valid, "MemAvailable: 2000000", "MemAvailable: 5000000", 1), strings.Replace(valid, "MemAvailable: 2000000\n", "", 1), strings.Replace(valid, "oom_kill 3\n", "", 1), strings.Replace(valid, "SwapFree: 500", "SwapFree: 1001", 1)} {
 		if _, err := parseResources([]byte(invalid)); err == nil {
 			t.Fatal("accepted invalid sample")
+		}
+	}
+}
+
+func TestResourcesNameTheProgramsUsingMemory(t *testing.T) {
+	valid := "MemTotal: 4000000\nMemAvailable: 2000000\nSwapTotal: 1000\nSwapFree: 500\noom_kill 3\nAnonPages: 1048576\nShmem: 2048\n" +
+		"some avg10=0.50 avg60=0.0 total=2\ncpu 10 0 5 20 2 0 0 0 0 0\n" +
+		"program 2202009 chromium 14 102400 921600\nprogram 307200 node 3 0 204800\n" +
+		"program 1 two words 1 0 1\nprogram 1 --flag=/home/user 1 0 1\nprogram x sh 1 0 1\nprogram 1 sh 1 0\n" +
+		"boot 12345678-1234-1234-1234-123456789012\n"
+	s, err := parseResources([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []memoryProgram{{"chromium", 14, 2202009 << 10, 102400 << 10, 921600 << 10}, {"node", 3, 307200 << 10, 0, 204800 << 10}}
+	if !slices.Equal(s.programs, want) || s.parts["AnonPages"] != 1<<30 || s.parts["Shmem"] != 2<<20 {
+		t.Fatalf("%+v %+v", s.programs, s.parts)
+	}
+	// Only the log has them, not the status file or the API.
+	if data, err := json.Marshal(s); err != nil || strings.Contains(string(data), "chromium") {
+		t.Fatalf("%s %v", data, err)
+	}
+	line := (&memoryUseLog{boot: s.Boot, first: time.Now().Add(-time.Hour)}).line(time.Now(), s)
+	if line != "memory use (MiB) used=1953 swap=0 AnonPages=1024 Shmem=2; programs, with swap: chromium x14=2150 (swap 100, largest 900) node x3=300 (swap 0, largest 200)" {
+		t.Fatal(line)
+	}
+}
+
+// Steady growth is logged each time it adds up to 256 MiB; a busy environment
+// that goes up and down writes at most one line in ten minutes.
+func TestMemoryUseIsLoggedWhenItGrows(t *testing.T) {
+	start := time.Now()
+	sample := func(usedMiB uint64) ResourceSample {
+		return ResourceSample{Total: 8 << 30, Available: 8<<30 - usedMiB<<20, Boot: "a"}
+	}
+	var l memoryUseLog
+	at := func(minutes float64, usedMiB uint64) bool {
+		return l.line(start.Add(time.Duration(minutes*float64(time.Minute))), sample(usedMiB)) != ""
+	}
+	for _, tc := range []struct {
+		minutes float64
+		used    uint64
+		want    bool
+	}{
+		{0, 900, false}, {4.9, 1500, false}, {5, 1500, true}, // settled after the start
+		{6, 1755, false}, {14.9, 1800, false}, {15, 1800, true}, // not within ten minutes
+		{45, 2055, false}, {46, 2056, true}, // the next 256 MiB
+		{50, 1400, false}, {56, 1655, false}, {57, 1656, true}, // from the low since
+	} {
+		if got := at(tc.minutes, tc.used); got != tc.want {
+			t.Fatalf("at %v min, %d MiB used: logged=%t", tc.minutes, tc.used, got)
+		}
+	}
+	// A restarted environment settles again.
+	restarted := sample(3000)
+	restarted.Boot = "b"
+	if l.line(start.Add(2*time.Hour), restarted) != "" || l.line(start.Add(2*time.Hour+5*time.Minute), restarted) == "" {
+		t.Fatal("a new boot did not start over")
+	}
+}
+
+// The probe repeats in one shell: the minute's values stay between their reads.
+func TestResourceProbeRunsInOneShell(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads Linux /proc")
+	}
+	loop := "for run in 1 2; do\n" + resourceProbe + "\nprintf 'END\\n'\ndone"
+	out, err := exec.Command("/bin/sh", "-c", loop).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := strings.Split(string(out), "END\n")
+	if len(runs) != 3 {
+		t.Fatalf("%q", out)
+	}
+	for i, data := range runs[:2] {
+		s, err := parseResources([]byte(data))
+		if err != nil {
+			t.Fatalf("run %d: %v\n%s", i+1, err, data)
+		}
+		if s.DiskTotal == 0 || len(s.programs) == 0 || s.parts["AnonPages"] == 0 || s.cpuTotal == 0 {
+			t.Fatalf("run %d: %+v\n%s", i+1, s, data)
 		}
 	}
 }

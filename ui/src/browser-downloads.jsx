@@ -21,6 +21,7 @@ import {
   runtimeURL,
 } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
+import { desktopFilesPollDelay } from "./desktop-files-poll.mjs";
 
 export function useDownloadNotifications(
   downloads = [],
@@ -76,21 +77,16 @@ export function useDownloadNotifications(
   }, [downloads, uploading]);
 }
 
-// With the Cage window hidden nobody can answer a file request, and every poll
-// makes the guest inspect its application windows. Downloads still arrive.
-function desktopFilesPollDelay(failures, windowVisible) {
-  return Math.min((windowVisible ? 1500 : 4500) * 2 ** Math.min(failures, 4), 15000);
-}
-
 export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible = true) {
   const connection = getClientContext().connection_id;
   const windowShown = useRef(windowVisible);
   windowShown.current = windowVisible;
   const wake = useRef(null);
   useEffect(() => {
-    // A request raised while hidden should not wait out the slow interval.
+    // A request raised while hidden, or a Desktop about to be opened, should
+    // not wait out the slow interval.
     if (windowVisible) wake.current?.();
-  }, [windowVisible]);
+  }, [windowVisible, desktopVisible]);
   const [files, setFiles] = useState({ uploads: [], downloads: [] });
   const viewVisible = useRef(desktopVisible);
   viewVisible.current = desktopVisible;
@@ -105,12 +101,15 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
       timer,
       failures = 0;
     const handled = new Set();
-    let polling = false;
+    let polling = false, again = false;
+    let running = true;
     const poll = async () => {
       polling = true;
+      again = false;
       try {
         const value = await api("/input/files/desktop/requests");
         failures = 0;
+        running = value.running !== false;
         if (!disposed)
           setFiles({
             uploads: value.uploads || [],
@@ -168,10 +167,16 @@ export function useDesktopFiles(ready, onStatus, desktopVisible, windowVisible =
         }
       }
       polling = false;
-      if (!disposed) timer = setTimeout(poll, desktopFilesPollDelay(failures, windowShown.current));
+      if (!disposed) {
+        timer = setTimeout(poll, again ? 0 : desktopFilesPollDelay({
+          failures, running, windowVisible: windowShown.current, viewed: viewVisible.current,
+        }));
+      }
     };
     wake.current = () => {
-      if (disposed || polling) return;
+      if (disposed) return;
+      // A poll already under way may have looked before the change.
+      if (polling) { again = true; return; }
       clearTimeout(timer);
       void poll();
     };
