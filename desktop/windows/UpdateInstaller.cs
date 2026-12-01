@@ -218,13 +218,9 @@ internal static class UpdateInstaller
         catch (Exception error)
         {
             if (succeeded) return 0;
-            // An update installed from a patch that failed is retried with
-            // the full installer (internal/appupdate: patch-skip.txt).
-            if (plan?.Stage != null)
-            {
-                try { File.WriteAllText(Path.Combine(AppUpdater.Root, "patch-skip.txt"), plan.Version); }
-                catch (Exception skip) when (skip is IOException or UnauthorizedAccessException) { }
-            }
+            // Also when the update installer's own check of the patched folder
+            // fails: it then exits with an error.
+            if (plan?.Stage != null) AppUpdater.SkipPatch(plan.Version);
             var detail = error.Message;
             var recoveryIncomplete = false;
             if (committed && plan != null && backup != null)

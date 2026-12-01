@@ -11,6 +11,20 @@ internal static class AppUpdaterTests
         var phase = Environment.GetEnvironmentVariable("CAGE_UPDATER_TEST_PHASE");
         if (phase == null) return false;
         File.AppendAllText(Path.Combine(Backend.Root, "update-requests"), operation + "\n");
+        // A download that is complete, as a full installer or with a patched
+        // folder. Its installer is no signed program, so the App refuses it.
+        if (operation == "download" && phase is "downloaded" or "downloaded-patch")
+        {
+            var job = Directory.CreateDirectory(Path.Combine(AppUpdater.Root, phase == "downloaded" ? "download-resume" : "download-patch")).FullName;
+            var installer = Path.Combine(job, "Cage-setup.exe");
+            File.WriteAllText(installer, "installer fixture");
+            var stage = phase == "downloaded" ? "" : Directory.CreateDirectory(Path.Combine(job, "stage")).FullName;
+            Console.WriteLine(JsonSerializer.Serialize(new {
+                phase = "downloaded", latestVersion = "99.0.0", archivePath = installer, stagePath = stage,
+                sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(installer))),
+            }));
+            return true;
+        }
         Console.WriteLine(JsonSerializer.Serialize(new {
             phase = operation == "download" ? "failed" : phase,
             latestVersion = "99.0.0", message = "fixture response",
@@ -104,6 +118,17 @@ internal static class AppUpdaterTests
             Check(signed["phase"] as string == "available", "trusted publisher lost automatic update option");
             Check(signed.GetValueOrDefault("officialUpgrade") as bool? != true, "signed build must not mark officialUpgrade");
             await Exercise("install", "available", () => "fixture-publisher", "download", () => true);
+            // An update installer that does not check out: the next attempt
+            // uses the full installer. A refused full installer skips nothing.
+            var skipped = Path.Combine(AppUpdater.Root, "patch-skip.txt");
+            foreach (var (downloaded, job, skip) in new[] { ("downloaded", "download-resume", false), ("downloaded-patch", "download-patch", true) })
+            {
+                File.Delete(skipped);
+                var refused = await Exercise("install", downloaded, () => "fixture-publisher", "download");
+                Check(refused["phase"] as string == "failed", "an installer that is not signed was accepted");
+                Check(!Directory.Exists(Path.Combine(AppUpdater.Root, job)), "a refused download was kept");
+                Check(File.Exists(skipped) == skip && (!skip || File.ReadAllText(skipped) == "99.0.0"), "patch-skip.txt after a refused " + job);
+            }
             var failed = await Exercise("check", "failed", unsigned, "check");
             Check(failed["phase"] as string == "failed", "network failure was hidden as manual update");
             Console.WriteLine("Windows updater eligibility: unsigned/untrusted manual fallback, eligible official upgrade, trusted download and cooldown passed.");
