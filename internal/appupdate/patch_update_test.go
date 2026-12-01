@@ -368,6 +368,8 @@ func TestRefusedPatchGivesWayToTheFullInstaller(t *testing.T) {
 			"patch":            func(p *patchRelease) { p.fail[p.Patch.Name] = p.answers(code, nil) },
 			"update installer": func(p *patchRelease) { p.fail[p.Updater.Name] = p.answers(code, nil) },
 			"rest of the patch": func(p *patchRelease) {
+				// After a 416, the patch first starts over once.
+				downloadAttempts = 3
 				p.fail[p.Patch.Name] = func(r *http.Request, rest []byte) (*http.Response, error) {
 					if r.Header.Get("Range") == "" {
 						return p.drops(100)(r, rest)

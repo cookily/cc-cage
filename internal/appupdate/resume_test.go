@@ -3,6 +3,7 @@ package appupdate
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ type rangeSource struct {
 	requests []string
 	limit    func(request int) int // bytes served before the connection drops; <0 serves all
 	hang     func(request int) bool
+	noRanges bool // refuses to continue a download (416)
 }
 
 type cutBody struct {
@@ -46,6 +48,9 @@ func (s *rangeSource) RoundTrip(r *http.Request) (*http.Response, error) {
 	s.requests = append(s.requests, header)
 	offset, status := 0, 200
 	responseHeader := http.Header{}
+	if header != "" && s.noRanges {
+		return &http.Response{StatusCode: 416, Header: responseHeader, Body: http.NoBody, Request: r}, nil
+	}
 	if header != "" {
 		offset, _ = strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(header, "bytes="), "-"))
 		status = 206
@@ -154,6 +159,55 @@ func TestInterruptedDownloadResumesInALaterRun(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Dir(path))
 	if len(entries) != 1 {
 		t.Fatalf("leftover files: %v", entries)
+	}
+}
+
+// The stored part would make every retry fail in the same way until the next
+// release.
+func TestRefusedRangeStartsOverOnce(t *testing.T) {
+	a, content, digest, path := resumeFixture(t)
+	partial := path + "." + digest[:16] + ".part"
+	if err := os.WriteFile(partial, []byte(content[:100]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var shown []int64
+	retries := 0
+	run := func(source *rangeSource) error {
+		shown, retries = nil, 0
+		return download(context.Background(), &http.Client{Transport: source}, a, digest, path,
+			func(n int64) { shown = append(shown, n) }, func() { retries++ })
+	}
+
+	// A source that also drops connections: the second refusal is final.
+	source := &rangeSource{content: content, noRanges: true, limit: func(int) int { return 50 }}
+	var refused *refusedError
+	if err := run(source); !errors.As(err, &refused) || !strings.Contains(err.Error(), "HTTP 416") {
+		t.Fatal(err)
+	}
+	if got := strings.Join(source.requests, ","); got != "bytes=100-,,bytes=50-" {
+		t.Fatalf("requests=%q", got)
+	}
+	if got, _ := os.ReadFile(partial); string(got) != content[:50] {
+		t.Fatalf("%d bytes are stored", len(got))
+	}
+
+	// The next run starts over again, and this time the whole file comes. It
+	// is no interruption that continues from the stored bytes.
+	source = &rangeSource{content: content, noRanges: true}
+	if err := run(source); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(source.requests, ","); got != "bytes=50-," || retries != 0 {
+		t.Fatalf("requests=%q retries=%d", got, retries)
+	}
+	if len(shown) < 3 || shown[0] != 50 || shown[1] != 0 || shown[len(shown)-1] != a.Size {
+		t.Fatalf("progress=%v", shown)
+	}
+	if got, _ := os.ReadFile(path); string(got) != content {
+		t.Fatal("the archive differs")
+	}
+	if _, err := os.Stat(partial); !os.IsNotExist(err) {
+		t.Fatal("the unfinished download is still there")
 	}
 }
 

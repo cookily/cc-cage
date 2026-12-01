@@ -314,6 +314,12 @@ type refusedError struct{ error }
 
 func (e *refusedError) Unwrap() error { return e.error }
 
+// noResumeError refuses the rest of a file (416), as a proxy or cache on the
+// way that cannot serve part of one does. The whole file may still come.
+type noResumeError struct{ error }
+
+func (e *noResumeError) Unwrap() error { return e.error }
+
 // blockedError is a download's own path that cannot be replaced: another
 // program holds the file there, or it is not a file.
 type blockedError struct{ error }
@@ -377,6 +383,8 @@ func requestFrom(ctx context.Context, client *http.Client, raw string, offset in
 			case status == http.StatusProxyAuthRequired:
 				// Only a proxy asks for this: it says nothing about the file.
 				return nil, err
+			case status == http.StatusRequestedRangeNotSatisfiable && offset > 0:
+				err = &noResumeError{err}
 			}
 			return nil, &refusedError{err}
 		}
@@ -461,8 +469,9 @@ func releaseDigest(ctx context.Context, client *http.Client, c candidate) (strin
 }
 
 // download continues a partial file of the same digest and retries dropped
-// connections from the bytes already stored. Only a complete file whose size
-// and SHA-256 match is moved to path.
+// connections from the bytes already stored, or once from the start when the
+// source refuses to continue. Only a complete file whose size and SHA-256
+// match is moved to path.
 func download(ctx context.Context, client *http.Client, a asset, digest, path string, progress func(int64), retrying func()) error {
 	if a.Size <= 0 || a.Size > maxArchive {
 		return errors.New("发行包大小无效或超过 2 GiB")
@@ -537,6 +546,7 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		progress(offset)
 	}
 	var last error
+	startedOver := false
 	for attempt := 0; offset < a.Size; attempt++ {
 		if attempt >= downloadAttempts {
 			return last
@@ -554,6 +564,21 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		attemptCtx, cancel := context.WithCancel(ctx)
 		watchdog := time.AfterFunc(downloadStall, cancel)
 		resp, err := requestFrom(attemptCtx, client, a.URL, offset)
+		var noResume *noResumeError
+		if !startedOver && errors.As(err, &noResume) {
+			// Every retry would ask for the same rest of the file. Once only:
+			// a source that also drops connections could go on forever.
+			startedOver = true
+			if err := restart(); err != nil {
+				watchdog.Stop()
+				cancel()
+				discard = true
+				return err
+			}
+			progress(0)
+			watchdog.Reset(downloadStall)
+			resp, err = requestFrom(attemptCtx, client, a.URL, 0)
+		}
 		if err == nil {
 			expected := a.Size
 			if resp.StatusCode == http.StatusPartialContent {
