@@ -1227,11 +1227,12 @@ func (s *Server) refreshProxySubscriptions() {
 	if err != nil {
 		return
 	}
-	// An account route an earlier job kept from applying goes in first.
-	if s.accountRoutesPending.Swap(false) {
-		if _, err := s.submitJob("proxy", s.applyAccountRoutes); err != nil {
-			s.accountRoutesPending.Store(true)
-		}
+	// An account route an earlier job kept from applying goes in first, and
+	// one nobody confirmed once nothing would be cut off.
+	if s.accountRoutesPending.Load() || s.accountRoutesWaiting.Load() && !s.proxyInUse() {
+		s.accountRoutesPending.Store(false)
+		s.accountRoutesWaiting.Store(false)
+		s.applyAccountRoutesNow()
 		return
 	}
 	// A put-off update goes in once nothing would be cut off. Until then no

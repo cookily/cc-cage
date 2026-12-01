@@ -27,6 +27,8 @@ type claudeDetected struct {
 type claudePanelAccount struct {
 	claudeAccount
 	Notices []claudeAccountNotice `json:"notices,omitempty"`
+	// RoutePending: the running core lacks the account's route.
+	RoutePending bool `json:"route_pending,omitempty"`
 }
 
 type claudePanel struct {
@@ -38,6 +40,8 @@ type claudePanel struct {
 	DetectionStatus        string               `json:"detection_status"`
 	DetectionError         string               `json:"detection_error,omitempty"`
 	LoginNotice            string               `json:"login_notice,omitempty"`
+	// ApplyJob is the job that puts a saved account route in the core.
+	ApplyJob string `json:"apply_job,omitempty"`
 }
 
 func (s *Server) probeClaude(ctx context.Context, guestID string) (claudeGuestSnapshot, error) {
@@ -211,6 +215,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	if ready && !update && list.PendingLogin != "" && !s.claudeLoginActive(list.PendingLogin) {
 		_ = s.recoverClaudePending(ctx, list.PendingLogin, false)
 	}
+	pending := s.pendingAccountRoutes(list.Accounts) // asks the core: not under the lock
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	list, err = s.loadClaudeAccounts()
@@ -225,6 +230,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 		a := &view.Accounts[i]
 		a.UsageChecking = !a.CodeUnlinked && m.usageActive[claudeIdentityHash(a.Email, a.Organization)] != nil
 		a.Notices = notices[a.guestID()]
+		a.RoutePending = a.ProxyNodeID != "" && pending[a.route()]
 	}
 	return view, list, nil
 }

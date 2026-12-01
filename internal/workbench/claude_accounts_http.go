@@ -31,7 +31,11 @@ var errClaudeAccessLost = errors.New("Cage lite 已锁定，请先解锁")
 type claudeAccountInput struct {
 	ProxyNodeID *string `json:"proxy_node_id,omitempty"`
 	// ProxyViaID goes with ProxyNodeID: the 前置 for that exit, "" for none.
-	ProxyViaID              *string           `json:"proxy_via_id,omitempty"`
+	// Left out, the account keeps its 前置.
+	ProxyViaID *string `json:"proxy_via_id,omitempty"`
+	// ConfirmApply: the user agreed to the restart of the core that the new
+	// route needs (errAccountRouteConfirm).
+	ConfirmApply            bool              `json:"confirm_apply,omitempty"`
 	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
 	Action                  string            `json:"action"`
 	Identity                string            `json:"identity"`
@@ -46,6 +50,10 @@ type claudeAccountInput struct {
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
+	s.replyClaudeAccounts(w, r, "")
+}
+
+func (s *Server) replyClaudeAccounts(w http.ResponseWriter, r *http.Request, applyJob string) {
 	if r.URL.Query().Get("panel") == "visible" {
 		m := &s.claudeAccounts
 		m.mu.Lock()
@@ -59,6 +67,7 @@ func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	view.ApplyJob = applyJob
 	jsonReply(w, view)
 	s.pollClaudeAccounts(list)
 }
@@ -69,7 +78,10 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var err error
+	applyJob := ""
 	switch input.Action {
+	case "login_exit":
+		applyJob, err = s.applyLoginExit(input)
 	case "join":
 		err = s.joinClaudeDefault(r.Context(), input.Identity)
 	case "cancel":
@@ -98,6 +110,7 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			s.op.Lock()
 			defer s.op.Unlock()
 		}
+		restart := false
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		list, loadErr := s.loadClaudeAccounts()
@@ -150,21 +163,29 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		} else if err == nil {
 			err = list.change(input)
 			if err == nil && input.ProxyNodeID != nil {
-				err = s.setAccountNode(&list, input)
+				restart, err = s.setAccountNode(&list, input)
 			}
 		}
 		if err == nil {
 			err = s.saveClaudeAccounts(list)
 		}
 		m.mu.Unlock()
+		// Saved first: the job applies the saved accounts. It runs once this
+		// request lets go of the operation lock.
+		if err == nil && restart {
+			applyJob = s.applyAccountRoutesNow()
+		}
 	default:
 		err = errors.New("未知 Claude 账号操作")
 	}
 	if err != nil {
+		if errors.Is(err, errAccountRouteConfirm) {
+			w.Header().Set("X-Cage-Recovery", accountRouteConfirm)
+		}
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	s.listClaudeAccounts(w, r)
+	s.replyClaudeAccounts(w, r, applyJob)
 }
 
 // Terminal admission holds op through publication. Cancellation must not

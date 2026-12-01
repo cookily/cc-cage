@@ -63,6 +63,9 @@ func (s *Server) newTerminal(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errTerminalsClosed):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, errAccountRouteConfirm):
+		w.Header().Set("X-Cage-Recovery", accountRouteConfirm)
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, errTerminalBusy), errors.Is(err, errTerminalNotReady), errors.Is(err, errTerminalLimit):
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, errTerminalStart):

@@ -572,7 +572,9 @@ func offlineNamespaceScript() string {
 		"exec unshare -Urnm /bin/bash -c " + shellescape.Quote(enterDirect)
 }
 
-func (s *Server) setLoginDraftNode(id, node, via string) error {
+// setLoginDraftNode saves the exit of the account being added. Its route is
+// in the core by then (checkLoginExit), or goes in at the core's next start.
+func (s *Server) setLoginDraftNode(id, node string, asked *string) error {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -583,9 +585,8 @@ func (s *Server) setLoginDraftNode(id, node, via string) error {
 	if id == "" || list.PendingLogin != id {
 		return errors.New("新增账号授权已结束，请刷新")
 	}
-	if node == "" {
-		via = ""
-	} else if err := s.validateAccountNode(node, via); err != nil {
+	via, err := s.nextAccountVia(node, list.PendingProxyVia, asked)
+	if err != nil {
 		return err
 	}
 	if node == list.PendingProxyNode && via == list.PendingProxyVia {
@@ -595,13 +596,85 @@ func (s *Server) setLoginDraftNode(id, node, via string) error {
 		return errors.New("已有授权正在进行，请先完成或取消")
 	}
 	list.PendingProxyNode, list.PendingProxyVia = node, via
-	if err := s.saveClaudeAccounts(list); err != nil {
+	return s.saveClaudeAccounts(list)
+}
+
+// checkLoginExit checks the exit of an account to be added, before anything
+// is saved. errAccountRouteConfirm: its route needs a restart of the core.
+func (s *Server) checkLoginExit(node string, asked *string) error {
+	m := &s.claudeAccounts
+	m.mu.Lock()
+	list, err := s.loadClaudeAccounts()
+	m.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	if node != "" {
-		s.applyAccountRoutesSoon()
+	via, err := s.nextAccountVia(node, list.PendingProxyVia, asked)
+	if err != nil {
+		return err
+	}
+	if s.accountRouteRestarts(node, via) {
+		return errAccountRouteConfirm
 	}
 	return nil
+}
+
+// applyLoginExit saves the exit of an account to be added and applies its
+// route, so the sign-in that follows can go out through it: the sign-in's
+// request holds the operation lock, which the restart of the core needs. It
+// returns the job to wait for, "" when there is nothing to apply.
+func (s *Server) applyLoginExit(in claudeAccountInput) (string, error) {
+	if in.ProxyNodeID == nil || *in.ProxyNodeID == "" || !s.accountDesktopsSupported() {
+		return "", errors.New("仅可为新增的 Linux 账号选择代理节点")
+	}
+	if !s.op.TryLock() {
+		return "", errTerminalBusy
+	}
+	defer s.op.Unlock()
+	err := s.checkLoginExit(*in.ProxyNodeID, in.ProxyViaID)
+	restart := errors.Is(err, errAccountRouteConfirm)
+	if err != nil && !(restart && in.ConfirmApply) {
+		return "", err
+	}
+	selection, err := s.selectClaudeAccount("", true, "")
+	if err != nil {
+		return "", err
+	}
+	if err := s.setLoginDraftNode(selection.ID, *in.ProxyNodeID, in.ProxyViaID); err != nil || !restart {
+		return "", err
+	}
+	job := s.applyAccountRoutesNow()
+	if job == "" {
+		return "", managedproxy.ErrAccountViaNotApplied
+	}
+	return job, nil
+}
+
+// nextAccountVia is the 前置 an account gets with exit: the one asked for, or
+// else the one it has, so changing the exit never turns it off by itself
+// (user, 2026-12-01). There is none without an exit of its own, nor with a
+// Ferry exit, which goes through the environment's. The route is checked.
+func (s *Server) nextAccountVia(exit, current string, asked *string) (string, error) {
+	if exit == "" {
+		return "", nil
+	}
+	via := current
+	if asked != nil {
+		via = *asked
+	} else if via != "" {
+		store, err := managedproxy.Load(s.profile)
+		if err != nil {
+			return "", err
+		}
+		store.ViaRelaySources = s.ferryRelaySources(store)
+		if store.RelayedNode(exit) {
+			via = ""
+		}
+	}
+	if via == exit {
+		return "", managedproxy.ErrAccountViaIsExit
+	}
+	return via, s.validateAccountNode(exit, via)
 }
 
 // validateAccountNode checks an account exit, through via when set.
@@ -655,39 +728,98 @@ func (s *Server) ferryRelaySources(p managedproxy.Store) []string {
 	return nil
 }
 
-// accountRouteApplied says the running core has this account route as the
-// store would render it now: a chosen 前置 registered, a Ferry exit going
-// through the environment's 前置. Otherwise an apply starts (or waits for the
-// job running now) and the account is asked to wait for it, rather than going
-// out another way. Other accounts' routes do not matter here.
-func (s *Server) accountRouteApplied(route string) error {
+// errAccountRouteConfirm: the running core lacks the route, and putting it in
+// restarts the core, which cuts every connection. Nothing was changed. The
+// page asks the user first, then sends the request again with confirm_apply
+// (user, 2026-12-01); accountRouteConfirm is its X-Cage-Recovery.
+var errAccountRouteConfirm = errors.New("应用账号线路需要重启代理核心，所有连接会断开；确认后请带 confirm_apply 重试")
+
+const accountRouteConfirm = "account-route-confirm"
+
+// missingAccountRoute says the store applied to the core does not render this
+// account route as the store would now: a chosen 前置 registered, a Ferry exit
+// going through the environment's 前置. Other accounts' routes do not matter.
+func missingAccountRoute(p managedproxy.Store, ferry []string, route, exit string) bool {
+	want := p
+	want.ViaRelaySources = ferry
+	return !p.HasAccountRoute(route) || p.RelayedNode(exit) != want.RelayedNode(exit)
+}
+
+// appliedProxyStore is the store the core runs from. Without one, the next
+// apply renders every account route, and the gate reports it meanwhile.
+func (s *Server) appliedProxyStore() (managedproxy.Store, bool) {
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
-		return err
+		return managedproxy.Store{}, false
 	}
 	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
-	if err != nil {
-		return nil // the gate reports a route that is not applied
+	return p, err == nil
+}
+
+// accountCoreRunning: a core that does not run cuts nothing off, and its next
+// start (applyProxy) renders the routes.
+func (s *Server) accountCoreRunning(p managedproxy.Store) bool {
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 3*time.Second)
+	defer cancel()
+	return proxyCoreRunning(ctx, s.profile, p)
+}
+
+// accountRouteRestarts says an account's route needs a restart of the core.
+func (s *Server) accountRouteRestarts(exit, via string) bool {
+	if exit == "" {
+		return false
 	}
-	want := p
-	want.ViaRelaySources = s.ferryRelaySources(p)
-	exit := p.AccountExit(route)
-	if p.HasAccountRoute(route) && p.RelayedNode(exit) == want.RelayedNode(exit) {
+	p, ok := s.appliedProxyStore()
+	return ok && missingAccountRoute(p, s.ferryRelaySources(p), managedproxy.AccountRouteID(exit, via), exit) && s.accountCoreRunning(p)
+}
+
+// pendingAccountRoutes are the routes of these accounts that the running core
+// lacks, for the page.
+func (s *Server) pendingAccountRoutes(accounts []claudeAccount) map[string]bool {
+	pending := map[string]bool{}
+	if !slices.ContainsFunc(accounts, func(a claudeAccount) bool { return a.ProxyNodeID != "" }) {
+		return pending
+	}
+	p, ok := s.appliedProxyStore()
+	if !ok {
+		return pending
+	}
+	ferry := s.ferryRelaySources(p)
+	for _, a := range accounts {
+		if a.ProxyNodeID != "" && p.CheckAccountRoute(a.ProxyNodeID, a.ProxyViaID) == nil && missingAccountRoute(p, ferry, a.route(), a.ProxyNodeID) {
+			pending[a.route()] = true
+		}
+	}
+	if len(pending) > 0 && !s.accountCoreRunning(p) {
+		return map[string]bool{}
+	}
+	return pending
+}
+
+// accountRouteApplied says the running core has this account route. Without
+// it, the account does not go out another way: the route goes in when that
+// cuts nothing off, and until then the account waits or the user applies it.
+func (s *Server) accountRouteApplied(route string) error {
+	if _, err := loadConfig(s.configPath); err != nil {
+		return err
+	}
+	p, ok := s.appliedProxyStore()
+	if !ok || !missingAccountRoute(p, s.ferryRelaySources(p), route, p.AccountExit(route)) {
 		return nil
 	}
-	s.applyAccountRoutesSoon()
+	if s.proxyInUse() {
+		s.accountRoutesWaiting.Store(true)
+	} else {
+		s.applyAccountRoutesNow()
+	}
 	return managedproxy.ErrAccountViaNotApplied
 }
 
 // accountRoutesStale says the running core lacks an account route the
 // store would render now (accountRoutes).
 func (s *Server) accountRoutesStale() bool {
-	cfg, err := loadConfig(s.configPath)
-	if err != nil {
-		return false
-	}
-	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
-	if err != nil {
+	p, ok := s.appliedProxyStore()
+	if !ok {
 		return false // nothing applied: the next apply renders them
 	}
 	ferry, vias := s.accountRoutes(p)
@@ -702,54 +834,65 @@ func (s *Server) accountRoutesStale() bool {
 	return false
 }
 
-// applyAccountRoutesSoon applies the store again (the core restarts, as for a
+// applyAccountRoutesNow applies the store again (the core restarts, as for a
 // change of the environment's route) when the running core lacks an account
-// route. While another job runs (an account's Desktop starting, say) it is
-// queued, and the network monitor starts it once that job ends
-// (refreshProxySubscriptions).
-func (s *Server) applyAccountRoutesSoon() {
+// route; the caller saved the accounts first, and the user confirmed it or
+// nothing would be cut off. It returns the job. While another job runs (an
+// account's Desktop starting, say) it is queued and returns "": the network
+// monitor starts it once that job ends (refreshProxySubscriptions).
+func (s *Server) applyAccountRoutesNow() string {
 	if !s.accountRoutesStale() {
-		return
+		return ""
 	}
-	if _, err := s.submitJob("proxy", s.applyAccountRoutes); err != nil {
+	job, err := s.submitJob("proxy", s.applyAccountRoutes)
+	if err != nil {
 		s.accountRoutesPending.Store(true)
+		return ""
 	}
+	return job.ID
 }
 
 // applyAccountRoutes is the job: a restart of the core with every account
-// route, unless an apply since did it.
+// route, unless an apply since did it or the core no longer runs.
 func (s *Server) applyAccountRoutes() error {
-	if !s.accountRoutesStale() {
+	if p, ok := s.appliedProxyStore(); !ok || !s.accountRoutesStale() || !s.accountCoreRunning(p) {
 		return nil
 	}
 	return proxyActionFailure("restart", s.changeProxy("restart", proxyInput{}, nil))
 }
 
-// The caller holds the operation and account locks, also used by terminal admission.
-func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) error {
+// setAccountNode changes an account's exit and 前置 in list, which the caller
+// saves; restart says the core must then restart for the route, which the
+// user confirmed. The caller holds the operation and account locks, also used
+// by terminal admission.
+func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) (restart bool, err error) {
 	a := list.find(in.ID)
 	if a == nil || in.Action != "update" || !s.accountDesktopsSupported() {
-		return errors.New("当前环境不支持账号出口")
+		return false, errors.New("当前环境不支持账号出口")
 	}
-	node, via := *in.ProxyNodeID, ""
-	if in.ProxyViaID != nil && node != "" {
-		via = *in.ProxyViaID
+	node := *in.ProxyNodeID
+	via, err := s.nextAccountVia(node, a.ProxyViaID, in.ProxyViaID)
+	if err != nil {
+		return false, err
 	}
-	if node != "" {
-		if err := s.validateAccountNode(node, via); err != nil {
-			return err
+	// Asked for only once nothing else can refuse the change.
+	confirm := func() (bool, error) {
+		restart := s.accountRouteRestarts(node, via)
+		if restart && !in.ConfirmApply {
+			return false, errAccountRouteConfirm
 		}
+		return restart, nil
 	}
 	if node == a.ProxyNodeID && via == a.ProxyViaID && !a.DesktopDedicatedNetwork {
-		return nil
+		return confirm()
 	}
 	for _, t := range s.terminals.snapshot() {
 		if t["claude_account_id"] == a.ID && t["closed"] == false {
-			return errors.New("请先关闭该账号的终端，再切换出口")
+			return false, errors.New("请先关闭该账号的终端，再切换出口")
 		}
 	}
 	if s.mobileCLI.activeAccounts()[a.ID] > 0 {
-		return errors.New("请等待该账号的手机任务结束后再切换出口")
+		return false, errors.New("请等待该账号的手机任务结束后再切换出口")
 	}
 	if s.vmRunning() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -764,27 +907,25 @@ func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) 
 		}
 		state, err := s.guest(ctx, fmt.Sprintf("systemctl show --property=ActiveState --value %s", unit))
 		if err != nil {
-			return errors.New("无法确认账号 Desktop 状态，暂未更改出口")
+			return false, errors.New("无法确认账号 Desktop 状态，暂未更改出口")
 		}
 		switch strings.TrimSpace(string(state)) {
 		case "inactive", "failed":
 		default:
-			return errors.New("请先关闭该账号的 Desktop，再切换出口")
+			return false, errors.New("请先关闭该账号的 Desktop，再切换出口")
 		}
 		if a.ProxyNodeID != "" {
 			if err := s.checkAccountNetworkIdle(ctx, a.ID, "无法确认账号进程状态，暂未更改出口", "该账号仍有后台进程，请结束后再切换出口"); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
+	if restart, err = confirm(); err != nil {
+		return false, err
+	}
 	a.ProxyNodeID, a.ProxyViaID = node, via
 	a.DesktopDedicatedNetwork = false
-	if node != "" {
-		// Runs once this request has saved the account and let go of the
-		// operation lock.
-		s.applyAccountRoutesSoon()
-	}
-	return nil
+	return restart, nil
 }
 
 func (s *Server) checkAccountNetworkIdle(ctx context.Context, id, probeErrMsg, busyErrMsg string) error {

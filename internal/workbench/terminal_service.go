@@ -30,7 +30,7 @@ var (
 type terminalRequest struct {
 	BackgroundLogin bool    `json:"background_login,omitempty"`
 	LoginProxyNode  *string `json:"login_proxy_node,omitempty"`
-	LoginProxyVia   string  `json:"login_proxy_via,omitempty"`
+	LoginProxyVia   *string `json:"login_proxy_via,omitempty"`
 	Workspace       string  `json:"workspace"`
 	Kind            string  `json:"kind"`
 	ClaudeAccountID string  `json:"claude_account_id"`
@@ -347,7 +347,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
 	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) ||
-		input.LoginProxyVia != "" && (input.LoginProxyNode == nil || *input.LoginProxyNode == "") {
+		input.LoginProxyVia != nil && *input.LoginProxyVia != "" && (input.LoginProxyNode == nil || *input.LoginProxyNode == "") {
 		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
 	}
 	var sharedRecord *mobileRecord
@@ -430,6 +430,14 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	var finished func()
 	if managed {
 		login := input.Kind == "claude-login"
+		// The route must be in the core before the sign-in starts; putting
+		// it in here would need the operation lock this request holds. The
+		// page applies it first (applyLoginExit).
+		if input.LoginProxyNode != nil {
+			if err := s.checkLoginExit(*input.LoginProxyNode, input.LoginProxyVia); err != nil {
+				return nil, err
+			}
+		}
 		if input.loginDraft != nil {
 			selection = *input.loginDraft
 		} else if sharedRecord != nil && sharedRecord.Terminal {

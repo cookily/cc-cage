@@ -125,17 +125,18 @@ func TestAccountRoutesRestartTheCoreOnlyWhenMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.setJobForTest(Job{ID: "busy", Kind: "start", Running: true})
-	if err := s.setLoginDraftNode(routePending, "", ""); err != nil {
+	if err := s.setLoginDraftNode(routePending, "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if s.accountRoutesPending.Load() {
+	if s.applyAccountRoutesNow() != "" || s.accountRoutesPending.Load() {
 		t.Fatal("the environment's exit asked for a core restart")
 	}
 	// A chosen 前置 the core lacks, during another job: queued.
-	if err := s.setLoginDraftNode(routePending, ids["qa"], ids["hk"]); err != nil {
+	hk := ids["hk"]
+	if err := s.setLoginDraftNode(routePending, ids["qa"], &hk); err != nil {
 		t.Fatal(err)
 	}
-	if !s.accountRoutesStale() || !s.accountRoutesPending.Load() {
+	if s.applyAccountRoutesNow() != "" || !s.accountRoutesStale() || !s.accountRoutesPending.Load() {
 		t.Fatal("a missing account route was not queued")
 	}
 	if err := s.accountRouteApplied(managedproxy.AccountRouteID(ids["qa"], ids["hk"])); !errors.Is(err, managedproxy.ErrAccountViaNotApplied) {

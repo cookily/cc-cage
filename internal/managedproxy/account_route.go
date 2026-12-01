@@ -28,7 +28,8 @@ type AccountVia struct {
 var (
 	ErrAccountViaGone       = errors.New("账号的前置节点已移除，请重新选择")
 	ErrAccountViaFerry      = errors.New("Ferry 出口不能当前置")
-	ErrAccountViaNotApplied = errors.New("账号的前置还没有应用，请稍后再试")
+	ErrAccountViaIsExit     = errors.New("更改账号线路失败，原因是出口和前置是同一个节点。解决建议：重新选择前置或出口。")
+	ErrAccountViaNotApplied = errors.New("使用账号失败，原因是它的线路还没有应用。解决建议：稍后再试，或在账号设置里点「应用」。")
 	errAccountExitGone      = errors.New("账号绑定的代理节点已移除，请重新选择")
 )
 
