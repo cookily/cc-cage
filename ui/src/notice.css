@@ -1,0 +1,23 @@
+/* The block above the status bar's right end (notice.jsx), in the place and
+   the look of the operation log, and on top of it. */
+.notice {
+  position: fixed; z-index: 26;
+  right: 12px; bottom: calc(var(--status-bar-height, 32px) + 8px);
+  max-width: min(360px, calc(100vw - 24px));
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start; column-gap: 10px;
+  padding: 10px 8px 10px 14px;
+  background: var(--paper); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.16), var(--shadow-xs, none);
+  animation: notice-in 170ms ease-out;
+}
+@keyframes notice-in { from { opacity: 0; transform: translateY(6px); } }
+.notice > .status-icon { margin-top: 4px; }
+.notice-text { min-width: 0; padding-block: 2px; }
+.notice-text p { margin: 0; font-size: 0.8571rem; line-height: 20px; overflow-wrap: anywhere; }
+.notice-text .notice-title { font-size: 0.9286rem; font-weight: 600; color: var(--strong); }
+.notice-text .notice-title + p { color: var(--muted); }
+.notice > .icon-button { width: 24px; height: 24px; min-width: 0; min-height: 0; padding: 0; border: none; background: none; color: var(--muted); }
+.notice > .icon-button:hover { color: var(--strong); }
+:root[data-reduced-motion="true"] .notice { animation: none; }
+@media (prefers-reduced-motion: reduce) { .notice { animation: none; } }

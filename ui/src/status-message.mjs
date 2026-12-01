@@ -2,14 +2,13 @@
 // Pure so it can be tested without React; status-activity.jsx and
 // operation-log.jsx use it.
 
-// statusMessage picks the status bar's message: a notification first, then
-// the running job's short stage, then a failed job's short result, then the
-// resting text. tone is "busy" (the light sweep), "fail" (red), "warn"
+// statusMessage picks the status bar's message: the running job's short
+// stage, then a failed job's short result, then the resting text. Notices
+// have a block of their own (notice.jsx). tone is "busy" (the light sweep), "fail" (red), "warn"
 // (orange, a failure whose level is 警告) or "". A failure's sentence goes to
 // the log, not here. raw is the backend text the
 // message stands for, for the safety checklist link.
-export function statusMessage({ toast = "", toastTone = "", job, running = false, ready = false, remote = false } = {}) {
-  if (toast) return { text: toast, tone: toastTone === "error" ? "fail" : "", raw: toast };
+export function statusMessage({ job, running = false, ready = false, remote = false } = {}) {
   if (job?.running) {
     const text = job.stage || job.message || "";
     return { text, tone: text ? "busy" : "", raw: "" };

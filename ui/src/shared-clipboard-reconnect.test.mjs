@@ -335,7 +335,7 @@ test("only refused files make the connection to an older guest start again", asy
       w.copyInGuest({ private: true }); await w.wait(1000);
       assert.equal(w.connects, 1);
       w.copyOnHost({ files: ["/host/file"] }); await w.wait(1000);
-      await assert.rejects(Promise.all([w.controller.sync(), w.wait(100)]), /^Error: 粘贴失败，原因是环境无法接收这份内容。解决建议：重新复制。$/);
+      await assert.rejects(Promise.all([w.controller.sync(), w.wait(100)]), /^Error: 粘贴失败\n环境无法接收，请重新复制$/);
       await w.wait(5000);
       assert.equal(w.connects, connects);
       assert.equal(w.active, true);

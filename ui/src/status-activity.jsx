@@ -78,7 +78,7 @@ function LogIcon() {
 // icon opens the log; the icon shows a red dot after a failure until then.
 // hideMessage keeps only the icon (first run, while the install card shows
 // the progress).
-export function StatusActivity({ job, toast, toastCount = 0, toastTone, running, ready, remote, hideMessage = false, exportAlways = false }) {
+export function StatusActivity({ job, toast, toastCount = 0, running, ready, remote, hideMessage = false, exportAlways = false }) {
   const tr = useTranslation();
   const anchor = useRef(null), iconRef = useRef(null), textRef = useRef(null);
   const [open, setOpen] = useState(false);
@@ -87,7 +87,7 @@ export function StatusActivity({ job, toast, toastCount = 0, toastTone, running,
   const seen = useSyncExternalStore(subscribeSeen, readSeen);
   useStatusBarHeight(anchor);
 
-  const message = statusMessage({ toast, toastTone, job, running, ready, remote });
+  const message = statusMessage({ job, running, ready, remote });
   const text = message.text ? localizeBackendMessage(message.text, tr) : "";
   const dot = !open && unreadFailure(job, seen);
 
@@ -109,7 +109,7 @@ export function StatusActivity({ job, toast, toastCount = 0, toastTone, running,
   useEffect(() => {
     if (!toast) return undefined;
     setSpoken("");
-    const timer = setTimeout(() => setSpoken(localizeBackendMessage(toast, tr)), 60);
+    const timer = setTimeout(() => setSpoken(toast.split("\n").map(line => localizeBackendMessage(line, tr)).join(" ")), 60);
     return () => clearTimeout(timer);
   }, [toast, toastCount]);
 

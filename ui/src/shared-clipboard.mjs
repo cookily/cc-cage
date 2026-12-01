@@ -20,27 +20,27 @@ export const clipboardReconnectDelay = failures => Math.min(1500 * 2 ** Math.max
 // Content that could not be shared is tried again after a growing pause.
 export const clipboardContentDelay = attempts => Math.min(300 * 2 ** attempts, 300000);
 
-// Why something could not be shared: the kind the log names, then the fact
-// and the advice the user sees.
+// Why something could not be shared: the kind the log names, then what the
+// user sees under the title: the fact and what to do.
 export const clipboardCauses = {
-  "text-size": ["文本超过 2 MB", "分段复制"],
-  "image-size": ["图片超过 20 MB", "缩小图片后重新复制"],
-  "image-pixels": ["图片超过 4000 万像素", "缩小图片后重新复制"],
-  "image-limits": ["图片超过 20 MB 或 4000 万像素", "缩小图片后重新复制"],
-  busy: ["剪贴板被其他程序占用", "稍后重试"],
-  damaged: ["图片已损坏或格式不支持", "重新复制图片"],
-  files: ["文件传递失败", "检查文件和大小；格式无法安全清理时，可在设置→通用中允许原样传递，元数据可能保留"],
-  "guest-files": ["文件不存在或无法读取", "检查文件后重新复制"],
-  "guest-limits": ["文件不存在，或内容超过大小限制", "检查文件和大小后重新复制"],
-  "host-unread": ["本机剪贴板的新内容无法读取", "在本机重新复制"],
-  refused: ["环境无法接收这份内容", "重新复制"],
-  timeout: ["环境 8 秒内没有确认", "稍后重试"],
-  unknown: ["未知错误", "重新复制；仍失败时导出诊断包"],
+  "text-size": "文本超过 2 MB，请分段复制",
+  "image-size": "图片超过 20 MB，请缩小后重新复制",
+  "image-pixels": "图片超过 4000 万像素，请缩小后重新复制",
+  "image-limits": "图片超过 20 MB 或 4000 万像素，请缩小后重新复制",
+  busy: "剪贴板被其他程序占用，请稍后重试",
+  damaged: "图片损坏或格式不支持，请重新复制",
+  files: "文件传递失败，请检查文件和大小；也可在设置 → 通用中允许原样传递，元数据可能保留",
+  "guest-files": "文件不存在或无法读取，请检查后重新复制",
+  "guest-limits": "文件不存在或内容过大，请检查后重新复制",
+  "host-unread": "本机的新内容无法读取，请重新复制",
+  refused: "环境无法接收，请重新复制",
+  timeout: "环境 8 秒没有响应，请稍后重试",
+  unknown: "未知错误，请重新复制；仍失败请导出诊断包",
 };
 export const clipboardFailures = {
-  paste: "粘贴失败，原因是{0}。解决建议：{1}。",
-  toGuest: "复制到环境失败，原因是{0}。解决建议：{1}。",
-  toHost: "复制到本机失败，原因是{0}。解决建议：{1}。",
+  paste: "粘贴失败",
+  toGuest: "复制到环境失败",
+  toHost: "复制到本机失败",
 };
 // Messages of the desktop apps and the guest that tell a cause. They only
 // choose a text above. Others can be system text, or come from a program in
@@ -62,7 +62,8 @@ const causeOf = error => {
   const message = typeof error === "string" ? error : error?.cause?.message || error?.message || "";
   return causeMessages.find(([pattern]) => pattern.test(message))?.[1] || "unknown";
 };
-const failureText = (failure, kind) => translate(clipboardFailures[failure], ...clipboardCauses[kind].map(text => translate(text)));
+// A title and a line under it, as notice.jsx shows them.
+const failureText = (failure, kind) => `${translate(clipboardFailures[failure])}\n${translate(clipboardCauses[kind])}`;
 
 // One copied item cannot be shared; the connection itself is fine.
 class ClipboardContentError extends Error {
@@ -189,7 +190,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, memory = 
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
   });
-  const notify = (failure, kind) => { if (!disposed && !errorShown) { errorShown = true; onStatus(failureText(failure, kind)); } };
+  const notify = (failure, kind) => { if (!disposed && !errorShown) { errorShown = true; onStatus(failureText(failure, kind), "error"); } };
   const log = (direction, what, outcome) => report(`clipboard: ${direction}, ${what}, ${outcome}`);
   // `encoded` names the content, to notice when it is slow.
   const send = (connection, content, encoded) => new Promise((resolve, reject) => {
@@ -531,7 +532,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, memory = 
           if (result.superseded) continue;
           // Also when a newer guest copy follows: this is what the host holds.
           revision = result.revision; hostContent = copy.encoded;
-          if (copy === guestCopy) onStatus(copy.content.files ? "文件已复制到本机，可在本机粘贴" : "已复制到本机");
+          if (copy === guestCopy) onStatus(copy.content.files ? "文件已复制到本机，可在本机粘贴" : "已复制到本机", "success");
         }
         if (copy !== guestCopy) return;
         if (copy.attempts) log("guest to host", describe(copy.content), `shared after ${copy.attempts} failures`);

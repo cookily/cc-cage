@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { announcement, eventLog, jobNames, logGroups, logTime, normalLogLevel, rawLog, simpleLog, statusMessage, unreadFailure } from "./status-message.mjs";
 
-test("the status bar shows a notification, then the stage, then a failure, then the resting text", () => {
+test("the status bar shows the stage, then a failure, then the resting text", () => {
   const job = { id: "a", running: true, stage: "启动浏览器", message: "正在启动浏览器、编辑器与共享文件…" };
-  assert.deepEqual(statusMessage({ toast: "项目文件已刷新", job }), { text: "项目文件已刷新", tone: "", raw: "项目文件已刷新" });
-  assert.equal(statusMessage({ toast: "保存失败", toastTone: "error", job }).tone, "fail");
   assert.deepEqual(statusMessage({ job }), { text: "启动浏览器", tone: "busy", raw: "" });
   // A backend without stages still shows its message.
   assert.equal(statusMessage({ job: { running: true, message: "正在准备…" } }).text, "正在准备…");

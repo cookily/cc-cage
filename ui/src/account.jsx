@@ -677,7 +677,7 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
     try {
       await act(action);
     } catch (e) {
-      onStatus(e.message);
+      onStatus(e.message, "error");
     }
   };
   return (

@@ -272,7 +272,7 @@ test("a paste names why host content cannot be read and can be tried again at on
   try {
     await settle();
     f.failRead("图片不能超过 20 MB"); f.host({ text: "after the lock" });
-    await assert.rejects(f.controller.sync(), /粘贴失败，原因是图片超过 20 MB。解决建议：缩小图片后重新复制。/);
+    await assert.rejects(f.controller.sync(), /粘贴失败\n图片超过 20 MB，请缩小后重新复制/);
     await assert.rejects(f.controller.sync(), /图片超过 20 MB/);
     f.failRead("");
     await f.controller.sync();
@@ -678,9 +678,9 @@ test("external clipboard revision bumps with identical content or native unchang
 test("host content over the guest's limits is not sent, and a paste names why", async () => {
   const image = size => Buffer.alloc(size, 1).toString("base64");
   for (const [content, reason] of [
-    [{ text: "x".repeat(31 * 1024 * 1024) }, /粘贴失败，原因是文本超过 2 MB。解决建议：分段复制。/],
-    [{ text: "字".repeat(700 * 1024) }, /粘贴失败，原因是文本超过 2 MB。/],
-    [{ png: image(20 * 1024 * 1024 + 1) }, /粘贴失败，原因是图片超过 20 MB。/],
+    [{ text: "x".repeat(31 * 1024 * 1024) }, /^Error: 粘贴失败\n文本超过 2 MB，请分段复制$/],
+    [{ text: "字".repeat(700 * 1024) }, /粘贴失败\n文本超过 2 MB/],
+    [{ png: image(20 * 1024 * 1024 + 1) }, /粘贴失败\n图片超过 20 MB/],
   ]) {
     const f = fixture({ initial: content });
     try {
@@ -895,7 +895,7 @@ test("content that one display refused is replaced when the host returns to earl
 
 test("each cause of a failure is named, and has an English text", () => {
   const english = JSON.parse(readFileSync(new URL("./locales/en.json", import.meta.url), "utf8"));
-  for (const text of [...Object.values(clipboardFailures), ...Object.values(clipboardCauses).flat(), "剪贴板被其他程序占用", "图片无法读取"]) {
+  for (const text of [...Object.values(clipboardFailures), ...Object.values(clipboardCauses), "剪贴板被其他程序占用", "图片无法读取"]) {
     assert.ok(english[text] && !/\p{Script=Han}/u.test(english[text]), text);
   }
 });
@@ -904,39 +904,39 @@ test("a failure names its cause and never shows system text or the guest's own w
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const english = JSON.parse(readFileSync(new URL("./locales/en.json", import.meta.url), "utf8"));
   for (const [error, fact] of [
-    ["剪贴板被其他程序占用", "剪贴板被其他程序占用"],
-    ["图片无法读取", "图片已损坏或格式不支持"],
-    ["图片不能超过 4000 万像素", "图片超过 4000 万像素"],
-    ["图片不能超过 20 MB 或 4000 万像素。", "图片超过 20 MB 或 4000 万像素"],
-    ["剪贴板内容超过 2 MB。", "文本超过 2 MB"],
-    ["剪贴板文件传递失败，请重新复制", "文件传递失败"],
-    ["Requested Clipboard operation did not succeed. C:\\Users\\me\\secret.txt", "未知错误"],
-    ["参数无效。", "未知错误"],
-    ["系统找不到指定的文件。", "未知错误"],
+    ["剪贴板被其他程序占用", "busy"],
+    ["图片无法读取", "damaged"],
+    ["图片不能超过 4000 万像素", "image-pixels"],
+    ["图片不能超过 20 MB 或 4000 万像素。", "image-limits"],
+    ["剪贴板内容超过 2 MB。", "text-size"],
+    ["剪贴板文件传递失败，请重新复制", "files"],
+    ["Requested Clipboard operation did not succeed. C:\\Users\\me\\secret.txt", "unknown"],
+    ["参数无效。", "unknown"],
+    ["系统找不到指定的文件。", "unknown"],
   ]) {
     const f = fixture();
     try {
       await settle();
       f.failRead(error); f.host({ text: "host copy" });
-      await assert.rejects(f.controller.sync(), { message: `粘贴失败，原因是${fact}。解决建议：${Object.values(clipboardCauses).find(([known]) => known === fact)[1]}。` });
+      await assert.rejects(f.controller.sync(), { message: `粘贴失败\n${clipboardCauses[fact]}` });
       // In English, native() translates the message and keeps the original.
       setMessages(english);
       f.failRead(new Error("translated", { cause: new Error(error) }));
-      await assert.rejects(f.controller.sync(), { message: `Paste failed: ${english[fact]}. Suggestion: ${english[Object.values(clipboardCauses).find(([known]) => known === fact)[1]]}.` });
+      await assert.rejects(f.controller.sync(), { message: `Couldn't paste\n${english[clipboardCauses[fact]]}` });
     } finally { setMessages({}); f.controller.dispose(); }
   }
   for (const [error, fact] of [
-    ["文本不能超过 2 MB", "文本超过 2 MB"],
-    ["剪贴板文件无法共享，请检查文件是否仍存在及读取权限。", "文件不存在或无法读取"],
-    ["剪贴板内容无法共享，请检查文件是否仍存在及大小限制。", "文件不存在，或内容超过大小限制"],
-    ["登录已过期，请访问 https://example.com", "未知错误"],
+    ["文本不能超过 2 MB", "text-size"],
+    ["剪贴板文件无法共享，请检查文件是否仍存在及读取权限。", "guest-files"],
+    ["剪贴板内容无法共享，请检查文件是否仍存在及大小限制。", "guest-limits"],
+    ["登录已过期，请访问 https://example.com", "unknown"],
   ]) {
     const f = fixture();
     try {
       await settle();
       f.guest({ error });
       assert.equal(f.notices.length, 1);
-      assert.ok(f.notices[0].startsWith(`复制到本机失败，原因是${fact}。`), f.notices[0]);
+      assert.equal(f.notices[0], `复制到本机失败\n${clipboardCauses[fact]}`);
     } finally { f.controller.dispose(); }
   }
   const f = fixture();
@@ -944,7 +944,7 @@ test("a failure names its cause and never shows system text or the guest's own w
     await settle();
     f.failWrite("剪贴板被其他程序占用"); f.guest({ text: "guest copy" }); await settle();
     for (const attempt of [1, 2]) { t.mock.timers.tick(clipboardContentDelay(attempt)); await settle(); }
-    assert.deepEqual(f.notices, ["复制到本机失败，原因是剪贴板被其他程序占用。解决建议：稍后重试。"]);
+    assert.deepEqual(f.notices, ["复制到本机失败\n剪贴板被其他程序占用，请稍后重试"]);
   } finally { f.controller.dispose(); }
 });
 

@@ -89,6 +89,7 @@ import { networkState, isGuestLocalURL } from "./safety-state.mjs";
 import { needsProxySetup } from "./onboarding-state.mjs";
 import { statusExitText } from "./status-exit.mjs";
 import { StatusActivity, StatusBarHost, operationLogOpen } from "./status-activity";
+import { Notice } from "./notice.jsx";
 import { FailureCard } from "./failure-card";
 import { TOOL_CANCELED, desktopFlow, enableClientHelloSplit, enableInstallTLS12, openSettingsSection, reapplyNode, recheckNetwork, refreshSource, restoreFerry, waitForJob } from "./failure-flows.mjs";
 import { accountName, setPrivacyMasked, usePrivacyMask } from "./privacy-mask.mjs";
@@ -214,8 +215,10 @@ function App() {
     [safetyOpen, setSafetyOpen] = useState(false),
     [quitting, setQuitting] = useState(null);
   // Each notification counts: one said twice in a row shows and is heard again.
-  const setToast = (text) => {
+  // tone is "error", "success", "busy" or "info"; without one the text decides.
+  const setToast = (text, tone = "") => {
     setToastText(text);
+    setToastTone(tone);
     if (text) setToastCount((count) => count + 1);
   };
   // The state keeps the width the user chose. A narrow window only limits
@@ -362,7 +365,7 @@ function App() {
       const survivor = current || other;
       setLayout({ active: survivor?.id || "" });
       if (!current && survivor && survivor.kind !== "terminal" && status?.ready) {
-        api("/browser/activate", { id: survivor.id }).catch(error => setToast(error.message));
+        api("/browser/activate", { id: survivor.id }).catch(error => setToast(error.message, "error"));
       }
     }
   }, [layout, other, current, status?.vm_running, status?.ready]);
@@ -426,7 +429,7 @@ function App() {
   const mixedBrowserId = split && !dualBrowser ? webPanes[0]?.id : null;
   useEffect(() => {
     if (status?.ready && mixedBrowserId && mixedBrowserId !== browser.active)
-      api("/browser/activate", { id: mixedBrowserId }).catch(error => setToast(error.message));
+      api("/browser/activate", { id: mixedBrowserId }).catch(error => setToast(error.message, "error"));
   }, [mixedBrowserId, status?.ready, browser.active]);
   const accountLogin = useRef("");
   const tabsBeforeLogin = useRef("");
@@ -442,8 +445,7 @@ function App() {
   useEffect(() => {
     if (finishedLogins) claudeProfiles.load();
   }, [finishedLogins, claudeProfiles.load]);
-  // A plugin page may mark its notice as an error, shown in the error color.
-  const notify = (text, tone) => { setToast(text); setToastTone(tone === "error" ? "error" : ""); };
+  const notify = setToast;
   // Ferry signed this computer out of an account limited to some computers
   // (internal/workbench/ferry_revoke.go): said once, wherever the user is.
   const ferryRevoked = Number(status?.ferry_revoked) || 0;
@@ -454,8 +456,7 @@ function App() {
     try { seen = Number(sessionStorage.getItem(key)) || 0; } catch { /* Not kept: said again at most. */ }
     if (ferryRevoked <= seen) return;
     try { sessionStorage.setItem(key, String(ferryRevoked)); } catch { /* As above. */ }
-    setToast(tr("这台电脑已被 Ferry 注销"));
-    setToastTone("");
+    setToast(tr("这台电脑已被 Ferry 注销"), "error");
   }, [ferryRevoked, tr]);
   const handleDefaultDesktopRemoved = useCallback(() => {
     setDefaultDesktopRunning(false);
@@ -503,7 +504,7 @@ function App() {
       if (status?.account_desktops_supported) void accountDesktops.refresh(true);
       await refreshStatus.current?.();
     } catch (e) {
-      notify(e.message);
+      notify(e.message, "error");
     }
   };
   const [activeDesktopPane, setActiveDesktopPane] = useState("");
@@ -515,7 +516,7 @@ function App() {
   const audio = useAudioOutput(audioEnabled);
   const mic = useAudioInput(audioEnabled);
   useEffect(() => {
-    if (audio.error) setToast(audio.error);
+    if (audio.error) setToast(audio.error, "error");
   }, [audio.error]);
   const groups = projectGroups(status);
   const projects = groups.map(group => group.workspace);
@@ -547,7 +548,7 @@ function App() {
       await api("/projects/refresh", {});
       setToast("项目文件已刷新");
     } catch (error) {
-      setToast(error.message);
+      setToast(error.message, "error");
     } finally {
       setProjectRefreshing(false);
     }
@@ -577,7 +578,7 @@ function App() {
   const refreshSettings = async () => {
     const results = await Promise.allSettled([api("/settings"), api("/proxy")]);
     if (results[0].status === "fulfilled") setSettings(results[0].value);
-    else notify(results[0].reason.message);
+    else notify(results[0].reason.message, "error");
     if (results[1].status === "fulfilled") setProxy(results[1].value);
     else setProxy(null);
   };
@@ -590,7 +591,7 @@ function App() {
   const askRestart = async (pending) => {
     if (!(await confirm(restartDialog(pending, tr)))) return;
     try { await api("/environment/restart", {}); }
-    catch (error) { notify(error.message); }
+    catch (error) { notify(error.message, "error"); }
   };
   const restartKey = restartPending.join(",");
   useEffect(() => {
@@ -634,7 +635,7 @@ function App() {
         // 409: the browser answered, e.g. the tab closed meanwhile. Only a
         // failure to reach it means the browser view is disconnected (#948).
         if (e.status !== 409) setBrowserError(e.message);
-        notify(e.message);
+        notify(e.message, "error");
       }
     }
   };
@@ -700,7 +701,7 @@ function App() {
     try {
       return await api(path, body);
     } catch (e) {
-      notify(e.message);
+      notify(e.message, "error");
       return null;
     }
   };
@@ -878,7 +879,7 @@ function App() {
     try {
       await api("/cli/sessions/" + session.id + "/metadata", {pinned:!session.pinned});
       sessionsChanged();
-    } catch (error) { notify(error.message); }
+    } catch (error) { notify(error.message, "error"); }
   };
   const newTerminalHere = (event) =>
     newTerminal(contentWorkspace, event?.currentTarget?.tagName === "BUTTON"
@@ -896,7 +897,7 @@ function App() {
       atLimit={liveTerminalCount(tabs) + (enrollmentID ? 1 : 0) >= TERMINAL_LIMIT}
       usesOfficialCLI={(settings?.claude_terminal_command?.trim() || "claude") === "claude"}
       onClose={() => setTerminalChoice(null)}
-      onSelect={(kind, accountId, autoHandoff) => createTerminal(terminalChoice.path, kind, accountId, autoHandoff, terminalChoice.split).catch((e) => notify(e.message))} />
+      onSelect={(kind, accountId, autoHandoff) => createTerminal(terminalChoice.path, kind, accountId, autoHandoff, terminalChoice.split).catch((e) => notify(e.message, "error"))} />
   );
   const openEditor = async (path = workspace) => {
     if (!path) { setProjectDialog({}); return; }
@@ -940,7 +941,7 @@ function App() {
       try {
         await api("/terminals/" + tab.sessionId, undefined, "DELETE");
       } catch (e) {
-        notify(e.message);
+        notify(e.message, "error");
         return;
       }
     } else {
@@ -993,7 +994,7 @@ function App() {
       await action("/browser/navigate", { id, url });
       remote.current?.focus();
     } catch (error) {
-      notify(error.message);
+      notify(error.message, "error");
     }
   };
   const stop = async () => {
@@ -1438,11 +1439,6 @@ function App() {
     if (active && !current?.incognito) localStorage.setItem(clientStorageKey("cage-active"), active);
   }, [current?.url, current?.title, current?.incognito, active]);
   useEffect(() => {
-    if (!toast) return;
-    const timer = setTimeout(() => setToast(""), 4500);
-    return () => clearTimeout(timer);
-  }, [toast, toastCount]);
-  useEffect(() => {
     if (!tailnetLogin) return;
     if (!status?.ready || managementPage || showHome || desktopOpen) {
       setTailnetLogin(null);
@@ -1772,7 +1768,7 @@ function App() {
   const pinTab = (id) => {
     const tab = tabs.find(tab => tab.id === id);
     if (tab?.cli_session_id) {
-      void updateSharedMetadata(tab, {pinned:!metadata[id]?.pinned}).catch(error => notify(error.message));
+      void updateSharedMetadata(tab, {pinned:!metadata[id]?.pinned}).catch(error => notify(error.message, "error"));
       return;
     }
     changeTabMetadata({
@@ -1884,7 +1880,7 @@ function App() {
     if (!(await confirm({ title: "重启编辑器？", body: "请先保存文件。浏览器、终端和环境会继续运行。", confirm: "重启编辑器" }))) return;
     setRecoveringEditor(true);
     try { await api("/browser/editor-restart", { workspace: tab.workspace || workspace }); notify("编辑器已恢复"); }
-    catch (error) { notify(error.message); }
+    catch (error) { notify(error.message, "error"); }
     finally { setRecoveringEditor(false); }
   };
   const paneTabs = tab => !dualBrowser ? browserTabs : browserTabs.filter(item =>
@@ -1939,6 +1935,7 @@ function App() {
           </div>
         </Modal>
       )}
+      {toast && <Notice text={toast} tone={toastTone} count={toastCount} onClose={() => setToast("")} />}
       {(quitting || quitDialog) && createPortal(
         // At the end of the page: never inert with it, and the last dialog
         // there. As a browser dialog, the question takes Ctrl+W and no other
@@ -2594,7 +2591,7 @@ function App() {
             {/* Messages sit in the free space and grow toward the start, so the
                 clock and controls after them keep their place as text changes. */}
             <span className="status-spacer">
-              <StatusActivity job={status.job} toast={toast} toastCount={toastCount} toastTone={toastTone}
+              <StatusActivity job={status.job} toast={toast} toastCount={toastCount}
                 running={running} ready={status.ready} remote={isRemoteClient()} />
             </span>
             <MicrophoneIndicator mic={mic} />
@@ -2729,7 +2726,7 @@ function App() {
                   setRename(null);
                 } catch (error) {
                   setRename((current) => current && { ...current, saving: false });
-                  notify(error.message);
+                  notify(error.message, "error");
                 }
                 return;
               }
@@ -2737,7 +2734,7 @@ function App() {
                 try {
                   await api("/cli/sessions/" + rename.id + "/metadata", {title:rename.title.trim()});
                   sessionsChanged(); setRename(null);
-                } catch (error) { notify(error.message); }
+                } catch (error) { notify(error.message, "error"); }
                 return;
               }
               const tab = tabs.find(tab => tab.id === rename.id);
@@ -2745,7 +2742,7 @@ function App() {
                 try {
                   await updateSharedMetadata(tab, {title:rename.title.trim()});
                   setRename(null);
-                } catch (error) { notify(error.message); }
+                } catch (error) { notify(error.message, "error"); }
                 return;
               }
               changeTabMetadata({
@@ -2796,7 +2793,7 @@ function App() {
                     const terminals = await api("/terminals");
                     const terminal = terminals.find(item => item.id === view.desktop_terminal_id && item.cli_session_id === sessionAccount.id);
                     if (terminal) showTerminal(terminal);
-                  } catch (error) { notify(error.message); }
+                  } catch (error) { notify(error.message, "error"); }
                   setSessionAccount(null);
                 }
               }}

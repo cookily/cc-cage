@@ -214,7 +214,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       if (action === "start") focus(account.id);
       return true;
     } catch (e) {
-      notify(e.message);
+      notify(e.message, "error");
     } finally {
       lock.current = false;
       setPending("");
@@ -624,7 +624,7 @@ function DesktopPane({
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL(entry(account.id) + "/clipboard")),
       native,
-      onStatus: (text) => current.current.onStatus?.(text),
+      onStatus: (text, tone) => current.current.onStatus?.(text, tone),
       setActive: (active) => { clipboardReady.current = Boolean(active); },
       memory: clipboardMemory(runtimeSocketURL(entry(account.id) + "/clipboard")),
       isVisible: () => clipboardVisibleRef.current,
@@ -779,7 +779,7 @@ function DesktopPane({
               tabId: () => `desktop:${account.id}`,
               mode: () => current.current.keyboard,
               isActive: valid,
-              onStatus: (text) => current.current.onStatus?.(text),
+              onStatus: (text, tone) => current.current.onStatus?.(text, tone),
               onFallback: (...args) => current.current.onFallback?.(...args),
             },
           );
@@ -928,7 +928,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
               target: "desktop",
               id: directoryRequest.id,
               desktop: directoryRequest.desktop,
-            }).catch((e) => onStatus?.(e.message));
+            }).catch((e) => onStatus?.(e.message, "error"));
           }}
           onOpened={async (workspace) => {
             await api("/input/files/directory", {

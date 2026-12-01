@@ -321,7 +321,7 @@ export function installRemoteInput(
       }
     }).catch((error) => {
         if (!disposed && value.mode !== "cancel")
-          say(error.message || "输入法组合文字未能同步");
+          say(error.message || "输入法组合文字未能同步", "error");
     });
   };
   const resetComposition = () => {
@@ -456,8 +456,8 @@ export function installRemoteInput(
   });
   // Scrolling moves the caret without moving focus.
   on(container, "wheel", acted, { capture: true, passive: true });
-  const say = (text) => {
-    if (!disposed) onStatus(text);
+  const say = (text, tone) => {
+    if (!disposed) onStatus(text, tone);
   };
   const shortcutKeys = (key, shift = false) => {
     const modifier = shortcutModifier();
@@ -544,7 +544,7 @@ export function installRemoteInput(
         const after = await caretRect?.();
         if (before?.available && (!after?.available || before.context !== after.context)) throw new Error("复制位置已变化，请重新选择文本。");
         if (valid()) await receiveCopy({ ...content, id, context });
-      }).catch(error => { if (valid()) say(error.message || "未收到新的选中文本，请重新选择后复制。"); });
+      }).catch(error => { if (valid()) say(error.message || "未收到新的选中文本，请重新选择后复制。", "error"); });
     }
     chord(key);
     waitForCopy();
@@ -586,7 +586,7 @@ export function installRemoteInput(
           );
           return;
         }
-        say(error.message || "图片或文本未能传入，请重新连接后重试");
+        say(error.message || "图片或文本未能传入，请重新连接后重试", "error");
       },
     ).finally(() => preparation?.dispose());
   };
@@ -606,7 +606,7 @@ export function installRemoteInput(
         }
         for (const key of shortcutKeys("v", shift)) await sendKey(...key);
         say("已粘贴");
-      }).catch(error => say(error.message || "剪贴板尚未同步，请重新复制后重试"));
+      }).catch(error => say(error.message || "剪贴板尚未同步，请重新复制后重试", "error"));
     }
     const preparation = preparePaste?.();
     return receive(readClipboardContent(), preparation);

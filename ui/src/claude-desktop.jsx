@@ -162,7 +162,7 @@ export function ClaudeDesktop({
         activate={false}
         onClose={() => {
           setClosedChooser(directoryRequest.id);
-          void api("/input/files/cancel", { target: "desktop", id: directoryRequest.id }).catch((e) => onStatus(e.message));
+          void api("/input/files/cancel", { target: "desktop", id: directoryRequest.id }).catch((e) => onStatus(e.message, "error"));
         }}
         onOpened={async (workspace) => {
           await api("/input/files/directory", { target: "desktop", id: directoryRequest.id, workspace });

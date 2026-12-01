@@ -70,7 +70,7 @@ export function useDownloadNotifications(
         prompted.current.add(item.id);
         queue.current = queue.current
           .then(() => saveDownload(item))
-          .catch((error) => onStatus(error.message));
+          .catch((error) => onStatus(error.message, "error"));
       }
     }
     previous.current = new Map(downloads.map((item) => [item.id, { state: item.state, openError: item.openError }]));
@@ -412,7 +412,7 @@ export function BrowserDownloads({
                               try {
                                 await saveDownload(item);
                               } catch (error) {
-                                onStatus(error.message);
+                                onStatus(error.message, "error");
                               } finally {
                                 setRetrying("");
                               }
@@ -445,7 +445,7 @@ export function BrowserDownloads({
                                     id: item.id,
                                   });
                                 } catch (error) {
-                                  onStatus(error.message);
+                                  onStatus(error.message, "error");
                                 }
                               }}
                             >
@@ -475,7 +475,7 @@ export function BrowserDownloads({
                                   },
                                 );
                               } catch (error) {
-                                onStatus(error.message);
+                                onStatus(error.message, "error");
                               } finally {
                                 setRetrying("");
                               }
@@ -495,7 +495,7 @@ export function BrowserDownloads({
                                   id: item.id,
                                 });
                               } catch (error) {
-                                onStatus(error.message);
+                                onStatus(error.message, "error");
                               } finally {
                                 setRetrying("");
                               }

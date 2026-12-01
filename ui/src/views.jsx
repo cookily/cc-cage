@@ -209,7 +209,7 @@ export const RemoteView = forwardRef(function RemoteView(
             },
             mode: () => current.current.keyboard,
             isActive: () => current.current.visible,
-            onStatus: (t) => current.current.onStatus(t),
+            onStatus: (text, tone) => current.current.onStatus(text, tone),
             onFallback: (...args) => current.current.onFallback(...args),
           });
           if (current.current.visible && !document.activeElement?.closest(".chrome")) client.focus();
@@ -320,7 +320,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
       try {
         const tab = await api(`/terminals/${session.id}/login-link`, { url: uri });
         if (!disposed && visibleRef.current && focusedRef.current) await onLoginTab?.({ ...tab, url: uri });
-      } catch (error) { if (!disposed) onStatus(error.message); }
+      } catch (error) { if (!disposed) onStatus(error.message, "error"); }
     };
     const terminal = new Terminal({
       disableStdin: paused.current,
@@ -633,7 +633,7 @@ export function TerminalView({ session, visible, focused = true, onStatus, onCon
         emittingPaste = true;
         try { terminal.paste(text); } finally { emittingPaste = false; }
         onStatus(value.png || value.files || value.fileSelection ? "附件已保存到 Cage lite，路径已插入终端" : "已粘贴");
-      }).catch((error) => { if (!disposed) onStatus(error.message); });
+      }).catch((error) => { if (!disposed) onStatus(error.message, "error"); });
     };
     const host = box.current;
     const onPaste = (event) => {
