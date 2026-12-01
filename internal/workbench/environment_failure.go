@@ -1,14 +1,17 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
@@ -27,10 +30,33 @@ type failureFacts struct {
 	dir string
 	// memoryGiB is the environment's memory setting; 0 when unknown.
 	memoryGiB int
+	// automatic: that setting follows the computer, and a start needs only
+	// startupMemoryFloorGiB free.
+	automatic bool
 	// preallocate is 启动时分配全部内存: the start takes it all at once.
 	preallocate bool
 	// orphaned reports a virtual machine left running without Lima (#508).
 	orphaned func() bool
+	// activity reports whether a virtual machine runs; nil for none.
+	activity func() vmActivity
+}
+
+// vmActivity is whether a virtual machine of this profile runs.
+type vmActivity int
+
+const (
+	vmStopped vmActivity = iota
+	// vmUnclear: its Lima process runs, but not the machine, or not for
+	// sure. It may be ending after a failed start, or be slow to answer.
+	vmUnclear
+	vmUp
+)
+
+func (f failureFacts) vm() vmActivity {
+	if f.activity == nil {
+		return vmStopped
+	}
+	return f.activity()
 }
 
 // The computer's state, read after a failure. Tests replace them.
@@ -64,12 +90,13 @@ func environmentFailure(op, action string, cause error, output string, facts fai
 		return f
 	}
 	switch {
-	// 启动时分配全部内存 checked the computer before QEMU.
-	case strings.Contains(output, cage.StartupMemoryNotReserved):
+	// 启动时分配全部内存 checked the computer before QEMU. With the virtual
+	// machine up, an earlier try in this job did.
+	case strings.Contains(output, cage.StartupMemoryNotReserved) && facts.vm() != vmUp:
 		return memoryNotReserved(action, cause, output)
 	// Automatic memory checked the computer before QEMU and found too little
 	// for any start (#1115).
-	case strings.Contains(output, cage.WindowsStartupMemoryLow):
+	case strings.Contains(output, cage.WindowsStartupMemoryLow) && facts.vm() != vmUp:
 		return memoryFailure(action, cause, startupMemoryFloorGiB, hostFreeMemory())
 	case strings.Contains(lower, strings.ToLower(host.HypervisorPlatformMissing)), strings.Contains(lower, strings.ToLower(host.HypervisorNotReady)):
 		return hypervisorFailure(action, cause)
@@ -123,7 +150,7 @@ const startupMemoryFloorGiB = 3
 const lowDiskGiB = 2
 
 // checkedFailure reads the computer after a start the output does not
-// explain: disk space, memory, a left-over virtual machine, Windows
+// explain: disk space, a left-over virtual machine, memory, Windows
 // virtualization, and the file system the environment lives on.
 func checkedFailure(action string, cause error, facts failureFacts) *usererror.Failure {
 	if facts.dir != "" {
@@ -131,14 +158,18 @@ func checkedFailure(action string, cause error, facts failureFacts) *usererror.F
 			return diskFailure(action, cause, facts.dir)
 		}
 	}
-	if free := hostFreeMemory(); facts.memoryGiB > 0 && free > 0 && free < uint64(facts.memoryGiB)<<30 {
-		if facts.preallocate {
-			return memoryNotReserved(action, cause, "")
-		}
-		return memoryFailure(action, cause, facts.memoryGiB, free)
-	}
 	if facts.orphaned != nil && facts.orphaned() {
 		return orphanFailure(action, cause)
+	}
+	// The memory a running virtual machine took is missing from what is free
+	// now. 启动时分配全部内存 checks it before the start, and QEMU reports
+	// what it cannot get, so free memory afterwards says nothing about it.
+	need := facts.memoryGiB
+	if facts.automatic {
+		need = startupMemoryFloorGiB
+	}
+	if free := hostFreeMemory(); !facts.preallocate && memoryShort(need, free) && facts.vm() == vmStopped {
+		return memoryFailure(action, cause, need, free)
 	}
 	if err := hostHypervisorReady(); err != nil {
 		return hypervisorFailure(action, cause)
@@ -165,13 +196,21 @@ func orphanFailure(action string, cause error) *usererror.Failure {
 	return usererror.Fail(action, "原因是上次的虚拟机仍在运行，没能停止", "重启环境", cause, usererror.ToolRestart, usererror.ToolDiagnostics)
 }
 
+func memoryShort(needGiB int, free uint64) bool {
+	return needGiB > 0 && free > 0 && free < uint64(needGiB)<<30
+}
+
+// memoryFailure leaves the numbers out when the memory free by now is enough:
+// the start had less. They are rounded down, as at the start
+// (cage.ResourceAllocation.StartLimits).
 func memoryFailure(action string, cause error, needGiB int, free uint64) *usererror.Failure {
 	reason := "原因是电脑可用内存不足"
+	available := math.Floor(float64(free)/(1<<30)*10) / 10
 	switch {
-	case needGiB > 0 && free > 0:
-		reason = fmt.Sprintf("原因是电脑可用内存不足（需要 %d GiB，可用 %.1f GiB）", needGiB, float64(free)/(1<<30))
-	case free > 0:
-		reason = fmt.Sprintf("原因是电脑可用内存不足（可用 %.1f GiB）", float64(free)/(1<<30))
+	case memoryShort(needGiB, free):
+		reason = fmt.Sprintf("原因是电脑可用内存不足（需要 %d GiB，可用 %.1f GiB）", needGiB, available)
+	case needGiB == 0 && free > 0:
+		reason = fmt.Sprintf("原因是电脑可用内存不足（可用 %.1f GiB）", available)
 	}
 	return usererror.Fail(action, reason, "关闭其他程序，或在计算资源中调小内存", cause, usererror.ToolResources, usererror.ToolStart)
 }
@@ -251,6 +290,9 @@ func qemuFailure(action string, cause error, output string, facts failureFacts) 
 	case containsAny(lower, `failed to get "write" lock`, "is another process using the image"):
 		return fail("原因是环境磁盘正被另一个进程使用", "重启环境", usererror.ToolRestart, usererror.ToolDiagnostics)
 	case containsAny(lower, "cannot set up guest memory", "cannot allocate memory"):
+		if facts.vm() == vmUp {
+			return nil // an earlier try in this job
+		}
 		if facts.preallocate {
 			return memoryNotReserved(action, cause, "")
 		}
@@ -413,8 +455,9 @@ func containsAny(text string, patterns ...string) bool {
 // failureFacts gathers what environmentFailure checks after a failure.
 func (s *Server) failureFacts() failureFacts {
 	limaHome, _ := s.commandLimaHome()
-	facts := failureFacts{dir: limaHome, orphaned: s.vmOrphaned}
+	facts := failureFacts{dir: limaHome, orphaned: s.vmOrphaned, activity: s.vmActivity}
 	if a, err := cage.LoadResourceAllocation(s.configPath); err == nil {
+		facts.automatic = a.Automatic
 		// The budget the start asked for: automatic memory follows what the
 		// computer had free (#1115).
 		if memoryGiB, _, err := a.Limits(host.WindowsAvailableMemory()); err == nil {
@@ -423,6 +466,37 @@ func (s *Server) failureFacts() failureFacts {
 		facts.preallocate = a.Preallocate && cage.PreallocationSupported()
 	}
 	return facts
+}
+
+// vmActivity looks at the environment's virtual machine and at the one an
+// install builds the base in.
+func (s *Server) vmActivity() vmActivity {
+	// The record of the process that owns each machine: it answers when the
+	// machine is too busy to.
+	owners, err := controllerVMOwners(s.profile)
+	if containerenv.Configured(s.profile) {
+		if err == nil && len(owners) > 0 {
+			return vmUp
+		}
+	} else {
+		names := []string{limaBuildName}
+		if dir := s.environmentDir(); dir != "" {
+			names = append(names, cage.InstanceName(s.profile, dir))
+		}
+		home, logical := s.commandLimaHome()
+		for _, name := range names {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			inst, err := inspectInstance(ctx, home, logical, name)
+			cancel()
+			if err == nil && (inst.Status == vm.Running || inst.Orphaned) {
+				return vmUp
+			}
+		}
+	}
+	if err != nil || len(owners) > 0 {
+		return vmUnclear
+	}
+	return vmStopped
 }
 
 // browserNotReady is a start whose virtual machine runs but whose browser
