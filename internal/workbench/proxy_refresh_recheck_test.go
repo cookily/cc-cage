@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +145,40 @@ func TestUserUpdateKeepsTheNetworkClosedWhenTheCheckFails(t *testing.T) {
 	err = proxyActionFailure("refresh", r.update(t, false))
 	if f, ok := usererror.AsFailure(err); !ok || f.Lead != "联网检查未通过" || shared.Lead != "" {
 		t.Fatalf("unexpected failure: %v (the check's own: %+v)", err, shared)
+	}
+}
+
+// Whichever step fails after the update was saved, its job says it was, as
+// the interface needs to show the new content.
+func TestFailedUserRecheckStillSaysTheUpdateIsSaved(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, r *refreshRecheck){
+		"check failed": func(*testing.T, *refreshRecheck) {},
+		"gate unreachable": func(t *testing.T, r *refreshRecheck) {
+			if err := os.Remove(filepath.Join(r.instanceDir(), "cage-gate.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRefreshRecheck(t)
+			r.close(t)
+			prepare(t, r)
+			p, err := managedproxy.Load(r.profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version := r.safety.pauseVersion
+			if _, err := r.submitJob("proxy", func() error {
+				return r.changeProxy("refresh", proxyInput{ID: p.Sources[0].ID}, &version)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.jobs.workers.Wait()
+			if job := r.jobs.snapshot(); !job.SettingsSaved || !strings.Contains(job.Error, "代理节点已保存") || *r.starts != 0 {
+				t.Fatalf("job %+v, %d core starts", job, *r.starts)
+			}
+			r.saved(t)
+		})
 	}
 }
 

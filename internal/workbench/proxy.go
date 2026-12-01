@@ -240,6 +240,8 @@ func (s *Server) recheckClosedNetwork(cfg cage.Config) error {
 	if skip || !s.vmRunning() {
 		return nil
 	}
+	// Saved already, whatever the rest comes to.
+	s.jobs.execution().settingsSaved()
 	client, err := s.gateClient()
 	if err != nil {
 		return networkNotRestored(err)
@@ -263,7 +265,6 @@ func (s *Server) recheckClosedNetwork(cfg cage.Config) error {
 	pending := s.recovery
 	s.mu.Unlock()
 	scheduled := s.keepRecovery(pending, state, cfg.Fingerprint())
-	s.jobs.execution().settingsSaved()
 	s.setMessage("正在重新检查环境与出口，通过后自动恢复联网…")
 	err = safetyCheckAfterUpdate(s)
 	if scheduled {
