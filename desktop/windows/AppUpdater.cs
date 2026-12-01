@@ -159,6 +159,14 @@ internal sealed class AppUpdater : IDisposable
         Environment.SetEnvironmentVariable("CAGE_UPDATE_CONFIRMATION", null);
     }
 
+    // A release whose patch failed here updates with the full installer from
+    // then on (internal/appupdate: patch-skip.txt).
+    internal static void SkipPatch(string version)
+    {
+        try { File.WriteAllText(Path.Combine(Root, "patch-skip.txt"), version); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
     private async Task Run(bool checkOnly)
     {
         // The backend reports progress at least once per retry. Bound its silence
@@ -222,14 +230,26 @@ internal sealed class AppUpdater : IDisposable
             if (process.ExitCode != 0) throw new IOException(last.ValueKind == JsonValueKind.Object && last.Text("message") is { Length: > 0 } error ? error : "更新请求未完成");
             if (checkOnly || publisher == null || last.Text("phase") != "downloaded") return;
             archive = UpdatePolicy.DownloadPath(last.Text("archivePath"), Root);
-            // A patched folder beside the release's update installer, when
-            // the backend built one (internal/appupdate/patch).
-            var stage = last.Text("stagePath") is { Length: > 0 } staged ? UpdatePolicy.StagePath(staged, archive) : null;
             var version = last.Text("latestVersion"); var digest = last.Text("sha256");
             if (!UpdatePolicy.IsNewer(version, Version)) throw new IOException("安装包版本无效或不高于当前版本");
             cancellation.CancelAfter(TimeSpan.FromMinutes(25));
             Change("verifying", "正在验证 Windows 签名和安装包内容");
-            await Task.Run(() => UpdateInstaller.VerifyArchive(archive, digest, version, publisher), token);
+            // A patched folder beside the release's update installer, when
+            // the backend built one (internal/appupdate/patch).
+            string? stage = null;
+            var staged = last.Text("stagePath");
+            try
+            {
+                if (staged.Length > 0) stage = UpdatePolicy.StagePath(staged, archive);
+                await Task.Run(() => UpdateInstaller.VerifyArchive(archive, digest, version, publisher), token);
+            }
+            catch (Exception error) when (staged.Length > 0 && error is not OperationCanceledException)
+            {
+                // The download below goes: the same patch would be downloaded
+                // again only to fail here again.
+                SkipPatch(version);
+                throw;
+            }
             token.ThrowIfCancellationRequested();
             prepared = new InstallPlan(archive, digest, version, publisher,
                 AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar), Environment.ProcessId,

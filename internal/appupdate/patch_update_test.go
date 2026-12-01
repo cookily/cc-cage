@@ -235,6 +235,13 @@ func (p *patchRelease) status(code int) func(*http.Request, []byte) (*http.Respo
 	}
 }
 
+// answers is an HTTP status with these headers and no content.
+func (p *patchRelease) answers(code int, header http.Header) func(*http.Request, []byte) (*http.Response, error) {
+	return func(r *http.Request, _ []byte) (*http.Response, error) {
+		return &http.Response{StatusCode: code, Header: header.Clone(), Body: http.NoBody, Request: r}, nil
+	}
+}
+
 func (p *patchRelease) update(ctx context.Context) (State, error) {
 	return fetchUpdate(ctx, &http.Client{Transport: p}, p.configPath, p.candidate, "Cage-setup.exe", State{}, func(State) {})
 }
@@ -327,6 +334,185 @@ func TestInterruptedPatchIsContinuedNotReplaced(t *testing.T) {
 			})
 		}
 	}
+}
+
+// full checks that state is the verified full installer.
+func (p *patchRelease) full(t *testing.T, state State, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Phase != "downloaded" || state.ArchivePath != filepath.Join(p.job("download-resume"), "Cage-setup.exe") || state.StagePath != "" {
+		t.Fatalf("not the full installer: %+v", state)
+	}
+	if got, _ := os.ReadFile(state.ArchivePath); !bytes.Equal(got, p.content[p.Archive.Name]) {
+		t.Fatal("the archive is not the full installer")
+	}
+}
+
+// withChecksums adds the release's SHA256SUMS.
+func (p *patchRelease) withChecksums() {
+	p.Checksums = catalog.Asset{Name: "SHA256SUMS", URL: strings.TrimSuffix(p.Patch.URL, p.Patch.Name) + "SHA256SUMS", Size: 1000}
+	var sums strings.Builder
+	for _, a := range []catalog.Asset{p.Patch, p.Updater, p.Archive} {
+		fmt.Fprintf(&sums, "%s  %s\n", strings.TrimPrefix(a.Digest, "sha256:"), a.Name)
+	}
+	p.content["SHA256SUMS"] = []byte(sums.String())
+}
+
+// A refusal that stays must not fail every later update: as with a 404, the
+// full installer is used.
+func TestRefusedPatchGivesWayToTheFullInstaller(t *testing.T) {
+	for _, code := range []int{304, 400, 401, 403, 404, 410, 416, 451} {
+		for name, prepare := range map[string]func(p *patchRelease){
+			"patch":            func(p *patchRelease) { p.fail[p.Patch.Name] = p.answers(code, nil) },
+			"update installer": func(p *patchRelease) { p.fail[p.Updater.Name] = p.answers(code, nil) },
+			"rest of the patch": func(p *patchRelease) {
+				p.fail[p.Patch.Name] = func(r *http.Request, rest []byte) (*http.Response, error) {
+					if r.Header.Get("Range") == "" {
+						return p.drops(100)(r, rest)
+					}
+					return p.answers(code, nil)(r, rest)
+				}
+			},
+		} {
+			t.Run(fmt.Sprintf("%d/%s", code, name), func(t *testing.T) {
+				p := newPatchRelease(t)
+				prepare(p)
+				state, err := p.update(context.Background())
+				p.full(t, state, err)
+			})
+		}
+	}
+}
+
+// An answer about the moment, the connection, a rate limit or a proxy's own
+// sign-in keeps the patch, and what was downloaded of it.
+func TestTemporaryAnswersKeepThePatch(t *testing.T) {
+	for name, answer := range map[string]struct {
+		code   int
+		header http.Header
+	}{
+		"407": {407, nil}, "408": {408, nil}, "421": {421, nil}, "425": {425, nil}, "429": {429, nil},
+		"500": {500, nil}, "502": {502, nil}, "503": {503, nil}, "504": {504, nil}, "511": {511, nil},
+		"403 with a retry time":   {403, http.Header{"Retry-After": {"60"}}},
+		"403 over the rate limit": {403, http.Header{"X-Ratelimit-Remaining": {"0"}}},
+	} {
+		for _, what := range []string{"patch", "update installer", "checksums"} {
+			t.Run(name+"/"+what, func(t *testing.T) {
+				p := newPatchRelease(t)
+				failing, want := "SHA256SUMS", []string{""}
+				if what == "checksums" {
+					p.withChecksums()
+				} else {
+					want = []string{"bytes=100-"}
+					if failing = p.Patch.Name; what != "patch" {
+						failing = p.Updater.Name
+					}
+				}
+				p.fail[failing] = func(r *http.Request, rest []byte) (*http.Response, error) {
+					if what != "checksums" && r.Header.Get("Range") == "" {
+						return p.drops(100)(r, rest)
+					}
+					return p.answers(answer.code, answer.header)(r, rest)
+				}
+				if state, err := p.update(context.Background()); err == nil {
+					t.Fatalf("passed: %+v", state)
+				}
+				if n := len(p.requests[p.Archive.Name]); n != 0 {
+					t.Fatalf("%d requests for the full installer", n)
+				}
+				delete(p.fail, failing)
+				clear(p.requests)
+				state, err := p.update(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.patched(t, state)
+				if got := p.requests[failing]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("requests %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A timeout the source reports is like a dropped connection or a 5xx: the
+// same update asks again.
+func TestReportedTimeoutsAreAskedAgain(t *testing.T) {
+	for _, code := range []int{408, 421, 425, 503} {
+		p := newPatchRelease(t)
+		p.fail[p.Patch.Name] = func(r *http.Request, rest []byte) (*http.Response, error) {
+			delete(p.fail, p.Patch.Name)
+			return p.answers(code, nil)(r, rest)
+		}
+		state, err := p.update(context.Background())
+		if err != nil {
+			t.Fatalf("HTTP %d: %v", code, err)
+		}
+		p.patched(t, state)
+	}
+}
+
+// Where everything is refused, as a proxy can do, the full installer is too:
+// the update fails as before, and later its patch continues.
+func TestPatchContinuesAfterEverythingWasRefused(t *testing.T) {
+	for _, code := range []int{401, 403, 451} {
+		p := newPatchRelease(t)
+		p.fail[p.Patch.Name] = p.drops(50)
+		if _, err := p.update(context.Background()); err == nil || len(p.requests[p.Archive.Name]) != 0 {
+			t.Fatalf("err=%v, requests %q", err, p.requests)
+		}
+		for _, name := range []string{p.Patch.Name, p.Updater.Name, p.Archive.Name} {
+			p.fail[name] = p.answers(code, nil)
+		}
+		if _, err := p.update(context.Background()); err == nil || !strings.Contains(err.Error(), strconv.Itoa(code)) {
+			t.Fatalf("HTTP %d: %v", code, err)
+		}
+		clear(p.fail)
+		clear(p.requests)
+		state, err := p.update(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.patched(t, state)
+		if want := map[string][]string{p.Patch.Name: {"bytes=100-"}, p.Updater.Name: {""}}; !reflect.DeepEqual(p.requests, want) {
+			t.Fatalf("HTTP %d: requests %q, want %q", code, p.requests, want)
+		}
+	}
+}
+
+// Something that stays where the patch or its installer belongs: the full
+// installer has its own folder. A folder of that name stands in for a file
+// another program holds.
+func TestPatchPathThatCannotBeReplacedGivesWayToTheFullInstaller(t *testing.T) {
+	for name, file := range map[string]func(p *patchRelease) string{
+		"patch":            func(*patchRelease) string { return "Cage-patch.zip" },
+		"update installer": func(*patchRelease) string { return "Cage-setup.exe" },
+		"unfinished patch": func(p *patchRelease) string {
+			return "Cage-patch.zip." + strings.TrimPrefix(p.Patch.Digest, "sha256:")[:16] + ".part"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPatchRelease(t)
+			if err := os.MkdirAll(filepath.Join(p.job(patchJob), file(p), "held"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			state, err := p.update(context.Background())
+			p.full(t, state, err)
+		})
+	}
+	t.Run("download folder", func(t *testing.T) {
+		p := newPatchRelease(t)
+		if err := os.MkdirAll(filepath.Dir(p.job(patchJob)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p.job(patchJob), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		state, err := p.update(context.Background())
+		p.full(t, state, err)
+	})
 }
 
 func TestInterruptedChecksumsDoNotReplaceThePatch(t *testing.T) {

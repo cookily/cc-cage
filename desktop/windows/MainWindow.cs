@@ -28,6 +28,7 @@ internal sealed class MainWindow : Form
     private readonly Button retry = new() { Text = InterfaceLanguage.Text("重试连接"), AutoSize = true, Visible = false };
     private readonly Button existing = new() { Text = InterfaceLanguage.Text("打开现有环境保存文件"), AutoSize = true, Visible = false };
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
+    private const string ReleasesPage = "https://github.com/gege-tlph/Claude-Cage/releases";
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly TrayHeaderItem trayHeader;
@@ -37,9 +38,9 @@ internal sealed class MainWindow : Form
     private readonly TrayState trayState = new();
     private string? trayUpdateVersion;
     // What the open menu's rows say they do: the environment command (null:
-    // none), and whether the update row checks for updates.
+    // none), and the update row.
     private string? offeredEnvironmentCommand;
-    private bool offeredUpdateCheck;
+    private TrayUpdate offeredUpdate;
     // The tray icon shown, by state (Resources/tray-*.ico).
     private string? trayIconState;
     private readonly Dictionary<string, Icon> trayIcons = new();
@@ -107,10 +108,12 @@ internal sealed class MainWindow : Form
         });
         trayMenu.Items.Add(new ToolStripSeparator());
         updateTrayItem = AddTrayItem("检查更新", TrayIconKind.CheckUpdates, (_, _) => {
+            var update = trayState.StillOffered(offeredUpdate);
+            if (update == TrayUpdate.ReleasePage) { OpenReleasesPage(); return; }
             RestoreWindow();
-            if (!trayState.Workbench) return;
+            if (update == null) return;
             Action("about");
-            if (offeredUpdateCheck) updater!.Handle("check");
+            if (update == TrayUpdate.Check) updater!.Handle("check");
         });
         completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
             RestoreWindow();
@@ -282,6 +285,21 @@ internal sealed class MainWindow : Form
         ApplyWindowChrome();
     }
 
+    // Only for this file's own addresses: the shell opens whatever it is given.
+    private static void OpenPage(string address) => Process.Start(new ProcessStartInfo(address) { UseShellExecute = true });
+
+    private void OpenReleasesPage()
+    {
+        try { OpenPage(ReleasesPage); }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            _ = Backend.Report("The releases page did not open: " + error);
+            RestoreWindow();
+            MessageBox.Show(this, InterfaceLanguage.Format("打开发布页失败，原因是 Windows 打不开网页（错误代码 {0}）。解决建议：检查默认浏览器后重试。", error.NativeErrorCode.ToString()),
+                "Cage lite", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private bool ConfirmStop() => MessageBox.Show(this,
         InterfaceLanguage.Text("环境会停止，终端任务会结束。"),
         InterfaceLanguage.Text("完成更新"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK;
@@ -358,7 +376,8 @@ internal sealed class MainWindow : Form
         PublishFocus(visible && Form.ActiveForm == this, force);
     }
     // The tray menu's changing rows, as it opens. Without the workbench there
-    // is nothing to start or stop, and 关于 and 检查更新 have no page to open.
+    // is nothing to start or stop, 关于 has no page to open, and the update
+    // row opens the release page.
     private void UpdateTrayMenu()
     {
         trayHeader.Version = AppUpdater.Version;
@@ -367,7 +386,7 @@ internal sealed class MainWindow : Form
         environmentTrayItem.Visible = trayState.Workbench && trayState.Environment is not (TrayEnvironment.Unknown or TrayEnvironment.Error);
         offeredEnvironmentCommand = trayState.EnvironmentCommand;
         environmentTrayItem.Enabled = offeredEnvironmentCommand != null;
-        updateTrayItem.Enabled = aboutTrayItem.Enabled = trayState.Workbench;
+        aboutTrayItem.Enabled = trayState.Workbench;
         environmentTrayItem.Text = trayState.Environment switch {
             TrayEnvironment.Stopped => InterfaceLanguage.Text("启动环境"),
             TrayEnvironment.Starting => InterfaceLanguage.Text("正在启动环境…"),
@@ -376,7 +395,7 @@ internal sealed class MainWindow : Form
             _ => InterfaceLanguage.Text("停止环境"),
         };
         var newer = trayUpdateVersion;
-        offeredUpdateCheck = newer == null;
+        offeredUpdate = trayState.Update(newer != null);
         updateTrayItem.Tag = newer == null
             ? new TrayItemMetadata("检查更新", TrayIconKind.CheckUpdates)
             : new TrayItemMetadata("有新版本 {0}", TrayIconKind.Download, Badge: true);
@@ -906,12 +925,12 @@ internal sealed class MainWindow : Form
                 case "appReference":
                     var appReference = request.Text("kind") switch {
                         "source" => "https://github.com/gege-tlph/Claude-Cage/commits/main",
-                        "releases" => "https://github.com/gege-tlph/Claude-Cage/releases",
+                        "releases" => ReleasesPage,
                         "license" => "https://github.com/gege-tlph/Claude-Cage/blob/main/LICENSE",
                         "third-party" => "https://github.com/gege-tlph/Claude-Cage/blob/main/THIRD_PARTY_LICENSES",
                         _ => throw new InvalidDataException("未知的项目页面")
                     };
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(appReference) { UseShellExecute = true });
+                    OpenPage(appReference);
                     result = true; break;
                 case "guestInstallReference":
                     var reference = request.Text("kind") switch {

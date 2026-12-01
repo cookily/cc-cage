@@ -13,6 +13,8 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { Modal } from "./views";
+import { modalOpen } from "./modal";
+import { onCloseCommand, onCloseMenus } from "./menu-placement.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
 // The saved page is primary, folder context secondary, management actions quiet.
@@ -28,6 +30,7 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   const [saving, setSaving] = useState(false);
   const search = useRef();
   const toggle = useRef();
+  const editorNode = useRef();
   const savingRef = useRef(false);
   const state = useRef();
   const favorite = data?.items.find((item) => item.url === current?.url);
@@ -72,38 +75,54 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
   }, []);
   useEffect(() => {
     const add = () => state.current.shortcuts && state.current.addCurrent();
-    const show = () => state.current.shortcuts && state.current.show();
-    const close = () => {
-      if (!state.current.editor && !savingRef.current) setOpen(false);
-    };
+    // The panel would be above a dialog that is open.
+    const show = () => state.current.shortcuts && !modalOpen() && state.current.show();
     document.addEventListener("cage-add-favorite", add);
     document.addEventListener("cage-show-favorites", show);
-    document.addEventListener("cage-close-modal", close);
     return () => {
       document.removeEventListener("cage-add-favorite", add);
       document.removeEventListener("cage-show-favorites", show);
-      document.removeEventListener("cage-close-modal", close);
     };
   }, []);
   useEffect(() => {
     if (!open) return;
     search.current?.focus();
+    const focusButton = () => (returnFocusRef?.current || toggle.current)?.focus();
+    let focusGiven = false;
     const key = (event) => {
       if (
         event.key === "Escape" &&
+        !event.defaultPrevented &&
         !state.current.editor &&
         !savingRef.current
       ) {
         event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
       }
     };
     document.addEventListener("keydown", key);
+    // Its own editor opens over the panel. Any other dialog, and settings,
+    // take the focus from the button, to give it back there: not once they
+    // have it. Over the open editor it stays in the editor.
+    const stopListening = onCloseMenus((event) => {
+      if (editorNode.current?.contains(event.target)) return;
+      focusGiven = true;
+      if (!state.current.editor) focusButton();
+      setOpen(false);
+    });
     return () => {
       document.removeEventListener("keydown", key);
-      (returnFocusRef?.current || toggle.current)?.focus();
+      stopListening();
+      if (!focusGiven) focusButton();
     };
   }, [open, returnFocusRef]);
+  // Ctrl+W closes one layer: the editor, which listens itself, then the panel.
+  const editing = Boolean(editor);
+  useEffect(() => {
+    if (!open || editing) return;
+    return onCloseCommand(() => { if (!savingRef.current) setOpen(false); });
+  }, [open, editing]);
   const mutation = async (body) => {
     const next = await api("/favorites", body);
     setData(next);
@@ -351,7 +370,7 @@ export function BrowserFavorites({ current, ready, onOpen, shortcuts = true, men
         )}
       {editor &&
         createPortal(
-          <div className="favorite-editor" data-browser-dialog>
+          <div ref={editorNode} className="favorite-editor" data-browser-dialog>
             <Modal
               title={
                 editor.kind === "folder"

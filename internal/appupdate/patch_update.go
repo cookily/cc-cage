@@ -33,12 +33,17 @@ type unusablePatchError struct{ error }
 func (e *unusablePatchError) Unwrap() error { return e.error }
 
 // unusableDownload marks a failed download of the patch or its installer
-// unusable when the release does not have it, or has other content than it
-// published. Any other failure, such as a lost connection, leaves it usable.
+// unusable when a retry would end the same way: the release does not have it,
+// refuses it or has other content than it published, or its place here cannot
+// be replaced. Any other failure, such as a lost connection, leaves it usable.
+// When it is a proxy that refuses, it refuses the full installer too, and the
+// patch's unfinished download stays for the next attempt.
 func unusableDownload(err error) error {
 	var missing *notFoundError
+	var refused *refusedError
 	var mismatch *mismatchError
-	if errors.As(err, &missing) || errors.As(err, &mismatch) {
+	var blocked *blockedError
+	if errors.As(err, &missing) || errors.As(err, &refused) || errors.As(err, &mismatch) || errors.As(err, &blocked) {
 		return &unusablePatchError{err}
 	}
 	return err
@@ -84,7 +89,7 @@ func fetchPatch(ctx context.Context, client *http.Client, configPath string, c c
 	}
 	job, err := updateJob(configPath, patchJob)
 	if err != nil {
-		return state, err
+		return state, &unusablePatchError{err}
 	}
 	// Never reused: the installed folder may have changed since it was built.
 	stage := filepath.Join(job, stageName)

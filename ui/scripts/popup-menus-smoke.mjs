@@ -1,5 +1,6 @@
 // The floating menus (src/popup-menu.jsx, src/terminal-menu.jsx and the
-// project menu): all of a long list can be reached, one layer closes at a time.
+// project menu) and the browser's panels: all of a long list can be reached,
+// one layer closes at a time.
 import assert from "node:assert/strict";
 import { createWorkbench } from "./workbench-fixture.mjs";
 
@@ -277,6 +278,96 @@ await run("the arrow keys still work in 均衡分配 during and after a save", {
   assert.equal(saves, before, "the first account was moved up");
   await page.keyboard.press("ArrowDown");
   assert.match(await label(), /账号 1 的优先级$/, "the arrow keys do nothing at the top");
+});
+
+// The favourites and browsing history panels, which also cover the page under
+// them. button: what has the focus once they close.
+const panels = {
+  "收藏夹": { button: "收藏夹", open: (page) => page.locator(".browser-chrome").getByRole("button", { name: "收藏夹", exact: true }).click() },
+  "浏览历史": { button: "浏览器菜单", open: (page) => page.evaluate(() => document.dispatchEvent(new Event("cage-show-history"))) },
+};
+const webTab = async (_page, state) => {
+  state.tabs = [{ id: "menu-web", kind: "web", title: "测试网页", url: "https://example.test" }];
+  state.active = "menu-web";
+};
+const openBrowser = async (page) => {
+  await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
+  await page.locator(".browser-chrome").getByRole("button", { name: "收藏夹", exact: true }).waitFor();
+};
+const onTop = (locator) => locator.evaluate((element) => {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+});
+const focusIn = (page, selector) => page.evaluate((selector) => Boolean(document.activeElement.closest(selector)), selector);
+const focusOn = (page, label) => page.waitForFunction((label) => document.activeElement?.getAttribute("aria-label") === label, label, { timeout: 2000 });
+for (const [name, { button, open }] of Object.entries(panels)) {
+  await run(`${name} closes when a dialog or settings opens, which keeps the focus`, { prepare: webTab }, async ({ page, state, command }) => {
+    await openBrowser(page);
+    const panel = page.getByRole("dialog", { name, exact: true });
+    const dialog = page.getByRole("dialog", { name: "停止当前环境？", exact: true });
+    const settings = page.locator(".settings-page");
+    for (const [action, opened, selector, inside] of [
+      ["stopEnvironment", dialog, '[aria-modal="true"]', dialog.getByRole("button", { name: "停止环境", exact: true })],
+      ["about", settings, ".settings-page", page.locator("#settings-back")],
+    ]) {
+      await open(page);
+      await panel.waitFor();
+      await command(action);
+      await opened.waitFor();
+      // Past anything the closing panel could still do with the focus.
+      await page.waitForTimeout(500);
+      assert.equal(await panel.count(), 0, action + ": the panel is still there");
+      assert.ok(await onTop(inside), action + ": something covers what opened");
+      assert.ok(await focusIn(page, selector), action + ": the focus is not in what opened");
+      await page.keyboard.press("Escape");
+      await opened.waitFor({ state: "detached" });
+      if (action === "stopEnvironment") await focusOn(page, button).catch(() => assert.fail("the focus did not go back to the panel's button"));
+    }
+    assert.equal(state.requests.filter(({ path }) => path === "/stop").length, 0);
+    // Closed by itself, the focus goes back to its button too.
+    for (const key of ["Escape", "Control+w"]) {
+      await open(page);
+      await panel.waitFor();
+      await page.keyboard.press(key);
+      await panel.waitFor({ state: "detached" });
+      await focusOn(page, button).catch(() => assert.fail(key + ": the focus did not go back to the panel's button"));
+    }
+    // Not over a dialog that is already open.
+    await command("stopEnvironment");
+    await dialog.waitFor();
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event("cage-show-favorites"));
+      document.dispatchEvent(new Event("cage-show-history"));
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator(".favorites-panel").count(), 0, "a panel opened over the dialog");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(state.requests.filter(({ path }) => path === "/browser/close").length, 0, "the tab closed too");
+  });
+}
+
+await run("the favourites editor keeps its panel, and each Ctrl+W or Escape closes one layer", { prepare: webTab }, async ({ page, state }) => {
+  await openBrowser(page);
+  const panel = page.getByRole("dialog", { name: "收藏夹", exact: true });
+  const editor = page.getByRole("dialog", { name: "新建收藏夹", exact: true });
+  for (const key of ["Control+w", "Escape"]) {
+    await panels["收藏夹"].open(page);
+    await panel.getByRole("button", { name: "新建收藏夹", exact: true }).click();
+    await editor.waitFor();
+    await page.waitForTimeout(500);
+    assert.equal(await panel.count(), 1, "its own editor closed the panel");
+    assert.ok(await focusIn(page, ".favorite-editor"), "the focus is not in the editor");
+    await page.keyboard.press(key);
+    await editor.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    assert.equal(await panel.count(), 1, key + " closed the panel with the editor");
+    await page.keyboard.press(key);
+    await panel.waitFor({ state: "detached" });
+    await focusOn(page, "收藏夹").catch(() => assert.fail(key + ": the focus did not go back to the panel's button"));
+  }
+  assert.equal(await page.locator(".browser-chrome").count(), 1);
+  assert.equal(state.requests.filter(({ path }) => path === "/browser/close").length, 0, "the tab closed too");
 });
 
 // The session's account options stay under their own confirmation

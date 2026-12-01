@@ -10,7 +10,7 @@
 # with this release's update installer (package-windows.ps1); a release
 # without a patch from the running version updates with the full installer.
 # A previous release that cannot be read is skipped, never fatal: the patch
-# is an optimisation.
+# is an optimisation. Only a patch that passed its check reaches the output.
 [CmdletBinding()]
 param(
     # This release's programs folder, with its Cage.install-files.json.
@@ -52,8 +52,9 @@ try {
     $releases = @($listed | ConvertFrom-Json)
 } catch {
     Write-Warning "The releases of the repository could not be listed: $($_.Exception.Message)"
+    # Handled. GitHub ends a pwsh step with the last exit code.
+    $global:LASTEXITCODE = 0
 }
-$global:LASTEXITCODE = 0
 $previous = @($releases | Where-Object { -not $_.draft -and $_.tag_name -match '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$' } | ForEach-Object {
         $tagVersion = [Management.Automation.SemanticVersion]$Matches[1]
         $name = "Cage-$($Matches[1])-windows-amd64-setup.exe"
@@ -67,7 +68,11 @@ $sumsPath = Join-Path $OutputDirectory 'SHA256SUMS'
 $written = @()
 foreach ($release in $previous) {
     $folder = Join-Path $work $release.version
+    $name = "Cage-$version-windows-amd64-patch-from-$($release.version).zip"
+    $published = Join-Path $OutputDirectory $name
     try {
+        # Of an earlier run of this script.
+        if (Test-Path -LiteralPath $published) { Remove-Item -LiteralPath $published -Force }
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         & $gh release download $release.tag --repo $ReleaseRepository --pattern $release.asset.name --dir $folder
         if ($LASTEXITCODE -ne 0) { throw 'download failed' }
@@ -80,7 +85,7 @@ foreach ($release in $previous) {
         if ($roots.Count -ne 1) { throw 'no single programs folder in the installer' }
         $old = $roots[0].FullName
         if ((Get-Content -LiteralPath (Join-Path $old 'version.txt') -Raw).Trim() -ne $release.version) { throw 'the installer is another version' }
-        $patch = Join-Path $OutputDirectory "Cage-$version-windows-amd64-patch-from-$($release.version).zip"
+        $patch = Join-Path $folder $name
         Invoke-BuildTool $tool @('build', '-old', $old, '-new', $AppDirectory, '-from', $release.version, '-to', $version, '-out', $patch)
         # Applied once here, the result must be this release's folder. An
         # installation's file list is the installer's own, not the package's:
@@ -91,9 +96,11 @@ foreach ($release in $previous) {
             '-Receipt', (Join-Path $folder 'receipt.json'))
         $check = Join-Path $folder 'check'
         Invoke-BuildTool $tool @('apply', '-patch', $patch, '-install', $old, '-stage', $check, '-from', $release.version, '-to', $version)
-        $written += $patch
+        Move-Item -LiteralPath $patch -Destination $published
+        $written += $published
     } catch {
         Write-Warning "No patch from $($release.version): $($_.Exception.Message)"
+        $global:LASTEXITCODE = 0
     } finally {
         if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
     }

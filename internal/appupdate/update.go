@@ -309,6 +309,17 @@ type mismatchError struct{ error }
 
 func (e *mismatchError) Unwrap() error { return e.error }
 
+// refusedError is an answer that asking again does not change.
+type refusedError struct{ error }
+
+func (e *refusedError) Unwrap() error { return e.error }
+
+// blockedError is a download's own path that cannot be replaced: another
+// program holds the file there, or it is not a file.
+type blockedError struct{ error }
+
+func (e *blockedError) Unwrap() error { return e.error }
+
 // transientError marks failures that a later attempt can continue from.
 type transientError struct{ error }
 
@@ -359,10 +370,15 @@ func requestFrom(ctx context.Context, client *http.Client, raw string, offset in
 			return nil, updateSourceError(resp, time.Now())
 		default:
 			err := downloadFailure(fmt.Sprintf("原因是更新源返回 HTTP %d", resp.StatusCode), "稍后重试更新")
-			if resp.StatusCode >= 500 {
+			switch status := resp.StatusCode; {
+			case status >= 500, status == http.StatusRequestTimeout, status == http.StatusMisdirectedRequest, status == http.StatusTooEarly:
+				// About this moment or this connection.
 				return nil, &transientError{err}
+			case status == http.StatusProxyAuthRequired:
+				// Only a proxy asks for this: it says nothing about the file.
+				return nil, err
 			}
-			return nil, err
+			return nil, &refusedError{err}
 		}
 	}
 	return resp, nil
@@ -469,7 +485,7 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		return ctx.Err()
 	}
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return errors.New("上一次下载的安装包仍在使用，请稍后重试")
+		return &blockedError{errors.New("上一次下载的安装包仍在使用，请稍后重试")}
 	}
 	hash := sha256.New()
 	var f *os.File
@@ -486,7 +502,13 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		_ = os.Remove(partial)
 		var err error
 		if f, err = os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600); err != nil {
-			return errors.New("无法创建私有更新文件")
+			err = errors.New("无法创建私有更新文件")
+			// A file there is the unfinished download, held for now: a later
+			// attempt continues it.
+			if st, statErr := os.Lstat(partial); statErr == nil && st.Mode().IsRegular() {
+				return err
+			}
+			return &blockedError{err}
 		}
 		offset = 0
 		hash.Reset()

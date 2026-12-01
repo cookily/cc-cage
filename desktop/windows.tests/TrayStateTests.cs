@@ -116,6 +116,36 @@ internal static class TrayStateTests
         menu.PageSays(Says("running"));
         Check(menu.StillOffered(offered) == null, "启动环境 stopped the environment");
 
+        // The update row: in 设置 → 关于 with the workbench, else the release
+        // page, also with a newer version named on the row.
+        Check(Shown(Says("running")).Update(false) == TrayUpdate.Check, "检查更新 with the workbench");
+        Check(Shown(Says("running")).Update(true) == TrayUpdate.Show, "有新版本 with the workbench");
+        Check(Shown(Says("error", status: "连接中断")).Update(false) == TrayUpdate.Check, "检查更新 while the connection is lost");
+        foreach (var (name, change) in new (string, Action<TrayState>)[] {
+            ("locked or first run", state => state.PageSays(Says("unknown", workbench: false, status: "已锁定"))),
+            ("crashed", state => state.PageSays(Says("error", workbench: false, status: "界面异常"))),
+            ("navigating", state => state.PageLeaves()),
+            ("connecting", state => state.ShowConnecting()),
+            ("a pending update", state => state.ShowChoice()),
+            ("the error screen", state => state.ShowError()),
+        })
+            foreach (var newer in new[] { false, true })
+            {
+                // Open with the workbench: it goes, so the row does nothing,
+                // and not something else. Back in time, it acts again.
+                var update = Shown(Says("running"));
+                var row = update.Update(newer);
+                change(update);
+                Check(update.Update(newer) == TrayUpdate.ReleasePage, "no release page: " + name);
+                Check(update.StillOffered(row) == null, "the row acted without the workbench: " + name);
+                // Open without it: the release page, also once it is back.
+                row = update.Update(newer);
+                Check(update.StillOffered(row) == TrayUpdate.ReleasePage, "the release page did not open: " + name);
+                update.PageSays(Says("running")); update.ShowPage();
+                Check(update.StillOffered(row) == TrayUpdate.ReleasePage, "the row changed once the workbench was back: " + name);
+                Check(update.StillOffered(update.Update(newer)) == (newer ? TrayUpdate.Show : TrayUpdate.Check), "the workbench's row after " + name);
+            }
+
         // A newer release stays offered until the App is current.
         string? release = null;
         void Update(string? phase, string? latest, string? expected)

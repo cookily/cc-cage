@@ -3316,6 +3316,8 @@ svg {
 .favorites-error button { margin-top: 8px; }
 .favorite-remove { margin-right: auto; }
 .favorite-editor .modal-scrim { z-index: 40; }
+/* Quitting is asked above every other dialog. */
+.quit-layer .modal-scrim { z-index: 45; }
 .history-panel { width: min(420px, calc(100vw - 32px)); }
 .history-clear-bar {
   display: flex;
