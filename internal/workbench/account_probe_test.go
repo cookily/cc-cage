@@ -389,3 +389,37 @@ func TestAccountProbeErrorsPreserveClassifiedReason(t *testing.T) {
 		t.Fatalf("inspectClaudeDefault lost cause chain: %v", err)
 	}
 }
+
+// Who the default folder belongs to is found out offline, also when no
+// account is bound to it: its login can still be the one of an account that
+// has had its own folder and exit since (review R8).
+func TestDefaultAccountCheckIsOffline(t *testing.T) {
+	s := testServer(t)
+	ctx := context.Background()
+	command := claudeSnapshotCommand("default")
+	check := func(id, subject, want string) {
+		t.Helper()
+		if got, err := s.routeClaudeReport(ctx, id, subject, command); err != nil || got != want {
+			t.Fatalf("%s %q: %v %q", id, subject, err, got)
+		}
+	}
+	archived := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", ProfileID: strings.Repeat("b", 24),
+		Email: "one@example.test", Enabled: true, ProxyNodeID: strings.Repeat("c", 24)}
+	for _, accounts := range [][]claudeAccount{{}, {archived}} {
+		if err := s.saveClaudeAccounts(claudeAccountList{Accounts: accounts}); err != nil {
+			t.Fatal(err)
+		}
+		check("default", "", wrapOfflineAccountNamespace(command))
+	}
+	// Reading the usage of a known identity needs the internet.
+	check("default", claudeIdentityHash("other@example.test", ""), command)
+	check(strings.Repeat("d", 24), "", command)
+	// A container has no account exits, and may have no namespaces.
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.profile, "container.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("default", "", command)
+}
