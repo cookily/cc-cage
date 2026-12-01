@@ -1,12 +1,13 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useAnchoredPlacement } from "./menu-placement.mjs";
+import { onCloseMenus, useAnchoredPlacement } from "./menu-placement.mjs";
 import { StatusIcon } from "./status-icon";
 import "./popup-menu.css";
 
 // A menu under the button that opened it, drawn like the project menu: right
 // edge on the button's right edge, above it when there is no room below.
-// Closes on a click elsewhere, Escape, Tab, scrolling the page or resizing.
+// Closes on a click elsewhere, Escape, Tab, scrolling the page, resizing, and
+// when settings or a dialog opens.
 export function PopupMenu({ anchor, label, onClose, className = "", children }) {
   const node = useRef(null);
   const closeRef = useRef(onClose);
@@ -51,7 +52,9 @@ export function PopupMenu({ anchor, label, onClose, className = "", children }) 
     document.addEventListener("scroll", scroll, true);
     document.addEventListener("cage-close-modal", close);
     window.addEventListener("resize", close);
+    const stopListening = onCloseMenus(() => dismiss(true));
     return () => {
+      stopListening();
       document.removeEventListener("click", outside, true);
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("scroll", scroll, true);

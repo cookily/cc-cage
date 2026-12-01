@@ -28,6 +28,7 @@ import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { FerryCard, FerrySetup, SetupBack, SetupChooser } from "./ferry-setup.jsx";
 import { StatusIcon } from "./status-icon";
+import { onCloseMenus } from "./menu-placement.mjs";
 import { useTrayState } from "./tray-page";
 import { gateState } from "./tray-state.mjs";
 
@@ -655,7 +656,9 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
     };
     window.addEventListener("click", dismiss);
     window.addEventListener("keydown", dismiss);
+    const stopListening = onCloseMenus(() => setOpen(false));
     return () => {
+      stopListening();
       window.removeEventListener("click", dismiss);
       window.removeEventListener("keydown", dismiss);
     };

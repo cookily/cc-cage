@@ -472,6 +472,11 @@
   .claude-quota-reset svg { display: none; }
 }
 
+/* In a low window nothing would be left for the order: all of it scrolls. */
+@media (max-height: 480px) {
+  .claude-scheduling-menu { overflow-y: auto; }
+  .claude-scheduling-menu .popup-menu-scroll { flex: none; max-height: none; overflow: visible; }
+}
 /* 账号优先顺序 rows in the 均衡分配 menu (popup-menu.jsx). */
 .claude-menu-order {
   display: flex;

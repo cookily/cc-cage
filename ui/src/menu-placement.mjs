@@ -38,3 +38,16 @@ export function useAnchoredPlacement(ref, anchor) {
     };
   }, [ref, anchor]);
 }
+
+// What is about to open over the menus: "settings" or a "dialog". Menus are
+// above both, so they close first; a popup that asks for confirmation itself
+// stays under its dialog.
+export function closeMenus(opening) {
+  document.dispatchEvent(new CustomEvent("cage-close-menus", { detail: opening }));
+}
+
+// Returns what stops listening.
+export function onCloseMenus(close) {
+  document.addEventListener("cage-close-menus", close);
+  return () => document.removeEventListener("cage-close-menus", close);
+}

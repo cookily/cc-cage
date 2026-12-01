@@ -39,6 +39,7 @@ import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { newlyPending, restartDialog } from "./restart-pending.mjs";
 import { AppearanceProvider } from "./appearance";
 import { EnvironmentShield } from "./environment-shield";
+import { closeMenus } from "./menu-placement.mjs";
 import { modalOpen } from "./modal";
 import { environmentState } from "./tray-state.mjs";
 import { useTrayState } from "./tray-page";
@@ -593,6 +594,8 @@ function App() {
   }, [restartKey, Boolean(status)]);
   const [settingsCarryOn, setSettingsCarryOn] = useState("");
   const openSettings = (section = "keyboard") => {
+    // Here, not in the page: by then the buttons behind it take no focus.
+    closeMenus("settings");
     setSafetyOpen(false);
     setSettingsSection(section);
     setSettingsRequest(request => request + 1);

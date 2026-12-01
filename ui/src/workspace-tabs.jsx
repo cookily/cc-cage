@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { dropAfter, tabName } from "./workspace-state.mjs";
 import { AgentIcon } from "./agent-icon";
+import { onCloseMenus } from "./menu-placement.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
 export function TabIcon({ kind, favicon, agent, accountNumber, size = 16 }) {
@@ -249,7 +250,9 @@ export function WorkspaceTabs({
     };
     document.addEventListener("keydown", dismiss);
     document.addEventListener("click", outside, true);
+    const stopListening = onCloseMenus(() => { setMenu(null); setAllOpen(false); });
     return () => {
+      stopListening();
       document.removeEventListener("keydown", dismiss);
       document.removeEventListener("click", outside, true);
     };

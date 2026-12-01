@@ -391,7 +391,8 @@ export function SettingsPanel({
     const previous = document.activeElement;
     document.getElementById("settings-back")?.focus();
     const dismiss = (event) => {
-      if (document.querySelector('[role="dialog"]')) return;
+      // Escape closes one layer: whatever was above settings took it already.
+      if (event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
       if (event.type === "cage-close-modal" || event.key === "Escape") {
         event.preventDefault();
         closeRef.current();

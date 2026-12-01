@@ -20,7 +20,7 @@ export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, on
     </MenuGroup>
     {scheduling.mode === "sequential" && accounts.length > 1 && <>
       <div className="popup-menu-separator" role="separator" />
-      <MenuGroup label={tr("账号优先顺序")}>
+      <div className="popup-menu-scroll"><MenuGroup label={tr("账号优先顺序")}>
         {accounts.map((account, index) => <div className="claude-menu-order" key={account.id}>
           <span className="claude-menu-order-index">{index + 1}</span>
           <span className="claude-menu-order-name" title={account.caption}>{account.caption}</span>
@@ -32,7 +32,7 @@ export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, on
               onChange(scheduling, order);
             }}><ArrowUp size={13} aria-hidden="true" /></button>
         </div>)}
-      </MenuGroup>
+      </MenuGroup></div>
     </>}
   </PopupMenu>;
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
+import { closeMenus } from "./menu-placement.mjs";
 
 // Whether a dialog is open: another one must not replace or cover it.
 export const modalOpen = () => Boolean(document.querySelector('[aria-modal="true"]'));
@@ -43,6 +44,8 @@ export function Modal({ title, icon, children, onClose, wide = false, footer, an
     };
   }, [anchor]);
   useEffect(() => {
+    // Before reading the focus: an open menu gives it back to its button.
+    closeMenus("dialog");
     const previous = anchor || document.activeElement;
     const current = panel.current;
     const focusTarget =

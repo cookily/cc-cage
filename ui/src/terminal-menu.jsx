@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { TerminalSquare } from "lucide-react";
 import { AgentIcon } from "./agent-icon";
 import { useTranslation } from "./interface-language.mjs";
-import { useAnchoredPlacement } from "./menu-placement.mjs";
+import { onCloseMenus, useAnchoredPlacement } from "./menu-placement.mjs";
 import { focusChecked, MenuGroup, moveFocus, RadioItem } from "./popup-menu";
 import { TERMINAL_LIMIT } from "./session-order.mjs";
 import {
@@ -69,7 +69,9 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
     document.addEventListener("cage-close-modal", closeCommand);
     document.addEventListener("scroll", scroll, true);
     window.addEventListener("resize", resize);
+    const stopListening = onCloseMenus(closeCommand);
     return () => {
+      stopListening();
       anchor.setAttribute("aria-expanded", "false");
       anchor.removeAttribute("aria-controls");
       document.removeEventListener("click", outside, true);

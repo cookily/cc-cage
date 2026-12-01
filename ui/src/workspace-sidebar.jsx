@@ -33,6 +33,7 @@ import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjec
 import { WorkspaceTabs } from "./workspace-tabs";
 import { SESSION_PREVIEW_LIMIT, previewSessionRows, projectSessionRows, sessionKey, unassignedTerminalTabs } from "./session-order.mjs";
 import { AccountMenu } from "./account";
+import { onCloseMenus } from "./menu-placement.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 import { ProductName } from "./product-name.jsx";
@@ -119,7 +120,9 @@ function ProjectActionMenu({
     document.addEventListener("scroll", onScroll, true);
     document.addEventListener("cage-close-modal", closeCommand);
     window.addEventListener("resize", closeCommand);
+    const stopListening = onCloseMenus(closeCommand);
     return () => {
+      stopListening();
       document.removeEventListener("click", outside, true);
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("scroll", onScroll, true);
