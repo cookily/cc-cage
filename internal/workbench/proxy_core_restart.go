@@ -104,5 +104,5 @@ func (s *Server) restartProxyCore() error {
 	if running || !s.proxyCoreWanted() {
 		return nil
 	}
-	return s.applyProxy(p, cfg, nil, false)
+	return s.applyAutomatically(p, cfg)
 }

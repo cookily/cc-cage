@@ -150,7 +150,7 @@ func TestAccountRouteNeedsNoConfirmationWithoutACore(t *testing.T) {
 	// A job queued before the core stopped does not start it.
 	started := false
 	startProxyCore = func(context.Context, string, managedproxy.Store) error { started = true; return nil }
-	if err := s.applyAccountRoutes(); err != nil || started {
+	if err := s.applyAccountRoutes(true); err != nil || started {
 		t.Fatalf("started a stopped core: %v", err)
 	}
 }

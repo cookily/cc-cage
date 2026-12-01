@@ -30,8 +30,12 @@ func pendingProxyApply(t *testing.T) (*Server, *cage.EgressGate, <-chan struct{}
 	if err := p.Save(s.profile); err != nil {
 		t.Fatal(err)
 	}
-	validate, start, fetch := validateProxyCore, startProxyCore, fetchProxySource
-	t.Cleanup(func() { validateProxyCore, startProxyCore, fetchProxySource = validate, start, fetch })
+	validate, start, fetch, running := validateProxyCore, startProxyCore, fetchProxySource, proxyCoreRunning
+	t.Cleanup(func() {
+		validateProxyCore, startProxyCore, fetchProxySource, proxyCoreRunning = validate, start, fetch, running
+	})
+	// A pause closes the network and leaves the core running.
+	proxyCoreRunning = func(context.Context, string, managedproxy.Store) bool { return true }
 	validateProxyCore = func(_ context.Context, profile string, candidate managedproxy.Store) error {
 		_, err := candidate.Runtime(profile)
 		return err

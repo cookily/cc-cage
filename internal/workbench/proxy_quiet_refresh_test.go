@@ -271,6 +271,10 @@ func TestPutOffUpdateHoldsUpNoOtherSource(t *testing.T) {
 		t.Fatalf("downloads: %v, %d put off", fetched, len(s.deferredProxyRefreshes))
 	}
 	*busy = false
+	// The check after each one passes: a failed one would hold up the next.
+	check := safetyCheckAfterApply
+	t.Cleanup(func() { safetyCheckAfterApply = check })
+	safetyCheckAfterApply = func(*Server) error { return nil }
 	for range 3 {
 		runScheduledRefresh(t, s)
 	}

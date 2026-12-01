@@ -173,7 +173,7 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		// Saved first: the job applies the saved accounts. It runs once this
 		// request lets go of the operation lock.
 		if err == nil && restart {
-			applyJob = s.applyAccountRoutesNow()
+			applyJob = s.applyAccountRoutesNow(true)
 		}
 	default:
 		err = errors.New("未知 Claude 账号操作")

@@ -643,7 +643,7 @@ func (s *Server) applyLoginExit(in claudeAccountInput) (string, error) {
 	if err := s.setLoginDraftNode(selection.ID, *in.ProxyNodeID, in.ProxyViaID); err != nil || !restart {
 		return "", err
 	}
-	job := s.applyAccountRoutesNow()
+	job := s.applyAccountRoutesNow(true)
 	if job == "" {
 		return "", managedproxy.ErrAccountViaNotApplied
 	}
@@ -807,10 +807,10 @@ func (s *Server) accountRouteApplied(route string) error {
 	if !ok || !missingAccountRoute(p, s.ferryRelaySources(p), route, p.AccountExit(route)) {
 		return nil
 	}
-	if s.proxyInUse() {
-		s.accountRoutesWaiting.Store(true)
+	if s.canApplyQuietly() {
+		s.applyAccountRoutesNow(false)
 	} else {
-		s.applyAccountRoutesNow()
+		s.accountRoutesWaiting.Store(true)
 	}
 	return managedproxy.ErrAccountViaNotApplied
 }
@@ -836,26 +836,36 @@ func (s *Server) accountRoutesStale() bool {
 
 // applyAccountRoutesNow applies the store again (the core restarts, as for a
 // change of the environment's route) when the running core lacks an account
-// route; the caller saved the accounts first, and the user confirmed it or
-// nothing would be cut off. It returns the job. While another job runs (an
-// account's Desktop starting, say) it is queued and returns "": the network
-// monitor starts it once that job ends (refreshProxySubscriptions).
-func (s *Server) applyAccountRoutesNow() string {
+// route; the caller saved the accounts first. confirmed: the user agreed to
+// it; otherwise it only goes in while canApplyQuietly. It returns the job.
+// While another job runs (an account's Desktop starting, say) it is queued and
+// returns "": the network monitor starts it once that job ends
+// (refreshProxySubscriptions), and checks again if nobody confirmed it.
+func (s *Server) applyAccountRoutesNow(confirmed bool) string {
 	if !s.accountRoutesStale() {
 		return ""
 	}
-	job, err := s.submitJob("proxy", s.applyAccountRoutes)
+	job, err := s.submitJob("proxy", func() error { return s.applyAccountRoutes(confirmed) })
 	if err != nil {
-		s.accountRoutesPending.Store(true)
+		if confirmed {
+			s.accountRoutesPending.Store(true)
+		} else {
+			s.accountRoutesWaiting.Store(true)
+		}
 		return ""
 	}
 	return job.ID
 }
 
 // applyAccountRoutes is the job: a restart of the core with every account
-// route, unless an apply since did it or the core no longer runs.
-func (s *Server) applyAccountRoutes() error {
+// route, unless an apply since did it or the core no longer runs. One nobody
+// confirmed goes on waiting if connections were made since it was queued.
+func (s *Server) applyAccountRoutes(confirmed bool) error {
 	if p, ok := s.appliedProxyStore(); !ok || !s.accountRoutesStale() || !s.accountCoreRunning(p) {
+		return nil
+	}
+	if !confirmed && !s.canApplyQuietly() {
+		s.accountRoutesWaiting.Store(true)
 		return nil
 	}
 	return proxyActionFailure("restart", s.changeProxy("restart", proxyInput{}, nil))

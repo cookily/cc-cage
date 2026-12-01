@@ -6704,6 +6704,7 @@
   "订阅已更新": "Subscription updated",
   "等待空闲": "Waiting for idle",
   "订阅已更新，节点没有变化": "Subscription updated, nodes unchanged",
+  "订阅已更新，代理核心启动时应用": "Subscription updated; it applies when the proxy core starts",
   "订阅有更新，空闲时应用": "Subscription changed, applies when idle",
   "自动前置": "Auto relay",
   "订阅来源已变更，请重新更新": "The subscription source changed; update it again",

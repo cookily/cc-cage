@@ -185,6 +185,19 @@ func (s *Server) proxyInUse() bool {
 	return proxyCarriesConnections(ctx, s.profile)
 }
 
+// canApplyQuietly says a change that nobody waits for can go in now. It cuts
+// nothing off, and it does not end a closed network's own recheck, which is
+// only for the configuration the network closed with.
+func (s *Server) canApplyQuietly() bool {
+	if !s.vmRunning() {
+		return true
+	}
+	s.mu.Lock()
+	recovering := s.recovery.RunID != ""
+	s.mu.Unlock()
+	return !recovering && !s.proxyInUse()
+}
+
 // runtimeUnchanged says p renders the same core configuration as the store
 // on disk, the one the running core was started from.
 func (s *Server) runtimeUnchanged(p managedproxy.Store) bool {
@@ -225,8 +238,12 @@ func (s *Server) proxyCoreRuns(ctx context.Context, p managedproxy.Store) bool {
 	return s.proxyInUse()
 }
 
-// safetyCheckAfterUpdate is the full check. Tests replace it.
-var safetyCheckAfterUpdate = (*Server).runSafetyCheck
+// The full check after an update that changed nothing, and the one after a
+// change was applied. Tests replace them.
+var (
+	safetyCheckAfterUpdate = (*Server).runSafetyCheck
+	safetyCheckAfterApply  = (*Server).runSafetyCheck
+)
 
 // recheckClosedNetwork is the rest of an update the user started when the core
 // runs and its nodes did not change: if the network is closed, it runs the
@@ -629,6 +646,8 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		return err
 	}
 	ctx := s.operationContext()
+	// Nobody asked for this change and waits for its result.
+	automatic := resumeVersion == nil
 	if action == "import-local" {
 		// Resolve the content-bound handle again inside the serialized job.
 		// Never accept a path, subscription URL, or raw node secrets from the UI.
@@ -685,6 +704,9 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return errors.New("代理端口应为 1024–65535")
 			}
 			p.Port = in.Port
+		}
+		if automatic && action == "restart" {
+			return s.applyAutomatically(p, cfg)
 		}
 		return s.applyProxy(p, cfg, resumeVersion, action != "restart")
 	}
@@ -961,10 +983,13 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				s.setMessage("订阅已更新，节点没有变化")
 				userStarted := resumeVersion != nil
 				switch {
-				case !running && (userStarted || s.proxyCoreWanted()):
-					// Nothing to cut off: start the core that stopped. Cage's
-					// own updates leave one stopped on purpose as it is.
+				case !running && userStarted:
+					// Nothing to cut off: start the core that stopped.
 					return s.applyProxy(p, cfg, nil, false)
+				case !running && s.proxyCoreWanted():
+					// So do Cage's own updates, but not one that was stopped
+					// on purpose.
+					return s.applyAutomatically(p, cfg)
 				case userStarted:
 					return s.recheckClosedNetwork(cfg)
 				}
@@ -972,7 +997,25 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				// and every connection through it, as they are.
 				return nil
 			}
-			if (in.scheduled || in.deferred != nil) && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
+			own := in.scheduled || in.deferred != nil
+			if own && !s.proxyCoreWanted() {
+				saved, err := managedproxy.Load(s.profile)
+				if err != nil {
+					return err
+				}
+				if !s.proxyCoreRuns(ctx, saved) {
+					if err = ctx.Err(); err != nil {
+						return err
+					}
+					// The core's next start takes the nodes from the store.
+					if err = p.Save(s.profile); err != nil {
+						return err
+					}
+					s.setMessage("订阅已更新，代理核心启动时应用")
+					return nil
+				}
+			}
+			if own && !s.refreshChangesNodesInUse(p) && !s.canApplyQuietly() {
 				if in.deferred != nil {
 					// In use again since the monitor's check: it stays put off.
 					in.deferred.retry = time.Now().Add(deferredRefreshRetry)
@@ -995,7 +1038,12 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			// was made. Without one, the full check below still follows.
 			resumeVersion = nil
 		}
-		if err = s.applyProxy(p, cfg, resumeVersion, false); err != nil {
+		if automatic {
+			err = s.applyAutomatically(p, cfg)
+		} else {
+			err = s.applyProxy(p, cfg, resumeVersion, false)
+		}
+		if err != nil {
 			return err
 		}
 		if prunedRelayNodes > 0 {
@@ -1050,6 +1098,38 @@ func (s *Server) activateProxy(p managedproxy.Store, old cage.Config) (returned 
 	// The explicit start operation already requested networking. A pause made
 	// after that request must survive any core recovery within the start.
 	return s.applyProxy(p, old, nil, false)
+}
+
+// applyAutomatically is applyProxy for a change Cage makes by itself. Nobody
+// is there to check the network again after it, so if the network was open, or
+// waiting for its own recheck, and the check fails for a reason that can pass,
+// the network is checked again by itself. A check that says no (an exit that
+// is not allowed, say) is final.
+func (s *Server) applyAutomatically(p managedproxy.Store, cfg cage.Config) error {
+	s.mu.Lock()
+	recheck := s.recovery.RunID != "" || s.safety.Gate != nil && s.safety.Gate.Mode == cage.GateOpen
+	s.mu.Unlock()
+	err := s.applyProxy(p, cfg, nil, false)
+	if err == nil || !recheck || errors.Is(err, context.Canceled) || !s.vmRunning() {
+		return err
+	}
+	s.mu.Lock()
+	report := s.safety.Report
+	s.mu.Unlock()
+	if report != nil && slices.ContainsFunc(report.Checks, func(c cage.SafetyCheck) bool { return c.Critical && c.State == cage.CheckFailed }) {
+		return err
+	}
+	client, e := s.gateClient()
+	if e != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 5*time.Second)
+	defer cancel()
+	if state, e := client.Status(ctx); e == nil {
+		s.publishGate(state)
+		s.scheduleRecheck(state)
+	}
+	return err
 }
 
 func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion *uint64, selectExit bool) (returned error) {
@@ -1139,7 +1219,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 			return nil
 		}
 		s.setMessage("节点已应用，正在重新检查环境出口…")
-		return s.runSafetyCheck()
+		return safetyCheckAfterApply(s)
 	}
 	if restartVM {
 		return s.startEnvironment(false)
@@ -1396,12 +1476,13 @@ func (s *Server) refreshProxySubscriptions() {
 	if err != nil {
 		return
 	}
-	// An account route an earlier job kept from applying goes in first, and
-	// one nobody confirmed once nothing would be cut off.
-	if s.accountRoutesPending.Load() || s.accountRoutesWaiting.Load() && !s.proxyInUse() {
+	// An account route the user confirmed, but an earlier job kept from
+	// applying, goes in first; one nobody confirmed waits (canApplyQuietly).
+	confirmed := s.accountRoutesPending.Load()
+	if confirmed || s.accountRoutesWaiting.Load() && s.canApplyQuietly() {
 		s.accountRoutesPending.Store(false)
 		s.accountRoutesWaiting.Store(false)
-		s.applyAccountRoutesNow()
+		s.applyAccountRoutesNow(confirmed)
 		return
 	}
 	s.dropStaleRefreshes(p)
@@ -1428,7 +1509,7 @@ func (s *Server) refreshProxySubscriptions() {
 			next = d
 		}
 	}
-	if next != nil && !s.proxyInUse() {
+	if next != nil && s.canApplyQuietly() {
 		_, _ = s.submitJob("proxy-update", func() error {
 			return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: next.sourceID, deferred: next}, nil))
 		})

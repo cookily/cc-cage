@@ -71,9 +71,19 @@ func (s *Server) networkRecoveryMessageLocked(now time.Time) string {
 }
 
 func (s *Server) scheduleNetworkRecovery(state cage.GateStatus) {
+	if state.Report == nil {
+		return
+	}
+	s.scheduleRecheck(state)
+}
+
+// scheduleRecheck has a closed network checked again by itself. The caller
+// knows the network was open, or waiting for this, and closed for a reason
+// that can pass.
+func (s *Server) scheduleRecheck(state cage.GateStatus) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.networkPaused || s.closing || state.Mode != cage.GateClosed || state.Report == nil {
+	if s.networkPaused || s.closing || state.Mode != cage.GateClosed {
 		return
 	}
 	// A newer transition may already own the gate (a manual check reopened
