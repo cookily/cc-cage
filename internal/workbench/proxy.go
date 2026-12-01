@@ -70,13 +70,33 @@ type proxyInput struct {
 // download waits in memory, like pendingProxyRefresh, and is applied once
 // the core carries no connection, or at once when the network is not open.
 // updated is the source's last update when it was put off: any update since
-// (by hand, Ferry's, a confirmed one) makes this download stale.
+// (by hand, Ferry's, a confirmed one) makes this download stale. Each source
+// has its own, so one that waits holds up no other source's updates.
 type deferredProxyRefresh struct {
 	sourceID, sourceURL string
 	updated             time.Time
 	data                []byte
 	usage               string
 	fetched             time.Time
+	// retry is the earliest next try after a job found the core in use
+	// again: every job stops the running network monitor.
+	retry time.Time
+}
+
+const deferredRefreshRetry = time.Minute
+
+// current says the download is still its source's newest content. After the
+// source's update interval it is not: the source is due again.
+func (d *deferredProxyRefresh) current(p managedproxy.Store) bool {
+	return slices.ContainsFunc(p.Sources, func(src managedproxy.Source) bool {
+		return src.ID == d.sourceID && src.URL == d.sourceURL && src.Updated.Equal(d.updated) &&
+			time.Since(d.fetched) < time.Duration(src.Interval)*time.Hour
+	})
+}
+
+// dropStaleRefreshes frees the downloads that can no longer be applied.
+func (s *Server) dropStaleRefreshes(p managedproxy.Store) {
+	maps.DeleteFunc(s.deferredProxyRefreshes, func(_ string, d *deferredProxyRefresh) bool { return !d.current(p) })
 }
 
 // proxyCarriesConnections says the running core has a connection open. A
@@ -578,6 +598,27 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 	if resumeVersion != nil && in.ConfirmRefresh == "" {
 		s.pendingProxyRefresh = nil
 	}
+	defer func() {
+		if len(s.deferredProxyRefreshes) == 0 {
+			return
+		}
+		if saved, err := managedproxy.Load(s.profile); err == nil {
+			s.dropStaleRefreshes(saved)
+		}
+	}()
+	if in.scheduled || in.deferred != nil {
+		// Whichever step failed, the source waits before it is downloaded
+		// again. A cancelled job changed nothing: its download can still go in.
+		defer func() {
+			if result == nil || errors.Is(result, context.Canceled) {
+				return
+			}
+			if in.deferred != nil {
+				delete(s.deferredProxyRefreshes, in.ID)
+			}
+			s.proxySourceAttempted(in.ID)
+		}()
+	}
 	p, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return err
@@ -665,9 +706,8 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			}
 		}()
 	}
-	// What a refresh downloaded, kept for putting a scheduled update off.
-	var refreshData []byte
-	refreshUsage := ""
+	// What a scheduled update downloaded, kept for putting it off.
+	var downloaded *deferredProxyRefresh
 	if action == "delete" {
 		if index < 0 {
 			return errors.New("订阅来源不存在")
@@ -821,7 +861,13 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 		}
-		refreshData, refreshUsage = data, usage
+		if action == "refresh" && in.deferred == nil {
+			// Whatever becomes of it, this is newer than a put-off download.
+			delete(s.deferredProxyRefreshes, in.ID)
+		}
+		if in.scheduled {
+			downloaded = &deferredProxyRefresh{sourceID: in.ID, sourceURL: in.URL, updated: p.Sources[index].Updated, data: data, usage: usage, fetched: time.Now()}
+		}
 		importSource := p.ImportWithPruned
 		if action == "refresh" && in.ConfirmRefresh != "" {
 			// The subscription is already downloaded through the current route;
@@ -925,17 +971,19 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				// and every connection through it, as they are.
 				return nil
 			}
-			if in.scheduled && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
-				src := p.Sources[index]
-				d := &deferredProxyRefresh{sourceID: src.ID, sourceURL: src.URL, data: refreshData, usage: refreshUsage, fetched: time.Now()}
-				if saved, err := managedproxy.Load(s.profile); err == nil {
-					for _, old := range saved.Sources {
-						if old.ID == src.ID {
-							d.updated = old.Updated
-						}
+			if (in.scheduled || in.deferred != nil) && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
+				if in.deferred != nil {
+					// In use again since the monitor's check: it stays put off.
+					in.deferred.retry = time.Now().Add(deferredRefreshRetry)
+				} else {
+					if s.deferredProxyRefreshes == nil {
+						s.deferredProxyRefreshes = map[string]*deferredProxyRefresh{}
+					}
+					s.deferredProxyRefreshes[in.ID] = downloaded
+					if pending := s.pendingProxyRefresh; pending != nil && pending.sourceID == in.ID {
+						s.pendingProxyRefresh = nil // older than this download
 					}
 				}
-				s.deferredProxyRefresh = d
 				s.setMessage("订阅有更新，空闲时应用")
 				diagnostics.Log("info", "proxy", "subscription update deferred until the core is idle")
 				return nil
@@ -964,6 +1012,17 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 }
 
 func (s *Server) proxySourceFailure(id string, failure error) {
+	s.changeProxySource(id, func(src *managedproxy.Source) {
+		src.Error = failure.Error()
+		src.Attempted = time.Now()
+	})
+}
+
+func (s *Server) proxySourceAttempted(id string) {
+	s.changeProxySource(id, func(src *managedproxy.Source) { src.Attempted = time.Now() })
+}
+
+func (s *Server) changeProxySource(id string, change func(*managedproxy.Source)) {
 	if id == "" {
 		return
 	}
@@ -973,8 +1032,7 @@ func (s *Server) proxySourceFailure(id string, failure error) {
 	}
 	for i := range p.Sources {
 		if p.Sources[i].ID == id {
-			p.Sources[i].Error = failure.Error()
-			p.Sources[i].Attempted = time.Now()
+			change(&p.Sources[i])
 			_ = p.Save(s.profile)
 			return
 		}
@@ -1344,30 +1402,11 @@ func (s *Server) refreshProxySubscriptions() {
 		}
 		return
 	}
-	// A put-off update goes in once nothing would be cut off. Until then no
-	// other subscription is downloaded; a newer download replaces it. An
-	// update of the source since (by hand, Ferry's) makes it stale.
-	if d := s.deferredProxyRefresh; d != nil {
-		index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool {
-			return src.ID == d.sourceID && src.URL == d.sourceURL && src.Updated.Equal(d.updated)
-		})
-		if index < 0 {
-			s.deferredProxyRefresh = nil
-		} else if time.Since(d.fetched) < time.Duration(max(p.Sources[index].Interval, 1))*time.Hour {
-			if s.proxyInUse() {
-				return
-			}
-			s.deferredProxyRefresh = nil
-			_, _ = s.submitJob("proxy-update", func() error {
-				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: d.sourceID, deferred: d}, nil))
-			})
-			return
-		} else {
-			s.deferredProxyRefresh = nil
-		}
-	}
+	s.dropStaleRefreshes(p)
+	// A source whose update is put off is not downloaded again meanwhile;
+	// the other sources are.
 	for _, src := range p.Sources {
-		if src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
+		if s.deferredProxyRefreshes[src.ID] == nil && src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
 			if _, err := p.Route(); errors.Is(err, managedproxy.ErrLocalProxyNode) {
 				return
 			}
@@ -1377,6 +1416,20 @@ func (s *Server) refreshProxySubscriptions() {
 			})
 			return
 		}
+	}
+	// Put-off updates go in one at a time, the oldest first, once nothing
+	// would be cut off. The job imports the download into the sources as they
+	// are then, and only if its own source has not changed since.
+	var next *deferredProxyRefresh
+	for _, d := range s.deferredProxyRefreshes {
+		if time.Now().After(d.retry) && (next == nil || d.fetched.Before(next.fetched)) {
+			next = d
+		}
+	}
+	if next != nil && !s.proxyInUse() {
+		_, _ = s.submitJob("proxy-update", func() error {
+			return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: next.sourceID, deferred: next}, nil))
+		})
 	}
 }
 
