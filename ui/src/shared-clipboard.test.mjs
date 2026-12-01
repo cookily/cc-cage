@@ -910,9 +910,9 @@ test("a failure names its cause and never shows system text or the guest's own w
     ["图片不能超过 20 MB 或 4000 万像素。", "图片超过 20 MB 或 4000 万像素"],
     ["剪贴板内容超过 2 MB。", "文本超过 2 MB"],
     ["剪贴板文件传递失败，请重新复制", "文件传递失败"],
-    ["Requested Clipboard operation did not succeed. C:\\Users\\me\\secret.txt", "没有可识别的原因"],
-    ["参数无效。", "没有可识别的原因"],
-    ["系统找不到指定的文件。", "没有可识别的原因"],
+    ["Requested Clipboard operation did not succeed. C:\\Users\\me\\secret.txt", "未知错误"],
+    ["参数无效。", "未知错误"],
+    ["系统找不到指定的文件。", "未知错误"],
   ]) {
     const f = fixture();
     try {
@@ -929,7 +929,7 @@ test("a failure names its cause and never shows system text or the guest's own w
     ["文本不能超过 2 MB", "文本超过 2 MB"],
     ["剪贴板文件无法共享，请检查文件是否仍存在及读取权限。", "文件不存在或无法读取"],
     ["剪贴板内容无法共享，请检查文件是否仍存在及大小限制。", "文件不存在，或内容超过大小限制"],
-    ["登录已过期，请访问 https://example.com", "没有可识别的原因"],
+    ["登录已过期，请访问 https://example.com", "未知错误"],
   ]) {
     const f = fixture();
     try {

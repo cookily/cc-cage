@@ -432,3 +432,15 @@ test("the log says when the connection ends and when sharing works again", async
   assert.match(reported[1], /^clipboard: shared again after \d+ reconnects$/);
   assert.equal(reported.length, 2, "failed attempts in between are not logged one by one");
 });
+
+test("a reconnect with nothing new to share does not lengthen the next pause", async t => {
+  const w = world(t);
+  await w.wait(1000);
+  for (let lost = 1; lost <= 4; lost++) {
+    w.socket.close();
+    await w.wait(2000);
+    assert.equal(w.connects, lost + 1);
+    assert.equal(w.active, true, `not connected again after loss ${lost}`);
+    assert.deepEqual(w.held_(), [{ text: "start" }]);
+  }
+});

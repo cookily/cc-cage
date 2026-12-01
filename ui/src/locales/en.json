@@ -2614,7 +2614,7 @@
   "本机剪贴板的新内容无法读取": "the new content on this computer's clipboard can't be read",
   "环境无法接收这份内容": "the environment can't take this content",
   "环境 8 秒内没有确认": "the environment didn't confirm it within 8 seconds",
-  "没有可识别的原因": "no recognizable cause",
+  "未知错误": "unknown error",
   "分段复制": "copy it in parts",
   "缩小图片后重新复制": "make the image smaller and copy it again",
   "重新复制图片": "copy the image again",

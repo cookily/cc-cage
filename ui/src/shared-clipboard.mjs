@@ -35,7 +35,7 @@ export const clipboardCauses = {
   "host-unread": ["本机剪贴板的新内容无法读取", "在本机重新复制"],
   refused: ["环境无法接收这份内容", "重新复制"],
   timeout: ["环境 8 秒内没有确认", "稍后重试"],
-  unknown: ["没有可识别的原因", "重新复制；仍失败时导出诊断包"],
+  unknown: ["未知错误", "重新复制；仍失败时导出诊断包"],
 };
 export const clipboardFailures = {
   paste: "粘贴失败，原因是{0}。解决建议：{1}。",
@@ -302,6 +302,9 @@ export function shareClipboard({ connect, native, onStatus, setActive, memory = 
       if (!started && supports("resume")) {
         await resume(current, currentSocket, left);
         if (left()) return;
+        // The guest has answered. There may be nothing to send after this,
+        // and the next reconnect must not wait longer for that.
+        failures = 0;
         // Copies reported so far are compared with the host below.
         currentGeneration = generation; initial = false;
         current = await native("clipboardRevision");
