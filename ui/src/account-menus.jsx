@@ -7,7 +7,7 @@ import { SWITCH_POLICIES } from "./session-account";
 // 账号列表 toolbar menus: 均衡分配 and 添加账号. One is open at a time.
 export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, onChange }) {
   const tr = useTranslation();
-  const choice = (key, value, label) => <RadioItem key={value} checked={scheduling[key] === value} disabled={busy}
+  const choice = (key, value, label) => <RadioItem key={value} checked={scheduling[key] === value} waiting={busy}
     onSelect={() => onChange({ ...scheduling, [key]: value })}>{tr(label)}</RadioItem>;
   return <PopupMenu anchor={anchor} onClose={onClose} label={tr("新会话分配")} className="claude-scheduling-menu">
     <MenuGroup label={tr("新会话分配")}>
@@ -24,9 +24,10 @@ export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, on
         {accounts.map((account, index) => <div className="claude-menu-order" key={account.id}>
           <span className="claude-menu-order-index">{index + 1}</span>
           <span className="claude-menu-order-name" title={account.caption}>{account.caption}</span>
-          <button type="button" role="menuitem" className="claude-menu-order-up" disabled={busy || index === 0}
+          <button type="button" role="menuitem" className="claude-menu-order-up" aria-disabled={busy || index === 0 || undefined}
             aria-label={tr("提高 {0} 的优先级", account.caption)} title={tr("上移")}
             onClick={() => {
+              if (busy || index === 0) return;
               const order = accounts.map((a) => a.id);
               [order[index - 1], order[index]] = [order[index], order[index - 1]];
               onChange(scheduling, order);

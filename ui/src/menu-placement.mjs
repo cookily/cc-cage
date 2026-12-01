@@ -46,6 +46,17 @@ export function closeMenus(opening) {
   document.dispatchEvent(new CustomEvent("cage-close-menus", { detail: opening }));
 }
 
+// Ctrl+W closes one layer. An open menu is above the page it was opened on, so
+// it hears the command first and keeps it. Returns what stops listening.
+export function onCloseCommand(close) {
+  const command = (event) => {
+    event.stopImmediatePropagation();
+    close();
+  };
+  document.addEventListener("cage-close-modal", command, true);
+  return () => document.removeEventListener("cage-close-modal", command, true);
+}
+
 // Returns what stops listening.
 export function onCloseMenus(close) {
   document.addEventListener("cage-close-menus", close);

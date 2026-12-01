@@ -157,6 +157,128 @@ await run("a menu closes when a dialog opens, and one Escape closes only the dia
   assert.equal(await page.locator(".management-page").count(), 1, "the page behind the dialog closed too");
 });
 
+await run("a right click on a project leaves only the project menu", {}, async ({ page, menus, openAccounts, openScheduling, openTerminalMenu }) => {
+  const project = page.locator(".project-disclosure").first();
+  const onlyProjectMenu = async (what) => {
+    await project.click({ button: "right" });
+    await page.locator(".project-action-menu").waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await menus(), 1, what + " is still open beside the project menu");
+    await page.keyboard.press("Escape");
+    await page.locator(".project-action-menu").waitFor({ state: "detached" });
+  };
+  await openTerminalMenu();
+  await onlyProjectMenu("新建终端");
+  await openAccounts();
+  await openScheduling();
+  await onlyProjectMenu("均衡分配");
+  // A right click inside the menu keeps it.
+  await openScheduling();
+  await page.locator(".claude-scheduling-menu .popup-menu-label").first().click({ button: "right" });
+  await page.waitForTimeout(150);
+  assert.equal(await menus(), 1);
+});
+
+await run("Ctrl+W closes the menu, and only then the page under it", {}, async ({ page, menus, openAccounts, openScheduling }) => {
+  const accountsPage = page.locator(".management-page");
+  await openAccounts();
+  const open = {
+    "均衡分配": openScheduling,
+    "项目菜单": async () => {
+      await page.locator(".project-disclosure").first().click({ button: "right" });
+      await page.locator(".project-action-menu").waitFor();
+    },
+    "新建终端": async () => {
+      await page.getByRole("button", { name: /^在 .* 新建终端$/ }).first().click();
+      await page.locator("#terminal-create-menu").waitFor();
+    },
+  };
+  for (const [name, show] of Object.entries(open)) {
+    await show();
+    await page.keyboard.press("Control+w");
+    await page.waitForTimeout(200);
+    assert.equal(await menus(), 0, name + " did not close");
+    assert.equal(await accountsPage.count(), 1, name + ": the page closed with the menu");
+  }
+  await page.keyboard.press("Control+w");
+  await accountsPage.waitFor({ state: "detached" });
+});
+
+// While a choice is saved the rows take no clicks but keep the focus.
+let saves = 0, release = () => {};
+await run("the arrow keys still work in 均衡分配 during and after a save", {
+  accounts: 3,
+  hold: () => { saves++; return new Promise((resolve) => { release = resolve; }); },
+}, async ({ page, openAccounts, openScheduling, order }) => {
+  await openAccounts();
+  await openScheduling();
+  const label = () => page.evaluate(() => {
+    const active = document.activeElement;
+    return active.closest(".popup-menu") ? active.getAttribute("aria-label") || active.textContent : "outside the menu: " + active.tagName;
+  });
+  const held = async (count) => {
+    for (let tries = 0; tries < 50 && saves < count; tries++) await page.waitForTimeout(50);
+    assert.equal(saves, count);
+  };
+  const saved = (name) => page.getByRole("menuitemradio", { name, exact: true, checked: true }).waitFor();
+  const settled = () => page.waitForFunction(() => !document.querySelector('.popup-menu-item[aria-disabled="true"]'));
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await label(), "每次询问");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await label(), "自动换账号继续");
+  await page.keyboard.press("Enter");
+  await held(1);
+  await page.waitForTimeout(200);
+  assert.equal(await label(), "自动换账号继续", "the focus left the row being saved");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await label(), "等待原账号", "the arrow keys do nothing during the save");
+  await page.keyboard.press("Enter");
+  const row = page.getByRole("menuitemradio", { name: "等待原账号", exact: true });
+  assert.equal(await row.getAttribute("aria-disabled"), "true");
+  assert.equal(await row.evaluate((element) => getComputedStyle(element).opacity), "0.42", "the rows do not look unavailable");
+  // Also under the mouse, where an available row would light up.
+  const background = (locator) => locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const first = page.locator(".claude-menu-order-up").first();
+  for (const target of [row, first]) {
+    await page.mouse.move(2, 2);
+    await page.waitForTimeout(250);
+    const idle = await background(target);
+    await target.hover({ force: true });
+    await page.waitForTimeout(250);
+    assert.equal(await background(target), idle, "an unavailable button lights up");
+  }
+  await row.click({ force: true });
+  await page.waitForTimeout(200);
+  assert.equal(saves, 1, "a choice during the save was taken");
+  release();
+  await saved("自动换账号继续");
+  await settled();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await label(), "自动换账号继续", "the arrow keys do nothing after the save");
+
+  // Moving an account up: the focus stays with it, at the top too.
+  for (let presses = 0; presses < 4; presses++) await page.keyboard.press("ArrowDown");
+  assert.match(await label(), /账号 3 的优先级$/);
+  for (const expected of [["account-1", "account-3", "account-2"], ["account-3", "account-1", "account-2"]]) {
+    const before = saves;
+    await page.keyboard.press("Enter");
+    await held(before + 1);
+    release();
+    await page.waitForFunction((numbers) => [...document.querySelectorAll(".claude-menu-order-name")]
+      .every((name, index) => name.textContent.endsWith("账号 " + numbers[index])), expected.map((id) => id.split("-")[1]));
+    await settled();
+    await page.waitForTimeout(150);
+    assert.deepEqual(order(), expected);
+    assert.match(await label(), /账号 3 的优先级$/, "the focus left the moved account");
+  }
+  const before = saves;
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(200);
+  assert.equal(saves, before, "the first account was moved up");
+  await page.keyboard.press("ArrowDown");
+  assert.match(await label(), /账号 1 的优先级$/, "the arrow keys do nothing at the top");
+});
+
 // The session's account options stay under their own confirmation
 // (session-account-header-smoke.mjs), but not over settings.
 const session = { id: "shared-session", title: "账号测试", workspace: "/projects/sample", account_id: "account-1", account_label: "账号 1",
