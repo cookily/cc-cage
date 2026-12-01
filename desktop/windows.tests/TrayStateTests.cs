@@ -116,6 +116,29 @@ internal static class TrayStateTests
         menu.PageSays(Says("running"));
         Check(menu.StillOffered(offered) == null, "启动环境 stopped the environment");
 
+        // A newer release stays offered until the App is current.
+        string? release = null;
+        void Update(string? phase, string? latest, string? expected)
+        {
+            release = TrayState.NewerRelease(release, phase, latest);
+            Check(release == expected, $"newer release {release ?? "none"} after {phase}");
+        }
+        Update("checking", null, null);
+        Update("failed", null, null);
+        Update("manual", null, null);
+        Update("available", "0.2.6", "0.2.6");
+        Update("checking", "0.2.6", "0.2.6");
+        Update("failed", null, "0.2.6");
+        Update("waiting", "", "0.2.6");
+        Update(null, null, "0.2.6");
+        Update("available", "0.2.7", "0.2.7");
+        Update("downloading", "0.2.7", "0.2.7");
+        Update("failed", "0.2.7", "0.2.7");
+        Update("ready", "0.2.7", "0.2.7");
+        // "current" can still carry the version an earlier check found.
+        Update("current", "0.2.7", null);
+        Update("checking", "0.2.7", null);
+
         Console.WriteLine($"Windows tray state: {assertions} assertions passed.");
     }
 }

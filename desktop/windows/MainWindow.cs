@@ -411,9 +411,7 @@ internal sealed class MainWindow : Form
     private void AskTrayState() => Script("window.dispatchEvent(new Event('cage-tray-state'))");
 
     private void PublishUpdate(Dictionary<string, object?> state) {
-        var updatePhase = state.GetValueOrDefault("phase") as string;
-        var latest = state.GetValueOrDefault("latestVersion") as string;
-        trayUpdateVersion = latest is { Length: > 0 } && updatePhase is "available" or "ready" or "manual" or "downloading" or "downloaded" or "verifying" or "installing" ? latest : null;
+        trayUpdateVersion = TrayState.NewerRelease(trayUpdateVersion, state.GetValueOrDefault("phase") as string, state.GetValueOrDefault("latestVersion") as string);
         UpdateTrayIcon();
         if (state.TryGetValue("phase", out var phase) && phase as string == "failed") _ = Backend.Report("App update failed: " + state.GetValueOrDefault("message"));
         Script("window.dispatchEvent(new CustomEvent('cage-app-update',{detail:" + JsonSerializer.Serialize(state) + "}));");

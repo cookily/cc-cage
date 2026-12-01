@@ -68,6 +68,12 @@ internal sealed class TrayState
         : Environment == TrayEnvironment.Stopped ? "stopped"
         : "running";
 
+    // The newer release to offer: one that was found stays while it is checked
+    // again and when a check or a download fails, until the App is current.
+    internal static string? NewerRelease(string? known, string? phase, string? latest) => phase == "current" ? null
+        : latest is { Length: > 0 } && phase is "available" or "ready" or "manual" or "downloading" or "downloaded" or "verifying" or "installing" ? latest
+        : known;
+
     internal void PageSays(TrayReport value) => report = value;
 
     // The page is being replaced: what it said goes with it.
