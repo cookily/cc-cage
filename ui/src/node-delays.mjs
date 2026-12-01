@@ -1,8 +1,20 @@
+import { translate } from "./message-catalog.mjs";
+
 // Nodes timed at the same time, as the backend's own pool does.
 const WORKERS = 4;
 
 // SETTLE_MS is how long the other nodes get once one works.
 export const SETTLE_MS = 5000;
+
+// TEST_LIMIT_MS bounds a test in which no node answers: 300 of them would
+// take about 12 minutes.
+export const TEST_LIMIT_MS = 120_000;
+
+// noWorkingNode says none of total nodes works, and how many were tested when
+// the time limit ended the test before the others.
+export const noWorkingNode = (tested, total) => tested < total
+  ? translate("前置订阅没有可用节点（已测 {0}/{1} 个）", tested, total)
+  : translate("前置订阅没有可用节点");
 
 // measureNodes times nodes, each in its own request, in the order given. A
 // node that does not answer takes 10 seconds, and a request forwarded to the
@@ -14,10 +26,11 @@ export const SETTLE_MS = 5000;
 // nodes are in no result. The reply is as POST /api/proxy/delay's for several
 // nodes: { results: [{ node_id, delay, target } | { node_id, error }], best }.
 //
-// The backend answers 400 for a node that does not work. Anything else (the
-// backend is gone or locked, the view was switched) says nothing about the
-// nodes: it ends the test, and is thrown when no node has worked.
-export async function measureNodes(api, ids, { settle = SETTLE_MS, limit = 0, alive = () => true, onResult } = {}) {
+// The backend answers 400 only for a node that does not work. Anything else
+// (the backend is gone or locked, the computer's network, the core, the view
+// was switched) says nothing about the nodes: it ends the test, and is thrown
+// when no node has worked.
+export async function measureNodes(api, ids, { settle = SETTLE_MS, limit = TEST_LIMIT_MS, alive = () => true, onResult } = {}) {
   const controller = new AbortController();
   const { signal } = controller;
   const results = [];

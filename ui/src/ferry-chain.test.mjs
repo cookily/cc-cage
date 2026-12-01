@@ -160,6 +160,29 @@ test("restoreFerryChain keeps the first pair that answers, the exit in use first
   assert.equal(jobs.at(-1), "select au");
 });
 
+test("restoreFerryChain applies nothing once its page was left", async () => {
+  const proxy = {
+    running: true, selected: "vless",
+    sources: [
+      { id: "r", name: "前置订阅", remote: true, nodes: relays },
+      { id: "f", name: "Ferry", remote: true, nodes: ferryNodes },
+    ],
+  };
+  let alive = true;
+  const measured = [];
+  const jobs = [];
+  const api = async (path, body) => {
+    if (path === "/proxy") return proxy;
+    if (path === "/ferry") return { source: "f", exits: ferryExits };
+    measured.push(body.node_id);
+    alive = false;
+    return { delay: 50 };
+  };
+  await assert.rejects(restoreFerryChain(api, async (action) => { jobs.push(action); }, { alive: () => alive }), { name: "AbortError" });
+  assert.deepEqual(jobs, []);
+  assert.ok(measured.length > 0 && measured.length <= 4);
+});
+
 test("a Ferry first run stopped part way: the relay imported, the route not at a Ferry exit", () => {
   const relay = { name: RELAY_SOURCE, remote: true, nodes: [{ id: "r1" }] };
   const ferry = { name: "Ferry", remote: true, nodes: [{ id: "f1" }] };

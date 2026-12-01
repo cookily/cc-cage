@@ -5,7 +5,7 @@ import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, measureNearExits, orderedExits, routeIs } from "./ferry-chain.mjs";
-import { loadNodes, measureNodes } from "./node-delays.mjs";
+import { loadNodes, measureNodes, noWorkingNode } from "./node-delays.mjs";
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
@@ -278,6 +278,11 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
   const [devices, setDevices] = useState(null);
   const thisName = inline ? known.device_name : loaded?.deviceName;
   const run = useRef({ done: new Set() });
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const accountMade = run.current.done.has("account");
   const field = (key) => ({ value: form[key], onChange: (event) => setForm({ ...form, [key]: event.target.value }) });
   const serverValid = httpsAddress(form.server);
@@ -328,9 +333,11 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       if (!ids.length) throw new Error(tr("前置订阅没有可用节点"));
       // The core runs once a route is applied: apply one node, then measure them.
       const works = await loadNodes(api, proxyJob, ids[0]);
-      const measured = await measureNodes(api, ids);
+      const measured = await measureNodes(api, ids, { alive: () => alive.current });
+      // Left while the nodes were tested: nothing more is applied.
+      if (!alive.current) throw new DOMException("The page was left", "AbortError");
       ctx.relayResults = measured.results;
-      if (!measured.best) throw new Error(tr("前置订阅没有可用节点"));
+      if (!measured.best) throw new Error(noWorkingNode(measured.results.length, ids.length));
       if (measured.best !== ids[0] || !works) await proxyJob("select", { node_id: measured.best });
     },
     ferry: async (ctx) => {

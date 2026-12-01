@@ -24,7 +24,7 @@ import { ActionButton, useAction, usePhase } from "./action-button";
 import { SafetyMessage } from "./safety-message";
 import { isLocalListener } from "./proxy-server.mjs";
 import { groupNodesByRegion, regionLabel } from "./proxy-region.mjs";
-import { measureNodes } from "./node-delays.mjs";
+import { measureNodes, noWorkingNode } from "./node-delays.mjs";
 import { exitRegion, nearestFirst, pickRelay } from "./relay-pick.mjs";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
 import { LocalConfigImport } from "./local-config-import";
@@ -396,7 +396,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     setNotice("");
     try {
       const region = exitRegion({ name: exitNode.name });
-      const { results } = await measureNodes(api, nearestFirst([region], candidates).map((n) => n.id).slice(0, 300), {
+      const ids = nearestFirst([region], candidates).map((n) => n.id).slice(0, 300);
+      const { results } = await measureNodes(api, ids, {
         alive: () => alive.current,
         onResult: (result) => {
           if (result.delay > 0) {
@@ -407,7 +408,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
         },
       });
       const pick = pickRelay({ region, candidates, results });
-      if (!pick) { setError(tr("前置订阅没有可用节点")); return; }
+      if (!pick) { setError(noWorkingNode(results.length, ids.length)); return; }
       if (alive.current) {
         setRouteDraft([pick.node.id, exitId]);
         if (!pick.sameRegion) setNotice(pick.region ? tr("无同地区前置 · 就近：{0}", regionLabel(pick.region)) : tr("无同地区前置"));

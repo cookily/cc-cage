@@ -3352,6 +3352,7 @@
   "组成代理链": "Build chain",
   "前置订阅": "Relay subscription",
   "前置订阅没有可用节点": "No working node in the relay subscription",
+  "前置订阅没有可用节点（已测 {0}/{1} 个）": "No working node in the relay subscription ({0} of {1} tested)",
   "前置订阅不能用 Ferry 的订阅链接": "The relay subscription can't be the Ferry subscription link",
   "恢复中": "Restoring",
   "恢复 Ferry 代理链": "Restore the Ferry chain",
@@ -6716,6 +6717,6 @@
   "账号的前置节点已移除，请重新选择": "The account's relay node was removed; choose another",
   "使用账号失败，原因是它的线路还没有应用。解决建议：稍后再试，或在账号设置里点「应用」。": "Couldn't use the account: its route isn't applied yet. Try again shortly, or select Apply in the account settings.",
   "更改账号线路失败，原因是出口和前置是同一个节点。解决建议：重新选择前置或出口。": "Couldn't change the account's route: the exit and the relay are the same node. Choose another relay or exit.",
-  "应用账号线路需要重启代理核心，所有连接会断开；确认后请带 confirm_apply 重试": "Applying the account's route restarts the proxy core and drops all connections; confirm, then retry with confirm_apply",
+  "应用账号线路失败，原因是还没有确认（代理核心会重启，所有连接会断开）。解决建议：重新操作，并在提示中确认。": "Couldn't apply the account's route: it wasn't confirmed (the proxy core restarts, and all connections drop). Suggestion: try again, and confirm when asked.",
   "正在生成更新文件": "Preparing the update files"
 }

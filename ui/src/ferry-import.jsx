@@ -58,6 +58,11 @@ export function FerryImport({ proxy, busy, onChanged, resume = false, revokedAt 
   }, [open, restored, proxy?.selected, proxy?.sources?.length, revokedAt]);
   const sources = proxy?.sources || [];
   const resumed = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
   const exits = known?.exits || [];
@@ -98,7 +103,7 @@ export function FerryImport({ proxy, busy, onChanged, resume = false, revokedAt 
     try {
       // The relay and exit pairs already imported, the exit in use first,
       // each tried through to the exit (ferry-chain.mjs): no password.
-      await restoreFerryChain(api, (action, input) => proxyJob(action, input, tr));
+      await restoreFerryChain(api, (action, input) => proxyJob(action, input, tr), { alive: () => alive.current });
       setRestored((n) => n + 1);
       await onChanged?.();
     } catch (e) {

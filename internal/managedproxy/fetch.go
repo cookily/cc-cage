@@ -292,8 +292,8 @@ func publicIP(ip netip.Addr) bool {
 
 // MainlandDNSURLs are resolvers in mainland China, for host downloads and the
 // node domains of Ferry's relay subscription. 1.1.1.1 answers over the host
-// network, but with addresses that often do not work from there: with one
-// relay subscription, 29 of its 46 node domains resolved to non-public
+// network, but with addresses that often do not work from there: of one
+// ordinary subscription's 46 node domains, 29 resolved to non-public
 // addresses, against 3 or 4 here (2026-12-01).
 func MainlandDNSURLs() []string {
 	return []string{"https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query", "https://1.12.12.12/dns-query"}

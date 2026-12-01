@@ -1,4 +1,4 @@
-import { loadNodes, measureNodes } from "./node-delays.mjs";
+import { loadNodes, measureNodes, noWorkingNode } from "./node-delays.mjs";
 import { exitRegion, nearestFirst, pickRelay } from "./relay-pick.mjs";
 import { hopsFromProxy } from "./relay-group.mjs";
 
@@ -137,7 +137,9 @@ export async function applyWorkingChain({ pairs, apply, probe, inEffect = async 
 // measured, and each relay → exit pair is applied and tried through to the
 // exit, the exit in use first. runJob(action, input) runs a proxy job and
 // waits for it, throwing with jobEnded set when the job itself failed.
-export async function restoreFerryChain(api, runJob) {
+// alive false: the page was left, so a test still running ends and nothing
+// more is applied.
+export async function restoreFerryChain(api, runJob, { alive = () => true } = {}) {
   const [proxy, known] = await Promise.all([api("/proxy"), api("/ferry")]);
   const sources = proxy?.sources || [];
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
@@ -151,9 +153,10 @@ export async function restoreFerryChain(api, runJob) {
   const ids = nearestFirst(exitRegions(exits), relays).map((node) => node.id).slice(0, 300);
   // Measuring needs the core: apply a relay node first when it is stopped.
   if (!proxy.running) await loadNodes(api, runJob, ids[0]);
-  const measured = await measureNodes(api, ids);
+  const measured = await measureNodes(api, ids, { alive });
+  if (!alive()) throw new DOMException("The page was left", "AbortError");
   const pairs = chainCandidates({ exits, candidates: relaySource.nodes, results: measured.results });
-  if (!pairs.length) throw new Error("前置订阅没有可用节点");
+  if (!pairs.length) throw new Error(noWorkingNode(measured.results.length, ids.length));
   const chosen = await applyWorkingChain({
     pairs,
     apply: ({ relay, exit }) => runJob("route", { node_ids: [relay.node.id, exit.id] }),

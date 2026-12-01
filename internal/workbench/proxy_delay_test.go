@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,34 @@ func TestProxyDelayBatchBoundsConcurrencyAndKeepsSelection(t *testing.T) {
 	single, _ := json.Marshal(proxyInput{NodeID: order[1]})
 	if w := request(s, "POST", "/api/proxy/delay", s.origin, string(single), true); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"delay":40}` {
 		t.Fatalf("single-node reply changed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// 400 means the node does not work, and a test of several goes on after it.
+// Anything else, such as the computer's network or a core that does not
+// answer, says nothing about the nodes: it must not look like dead ones
+// (review R12).
+func TestProxyDelayTellsNodeFailuresFromOthers(t *testing.T) {
+	s := testServer(t)
+	p, _ := managedproxy.Load(s.profile)
+	ask := func() *httptest.ResponseRecorder {
+		single, _ := json.Marshal(proxyInput{NodeID: p.Selected})
+		return request(s, "POST", "/api/proxy/delay", s.origin, string(single), true)
+	}
+	if w := ask(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "代理核心未运行或无法连接") {
+		t.Fatalf("no core: %d %s", w.Code, w.Body)
+	}
+	measure := measureProxyDelay
+	t.Cleanup(func() { measureProxyDelay = measure })
+	for _, err := range []error{
+		errors.New("测速超时：5 秒内没有响应"),
+		errors.New("测速失败：连接节点或前置失败"),
+		errors.New("节点未载入核心；请先应用节点以载入当前列表"),
+	} {
+		measureProxyDelay = func(context.Context, string, string) (int, string, error) { return 0, "", err }
+		if w := ask(); w.Code != http.StatusBadRequest {
+			t.Fatalf("%v: %d", err, w.Code)
+		}
 	}
 }
 

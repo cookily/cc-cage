@@ -732,7 +732,7 @@ func (s *Server) ferryRelaySources(p managedproxy.Store) []string {
 // restarts the core, which cuts every connection. Nothing was changed. The
 // page asks the user first, then sends the request again with confirm_apply
 // (user, 2026-12-01); accountRouteConfirm is its X-Cage-Recovery.
-var errAccountRouteConfirm = errors.New("应用账号线路需要重启代理核心，所有连接会断开；确认后请带 confirm_apply 重试")
+var errAccountRouteConfirm = errors.New("应用账号线路失败，原因是还没有确认（代理核心会重启，所有连接会断开）。解决建议：重新操作，并在提示中确认。")
 
 const accountRouteConfirm = "account-route-confirm"
 

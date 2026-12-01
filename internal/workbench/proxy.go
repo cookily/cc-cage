@@ -1297,6 +1297,15 @@ type proxyDelayReply struct {
 	Target string `json:"target,omitempty"`
 }
 
+// delayTestError answers a test that could not measure any node: the
+// computer's network, or the core. 400 is for a node that does not work, and
+// a test of several goes on to the next one after it.
+func delayTestError(w http.ResponseWriter, err error) {
+	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%s", err, usererror.Causes(err)))
+	failureHeader(w, err)
+	http.Error(w, err.Error(), http.StatusConflict)
+}
+
 // proxyDelay measures one node (node_id, reply {"delay", "target"}) or several
 // (node_ids, reply {"results", "best"}). It never changes the selected node:
 // "best" is the fastest successful node, which the caller may apply with
@@ -1321,10 +1330,14 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.ensureProxyInterfaceBeforeUse(r.Context()); err != nil {
-			requestError(w, err)
+			delayTestError(w, err)
 			return
 		}
 		delay, target, err := measureProxyDelay(r.Context(), s.profile, in.NodeID)
+		if managedproxy.CoreUnreachable(err) {
+			delayTestError(w, err)
+			return
+		}
 		if err != nil {
 			requestError(w, err)
 			return
@@ -1353,7 +1366,7 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 		seen[id] = true
 	}
 	if err := s.ensureProxyInterfaceBeforeUse(r.Context()); err != nil {
-		requestError(w, err)
+		delayTestError(w, err)
 		return
 	}
 	blocked := p.BlockedNodes()

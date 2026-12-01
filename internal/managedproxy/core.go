@@ -167,6 +167,8 @@ func apiOnSocket(ctx context.Context, socketPath, method, path string, body any,
 // connect or respond, 400 for an invalid query. 408 is not sent by that version
 // and is treated as a timeout only for forward compatibility. Only fixed text and the API stage are
 // reported; node addresses and core output stay out of the message.
+//
+// CoreUnreachable tells the ones that say nothing about the node.
 func DelayError(err error) error {
 	var core *coreError
 	if !errors.As(err, &core) {
@@ -182,10 +184,21 @@ func DelayError(err error) error {
 	case core.status != 0:
 		return fmt.Errorf("测速失败：代理核心返回 HTTP %d", core.status)
 	case strings.HasPrefix(core.stage, "api.transport"):
-		return fmt.Errorf("代理核心未运行或无法连接；请先应用节点。%w", err)
+		return coreUnreachable{fmt.Errorf("代理核心未运行或无法连接；请先应用节点。%w", err)}
 	default:
 		return fmt.Errorf("测速失败：%w", err)
 	}
+}
+
+type coreUnreachable struct{ error }
+
+func (e coreUnreachable) Unwrap() error { return e.error }
+
+// CoreUnreachable says err, from DelayError, means that the core did not
+// answer at all, whatever the node.
+func CoreUnreachable(err error) bool {
+	var unreachable coreUnreachable
+	return errors.As(err, &unreachable)
 }
 
 // DelayTimedOut reports whether a raw /proxies/{id}/delay error is the core's

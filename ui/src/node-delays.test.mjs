@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { measureNearExits } from "./ferry-chain.mjs";
-import { loadNodes, measureNodes } from "./node-delays.mjs";
+import { loadNodes, measureNodes, noWorkingNode, TEST_LIMIT_MS } from "./node-delays.mjs";
 import { nearestFirst } from "./relay-pick.mjs";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -65,6 +65,35 @@ test("a time limit ends a test in which nothing works", async () => {
   assert.deepEqual(results.map((r) => r.node_id), ["b"]);
   await wait(10);
   assert.equal(api.cancelled, 1);
+});
+
+test("a test in which nothing works has a time limit of its own", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const ids = Array.from({ length: 300 }, (_, i) => "n" + i);
+  const api = backend(Object.fromEntries(ids.map((id) => [id, "hangs"])));
+  let done = null;
+  const run = measureNodes(api, ids).then((found) => { done = found; });
+  const turns = () => new Promise((resolve) => setImmediate(resolve));
+  await turns();
+  t.mock.timers.tick(TEST_LIMIT_MS - 1);
+  await turns();
+  assert.equal(done, null);
+  t.mock.timers.tick(1);
+  await run;
+  assert.equal(done.best, "");
+  assert.equal(api.cancelled, 4);
+});
+
+test("the failure says how many nodes were tested when the rest were not", () => {
+  assert.equal(noWorkingNode(46, 46), "前置订阅没有可用节点");
+  assert.equal(noWorkingNode(48, 300), "前置订阅没有可用节点（已测 48/300 个）");
+});
+
+test("the computer's network or the core is not a node that does not work", async () => {
+  const network = Object.assign(new Error("没有可用的物理网卡"), { status: 409 });
+  const api = backend({ a: null, b: network, c: "hangs", d: "hangs", e: null, f: null });
+  await assert.rejects(measureNodes(api, ["a", "b", "c", "d", "e", "f"]), (error) => error === network);
+  assert.ok(!api.calls.includes("f"));
 });
 
 test("a failure of the backend is not a node that does not work", async () => {
