@@ -39,6 +39,7 @@ import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { newlyPending, restartDialog } from "./restart-pending.mjs";
 import { AppearanceProvider } from "./appearance";
 import { EnvironmentShield } from "./environment-shield";
+import { modalOpen } from "./modal";
 import { environmentState } from "./tray-state.mjs";
 import { useTrayState } from "./tray-page";
 import { TailscalePanel } from "./tailscale";
@@ -1587,10 +1588,13 @@ function App() {
       // The Windows tray menu: 启动环境 does what the start card's button does;
       // 停止环境 asks first, as the status bar's button does. Both act on the
       // state on screen only: not before it is read, nor once it cannot be.
-      if (["startEnvironment", "stopEnvironment"].includes(command) && (!workbenchUp || connectionError)) return;
+      // An open dialog is answered first: replaced, what waits for its answer
+      // would wait forever.
+      if (["startEnvironment", "stopEnvironment"].includes(command) && (!workbenchUp || connectionError || modalOpen())) return;
       if (command === "startEnvironment") {
         if (busy || running || startRequest) return;
-        if (setupProxy) openSettings("network");
+        if (storageRecovery) openSettings("project");
+        else if (setupProxy) openSettings("network");
         else if (validGuestChoice(guestSystem) && !(!account?.guest_system && status?.local_vm_storage && !isRemoteClient() && guestSystem === undefined))
           void startEnvironment(guestSystem ? { guest_system: guestSystem.guest_system } : {});
         return;

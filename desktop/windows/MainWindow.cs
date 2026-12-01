@@ -36,6 +36,10 @@ internal sealed class MainWindow : Form
     // (null: none).
     private readonly TrayState trayState = new();
     private string? trayUpdateVersion;
+    // What the open menu's rows say they do: the environment command (null:
+    // none), and whether the update row checks for updates.
+    private string? offeredEnvironmentCommand;
+    private bool offeredUpdateCheck;
     // The tray icon shown, by state (Resources/tray-*.ico).
     private string? trayIconState;
     private readonly Dictionary<string, Icon> trayIcons = new();
@@ -99,14 +103,14 @@ internal sealed class MainWindow : Form
         // Stopping asks first in the window, so the window comes forward.
         environmentTrayItem = AddTrayItem("停止环境", TrayIconKind.Power, (_, _) => {
             RestoreWindow();
-            if (trayState.EnvironmentCommand is { } command) Action(command);
+            if (trayState.StillOffered(offeredEnvironmentCommand) is { } command) Action(command);
         });
         trayMenu.Items.Add(new ToolStripSeparator());
         updateTrayItem = AddTrayItem("检查更新", TrayIconKind.CheckUpdates, (_, _) => {
             RestoreWindow();
             if (!trayState.Workbench) return;
             Action("about");
-            if (trayUpdateVersion == null) updater!.Handle("check");
+            if (offeredUpdateCheck) updater!.Handle("check");
         });
         completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
             RestoreWindow();
@@ -361,7 +365,8 @@ internal sealed class MainWindow : Form
         trayHeader.Environment = trayState.Environment;
         trayHeader.Status = trayState.Status(InterfaceLanguage.Text("未连接"));
         environmentTrayItem.Visible = trayState.Workbench && trayState.Environment is not (TrayEnvironment.Unknown or TrayEnvironment.Error);
-        environmentTrayItem.Enabled = trayState.EnvironmentCommand != null;
+        offeredEnvironmentCommand = trayState.EnvironmentCommand;
+        environmentTrayItem.Enabled = offeredEnvironmentCommand != null;
         updateTrayItem.Enabled = aboutTrayItem.Enabled = trayState.Workbench;
         environmentTrayItem.Text = trayState.Environment switch {
             TrayEnvironment.Stopped => InterfaceLanguage.Text("启动环境"),
@@ -371,6 +376,7 @@ internal sealed class MainWindow : Form
             _ => InterfaceLanguage.Text("停止环境"),
         };
         var newer = trayUpdateVersion;
+        offeredUpdateCheck = newer == null;
         updateTrayItem.Tag = newer == null
             ? new TrayItemMetadata("检查更新", TrayIconKind.CheckUpdates)
             : new TrayItemMetadata("有新版本 {0}", TrayIconKind.Download, Badge: true);

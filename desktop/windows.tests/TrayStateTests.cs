@@ -97,6 +97,25 @@ internal static class TrayStateTests
         lost.PageSays(Says("running"));
         Check(lost.Icon(false) == "running" && lost.EnvironmentCommand == "stopEnvironment", "the error mark stayed after reconnecting");
 
+        // The menu is open while the state changes: its item does what it says
+        // or nothing, and never the opposite.
+        var menu = Shown(Says("running"));
+        var offered = menu.EnvironmentCommand;
+        Check(menu.StillOffered(offered) == "stopEnvironment", "停止环境 did nothing");
+        foreach (var next in new[] { "stopped", "starting", "stopping", "busy", "error", "unknown" })
+        {
+            menu.PageSays(Says(next));
+            Check(menu.StillOffered(offered) == null, "停止环境 acted once the environment was " + next);
+        }
+        menu.PageSays(Says("running"));
+        menu.ShowError();
+        Check(menu.StillOffered(offered) == null, "停止环境 acted on a page under the error screen");
+        Check(menu.StillOffered(null) == null, "a disabled item acted");
+        menu = Shown(Says("stopped"));
+        offered = menu.EnvironmentCommand;
+        menu.PageSays(Says("running"));
+        Check(menu.StillOffered(offered) == null, "启动环境 stopped the environment");
+
         Console.WriteLine($"Windows tray state: {assertions} assertions passed.");
     }
 }

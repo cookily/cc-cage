@@ -2,6 +2,9 @@ import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
 
+// Whether a dialog is open: another one must not replace or cover it.
+export const modalOpen = () => Boolean(document.querySelector('[aria-modal="true"]'));
+
 // icon, when given, goes before the title (a status icon).
 export function Modal({ title, icon, children, onClose, wide = false, footer, anchor }) {
   const tr = useTranslation();

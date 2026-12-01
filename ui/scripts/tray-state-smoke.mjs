@@ -200,4 +200,44 @@ await run("a page that breaks takes its state back and shows the error", {}, asy
   assert.equal(await page.getByRole("dialog").count(), 0);
 });
 
+await run("停止环境 and 启动环境 leave an open dialog alone", {
+  prepare: (page, state) => { Object.assign(state.status, ready); },
+}, async ({ page, state, shows, command, requested }) => {
+  await shows(runningState);
+  // Signing out waits for this answer.
+  await page.getByRole("button", { name: /^账户菜单，/ }).click();
+  await page.getByRole("menuitem", { name: /退出/ }).click();
+  const signOut = page.getByRole("dialog", { name: "退出本地账户？", exact: true });
+  await signOut.waitFor();
+  await command("stopEnvironment");
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByRole("dialog").count(), 1);
+  assert.ok(await signOut.isVisible(), "停止环境 replaced the open confirmation");
+  await signOut.getByRole("button", { name: "停止环境并退出账户", exact: true }).click();
+  await page.getByRole("button", { name: "解锁 Cage lite", exact: true }).waitFor();
+  assert.equal(requested("/account/logout"), 1, "the answer never reached what waited for it");
+  assert.equal(requested("/stop"), 0);
+  // 启动环境 neither.
+  Object.assign(state.account, { unlocked: true, require_authentication: false });
+  await shows(stoppedState);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("cage-app-update", { detail: { phase: "ready", latestVersion: "9.9.9" } })));
+  await page.getByRole("dialog", { name: "安装 9.9.9", exact: true }).waitFor();
+  await command("startEnvironment");
+  await page.waitForTimeout(300);
+  assert.equal(requested("/start"), 0, "启动环境 started the environment under a dialog");
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  await command("startEnvironment");
+  await shows(runningState);
+  assert.equal(requested("/start"), 1);
+});
+
+await run("启动环境 opens 环境与恢复 while the storage needs recovery", {
+  prepare: (page, state) => { state.status.storage_recovery = { required: true, error: "测试：存储不可用" }; },
+}, async ({ page, shows, command, requested }) => {
+  await shows(stoppedState);
+  await command("startEnvironment");
+  await page.getByRole("navigation", { name: "设置分组" }).locator('[aria-current="page"]').getByText("环境与恢复", { exact: true }).waitFor();
+  assert.equal(requested("/start"), 0);
+});
+
 assert.deepEqual(failures, []);

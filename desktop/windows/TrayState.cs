@@ -57,6 +57,10 @@ internal sealed class TrayState
         _ => null,
     };
 
+    // A menu item does what it said when the menu opened, or nothing once that
+    // no longer holds: never the opposite command.
+    internal string? StillOffered(string? command) => command == EnvironmentCommand ? command : null;
+
     // The tray icon (Resources/tray-*.ico, user's design T3).
     internal string Icon(bool newerRelease) => failed || Environment == TrayEnvironment.Error ? "error"
         : Environment is TrayEnvironment.Starting or TrayEnvironment.Stopping or TrayEnvironment.Busy ? "busy"
