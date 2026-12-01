@@ -232,6 +232,7 @@ function updateTargetInfo(t) {
   const fresh = !targets.has(t.targetId);
   const previous = targets.get(t.targetId);
   targets.set(t.targetId, privateBrowser.tab(loginBrowser.tab(rememberOpener(t, previous), previous)));
+  wakeEditor(t);
   if (isNativeNewTab(t.url)) void restoreHomepage(t.targetId).catch(error => console.error("Could not open homepage:", error.message));
   if (fresh && !openingTargets) void session(t.targetId).catch(() => {});
   if (t.targetId === activeId) rememberSelection();
@@ -632,9 +633,48 @@ async function browserSettings(section = "general") {
   if (created) created.url = url;
   return { ...result, kind: "browser-settings", title: "设置", url: "cage://settings#" + section };
 }
+const isEditorTab = (tab) => tab.url.startsWith("http://127.0.0.1:18080/");
+// Waits until the editor answers, at most this many ms.
+async function editorAnswers(timeout) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    try {
+      if ((await fetch("http://127.0.0.1:18080/healthz", { signal: AbortSignal.timeout(1000) })).ok) return true;
+    } catch {}
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
+// The editor does not start with the environment, only when it is needed.
+// Everything that needs it at the same time waits for the same start. After
+// that systemd keeps it running.
+let editorStart;
+let editorStarted = false;
+function startEditor() {
+  return editorStart ||= (async () => {
+    if (!await editorAnswers(0)) {
+      await runFile("/usr/bin/sudo", ["/usr/bin/systemctl", "start", "code-editor.service"], { timeout: 5000, maxBuffer: 4096 });
+      if (!await editorAnswers(10000)) throw new Error("打开编辑器失败，原因是编辑器没有启动（已等 10 秒）。解决建议：稍后重试；仍失败时重启环境。");
+    }
+    editorStarted = true;
+  })().finally(() => { editorStart = undefined; });
+}
+// The browser also restores its tabs, or reopens a closed one. An editor
+// among them cannot load until the editor runs, and then loads again.
+const wokenTabs = new Set();
+function wakeEditor(tab) {
+  if (editorStarted || !isEditorTab(tab) || wokenTabs.has(tab.targetId)) return;
+  wokenTabs.add(tab.targetId);
+  void (async () => {
+    await startEditor();
+    if (targets.has(tab.targetId)) await cdp("Page.reload", {}, await session(tab.targetId));
+  })().catch(error => console.error("Could not start the editor for its tab:", error.message))
+    .finally(() => wokenTabs.delete(tab.targetId));
+}
 async function editor(workspace = config.workspace, reload = false) {
   if (typeof workspace !== "string" || !workspace.startsWith("/")) throw new Error("Invalid workspace");
   if (!existsSync("/usr/bin/code-server")) throw new Error("Editor is not installed");
+  await startEditor();
   const editorURL = `http://127.0.0.1:18080/?folder=${encodeURIComponent(workspace)}`;
   const existing = [...targets.values()].find((t) =>
     t.url === editorURL,
@@ -648,8 +688,8 @@ async function editor(workspace = config.workspace, reload = false) {
     redirect: "manual",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ password: config.editorPassword }),
-    // The first request also wakes an idle editor and waits for its health check.
-    signal: AbortSignal.timeout(20000),
+    // With the start above, this stays within the workbench's 25 seconds.
+    signal: AbortSignal.timeout(8000),
   });
   const cookies = response.headers.getSetCookie().map((raw) => {
     const first = raw.split(";")[0],
@@ -674,14 +714,7 @@ async function editor(workspace = config.workspace, reload = false) {
 }
 async function restartEditor(workspace) {
   await runFile("/usr/bin/sudo", ["/usr/bin/systemctl", "restart", "code-editor.service"], { timeout: 18000, maxBuffer: 4096 });
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch("http://127.0.0.1:18080/healthz", { signal: AbortSignal.timeout(1000) });
-      if (response.ok) return editor(workspace || config.workspace, true);
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  if (await editorAnswers(5000)) return editor(workspace || config.workspace, true);
   throw new Error("编辑器尚未恢复，请稍后重试。");
 }
 async function tabState() {
@@ -1169,6 +1202,7 @@ server.listen(18500, "127.0.0.1");
   await setSplit({}).catch(() => {});
   await browserExtensions.restore();
   for (const tab of targets.values()) if (isNativeNewTab(tab.url)) await restoreHomepage(tab.targetId);
+  for (const tab of targets.values()) wakeEditor(tab);
   if (freshProfile && activeId && targets.get(activeId)?.url === "about:blank")
     await cdp("Page.navigate", { url: homeURL }, await session(activeId));
   ready = true;

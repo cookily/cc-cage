@@ -8,7 +8,6 @@ from pathlib import Path
 def wait(config_path='/etc/workbench/browser-control.json', endpoints=None, timeout=60):
     token = json.loads(Path(config_path).read_text())['token']
     endpoints = endpoints or (
-        ('http://127.0.0.1:18080/healthz', False),
         ('http://127.0.0.1:16080/vnc.html', False),
         ('http://127.0.0.1:18500/health', True),
     )
@@ -25,7 +24,7 @@ def wait(config_path='/etc/workbench/browser-control.json', endpoints=None, time
             return
         except (OSError, ValueError, urllib.error.URLError):
             time.sleep(1)
-    raise SystemExit('Cage browser, editor or display service did not become ready. Inspect the guest service logs and retry.')
+    raise SystemExit('Cage browser or display service did not become ready. Inspect the guest service logs and retry.')
 
 
 if __name__ == '__main__':

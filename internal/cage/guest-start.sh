@@ -197,10 +197,11 @@ if [ "${CAGE_GUEST_THEME:-}" = light ] || [ "${CAGE_GUEST_THEME:-}" = dark ]; th
   /usr/local/libexec/apply-theme "$CAGE_GUEST_THEME" || echo 'theme: some preferences not updated' >&2
 fi
 # Systemd owns the editor independently of the SSH session and restarts crashes.
+# It starts when it is first opened (browser-agent.mjs): unused, it would hold
+# about 120 MB.
 (umask 077; tmp=$(mktemp "$HOME/.config/workbench/.editor-workspace.XXXXXX"); printf '%s' "$PWD" > "$tmp"; sync "$tmp" 2>/dev/null || true; mv -f "$tmp" "$HOME/.config/workbench/editor-workspace"; sync "$HOME/.config/workbench" 2>/dev/null || true)
 if ! systemctl is-active --quiet code-editor.service; then
   sudo /usr/local/libexec/editor-migrate
-  sudo systemctl start code-editor.service
 fi
 sudo python3 /usr/local/lib/wait-services.py
 printf 'Services ready. Timezone=%s Locale=%s Browser=%s\n' "$CAGE_TZ" "$CAGE_LOCALE" "$BROWSER_LANG"

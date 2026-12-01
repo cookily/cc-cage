@@ -5443,6 +5443,7 @@
   "内部页面无效": "Invalid internal page",
   "标签尚未关闭，请重试": "The tab hasn't closed yet. Try again",
   "设置分类无效": "Invalid settings section",
+  "打开编辑器失败，原因是编辑器没有启动（已等 10 秒）。解决建议：稍后重试；仍失败时重启环境。": "Couldn't open the editor: it didn't start (waited 10 seconds). Suggestion: try again later; if it still fails, restart the environment.",
   "编辑器尚未恢复，请稍后重试。": "The editor hasn't recovered yet. Try again later.",
   "只能在网站页面中新增或编辑该网站的 Cookie": "A site's cookies can only be added or edited on that site's page",
   "此 Cookie 的分区不可单独定位，请使用清空所有网站 Cookie": "This cookie's partition can't be targeted on its own. Use Clear cookies for all sites",

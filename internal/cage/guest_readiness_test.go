@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,5 +57,34 @@ func TestGuestReadinessWaitsForAuthenticatedBrowser(t *testing.T) {
 	}
 	if browserRequests.Load() < 3 || proxyRequests.Load() != 0 {
 		t.Fatalf("premature or proxied readiness: browser=%d proxy=%d", browserRequests.Load(), proxyRequests.Load())
+	}
+}
+
+// An unused editor holds about 120 MB: it starts when it is first opened, so
+// the start neither starts it nor waits for it, and the browser may start it.
+func TestEditorStartsWhenItIsFirstOpened(t *testing.T) {
+	start := strings.ReplaceAll(DefaultConfig().StartScript(), "\r\n", "\n")
+	for _, line := range strings.Split(start, "\n") {
+		if strings.Contains(line, "systemctl start code-editor") && !strings.Contains(line, "NOPASSWD") && !strings.Contains(line, "runFile(") {
+			t.Fatalf("started with the environment: %s", line)
+		}
+	}
+	if strings.Contains(guestWaitServices, "18080") {
+		t.Fatal("the start waits for the editor")
+	}
+	if !strings.Contains(start, "cage-browser ALL=(root) NOPASSWD: /usr/bin/systemctl start code-editor.service, /usr/bin/systemctl restart code-editor.service") {
+		t.Fatal("the browser may not start the editor")
+	}
+	agent := strings.ReplaceAll(browserAgent, "\r\n", "\n")
+	for _, part := range []string{
+		// Opening it, and a tab of it that the browser restored or reopened.
+		"throw new Error(\"Editor is not installed\");\n  await startEditor();",
+		"for (const tab of targets.values()) wakeEditor(tab);\n",
+		"previous)));\n  wakeEditor(t);\n",
+		`runFile("/usr/bin/sudo", ["/usr/bin/systemctl", "start", "code-editor.service"]`,
+	} {
+		if !strings.Contains(agent, part) {
+			t.Fatalf("missing: %s", part)
+		}
 	}
 }

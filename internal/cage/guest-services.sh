@@ -48,7 +48,7 @@ Restart=on-failure
 RestartSec=2
 TimeoutStopSec=15
 UNIT
-printf 'cage-browser ALL=(root) NOPASSWD: /usr/bin/systemctl restart code-editor.service\n' | sudo tee /etc/sudoers.d/editor-restart >/dev/null
+printf 'cage-browser ALL=(root) NOPASSWD: /usr/bin/systemctl start code-editor.service, /usr/bin/systemctl restart code-editor.service\n' | sudo tee /etc/sudoers.d/editor-restart >/dev/null
 sudo chmod 0440 /etc/sudoers.d/editor-restart
 # Every shell, and every program that reads a login shell's environment,
 # takes only the standard time and locale settings from the service
