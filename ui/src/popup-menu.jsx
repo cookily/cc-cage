@@ -1,12 +1,13 @@
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
-import { useAnchoredPlacement } from "./menu-placement.mjs";
+import { onCloseCommand, onCloseMenus, useAnchoredPlacement } from "./menu-placement.mjs";
 import { StatusIcon } from "./status-icon";
 import "./popup-menu.css";
 
 // A menu under the button that opened it, drawn like the project menu: right
 // edge on the button's right edge, above it when there is no room below.
-// Closes on a click elsewhere, Escape, Tab, scrolling the page or resizing.
+// Closes on a click elsewhere, Escape, Tab, scrolling the page, resizing, and
+// when settings or a dialog opens.
 export function PopupMenu({ anchor, label, onClose, className = "", children }) {
   const node = useRef(null);
   const closeRef = useRef(onClose);
@@ -47,15 +48,20 @@ export function PopupMenu({ anchor, label, onClose, className = "", children }) 
     };
     const close = () => dismiss(false);
     document.addEventListener("click", outside, true);
+    // A right click, which is no click, can open another menu.
+    document.addEventListener("contextmenu", outside, true);
     document.addEventListener("keydown", keydown);
     document.addEventListener("scroll", scroll, true);
-    document.addEventListener("cage-close-modal", close);
     window.addEventListener("resize", close);
+    const stopListening = onCloseMenus(() => dismiss(true));
+    const stopCommand = onCloseCommand(() => dismiss(true));
     return () => {
+      stopListening();
+      stopCommand();
       document.removeEventListener("click", outside, true);
+      document.removeEventListener("contextmenu", outside, true);
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("scroll", scroll, true);
-      document.removeEventListener("cage-close-modal", close);
       window.removeEventListener("resize", close);
     };
   }, [anchor]);
@@ -96,9 +102,11 @@ export function focusChecked(element) {
 // One choice of a group; role "radio" outside a menu, "menuitemradio" in one.
 // The leading circle is the StatusIcon language used across the app (the
 // settings node list too): empty ring = not chosen, blue dot = chosen.
-export function RadioItem({ checked, disabled, title, value, role = "menuitemradio", onSelect, children }) {
+// waiting: no choice for now (a save), but unlike disabled it keeps the focus,
+// so the arrow keys still work.
+export function RadioItem({ checked, disabled, waiting, title, value, role = "menuitemradio", onSelect, children }) {
   return <button type="button" role={role} aria-checked={checked} className="popup-menu-item popup-menu-radio"
-    data-value={value} disabled={disabled} title={title} onClick={() => { if (!checked) onSelect(); }}>
+    data-value={value} disabled={disabled} aria-disabled={waiting || undefined} title={title} onClick={() => { if (!checked && !waiting) onSelect(); }}>
     <StatusIcon state={checked ? "selected" : "idle"} size={15} className="popup-menu-radio-mark" />
     <span>{children}</span>
   </button>;

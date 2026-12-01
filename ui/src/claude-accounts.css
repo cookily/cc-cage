@@ -472,6 +472,11 @@
   .claude-quota-reset svg { display: none; }
 }
 
+/* In a low window nothing would be left for the order: all of it scrolls. */
+@media (max-height: 480px) {
+  .claude-scheduling-menu { overflow-y: auto; }
+  .claude-scheduling-menu .popup-menu-scroll { flex: none; max-height: none; overflow: visible; }
+}
 /* 账号优先顺序 rows in the 均衡分配 menu (popup-menu.jsx). */
 .claude-menu-order {
   display: flex;
@@ -505,6 +510,7 @@
   background: none;
   color: var(--muted);
 }
-.claude-menu-order-up:hover:not(:disabled) { background: var(--hover); color: var(--strong); }
-.claude-menu-order-up:disabled { opacity: 0.3; }
+.claude-menu-order-up:hover:not([aria-disabled="true"]) { background: var(--hover); color: var(--strong); }
+.claude-menu-order-up[aria-disabled="true"] { opacity: 0.3; cursor: default; }
+.claude-menu-order-up[aria-disabled="true"]:is(:hover, :active) { background: none; transform: none; }
 .claude-menu-order-up:focus-visible { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }

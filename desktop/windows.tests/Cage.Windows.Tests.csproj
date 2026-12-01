@@ -23,6 +23,7 @@
     <Compile Include="../windows/Authenticode.cs" Link="Authenticode.cs" />
     <Compile Include="../windows/WindowLayout.cs" Link="WindowLayout.cs" />
     <Compile Include="../windows/InstanceMessage.cs" Link="InstanceMessage.cs" />
+    <Compile Include="../windows/TrayState.cs" Link="TrayState.cs" />
   </ItemGroup>
   <ItemGroup Condition="'$(WindowsNativeInputTests)' == 'true'">
     <Compile Include="../windows/NativeInput.cs" Link="NativeInput.cs" />

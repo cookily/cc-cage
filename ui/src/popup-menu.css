@@ -55,7 +55,11 @@
 .popup-menu-radio { gap: 9px; }
 .popup-menu-item > .popup-menu-radio-mark { flex: none; overflow: visible; }
 .popup-menu-item[aria-checked="true"] { color: var(--strong); font-weight: 540; }
-.popup-menu-item:hover:not(:disabled),
+/* As button:disabled, which takes no hover and no press. */
+.popup-menu-item[aria-disabled="true"] { opacity: 0.42; cursor: default; }
+.popup-menu-item[aria-disabled="true"]:active { transform: none; }
+.popup-menu-item[aria-disabled="true"]:hover:not(:focus-visible) { background: none; }
+.popup-menu-item:hover:not(:disabled, [aria-disabled="true"]),
 .popup-menu-item:focus-visible {
   background: var(--hover);
   border-color: transparent;

@@ -1945,6 +1945,8 @@
   "首次使用此节点时自动检测并绑定": "Checked and bound automatically on this node's first use",
   "首次启用或修改代理端口需要重启，当前终端会结束。后续只切换节点会保留终端进程，但网络连接会重新建立。": "Enabling the proxy or changing its port the first time needs a restart; current terminals end. Later node switches keep terminal processes but reconnect the network.",
   "首次设置": "First-time setup",
+  "已锁定": "Locked",
+  "界面异常": "Display error",
   "驱动报告的渲染器": "Renderer reported by the driver",
   "验证代理出口": "Verify proxy exit",
   "验证出口": "Verify exit",

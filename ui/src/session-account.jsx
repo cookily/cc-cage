@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
 import { InlineSelect } from "./inline-select";
+import { onCloseMenus } from "./menu-placement.mjs";
 import "./session-account.css";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -60,7 +61,9 @@ export function SessionAccount({ id, request, onChanged, onConfirm, compact = fa
     const keydown=(event)=>{ if(event.key==="Escape" && !event.defaultPrevented){ event.preventDefault(); setOpen(false); anchor.current?.querySelector("button")?.focus(); } };
     const closeCommand=()=>setOpen(false);
     document.addEventListener("click",outside,true); document.addEventListener("keydown",keydown); document.addEventListener("cage-close-modal",closeCommand);
-    return()=>{ document.removeEventListener("click",outside,true); document.removeEventListener("keydown",keydown); document.removeEventListener("cage-close-modal",closeCommand); };
+    // Its own confirmation opens over it and needs it; settings would be under it.
+    const stopListening=onCloseMenus(event=>{ if(event.detail==="settings")setOpen(false); });
+    return()=>{ stopListening(); document.removeEventListener("click",outside,true); document.removeEventListener("keydown",keydown); document.removeEventListener("cage-close-modal",closeCommand); };
   },[header,open]);
   const change=async(body)=>{
     if(busy)return; setBusy(true);setError("");

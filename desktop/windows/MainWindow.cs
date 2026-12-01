@@ -31,17 +31,18 @@ internal sealed class MainWindow : Form
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly TrayHeaderItem trayHeader;
-    private readonly ToolStripItem environmentTrayItem, updateTrayItem;
-    // What the workbench page last reported for the tray, and the newer
-    // release the App's updater knows of (null: none).
-    private TrayEnvironment trayEnvironment = TrayEnvironment.Unknown;
-    private string trayStatus = "", trayNetwork = "";
+    private readonly ToolStripItem environmentTrayItem, updateTrayItem, aboutTrayItem;
+    // What the tray shows, and the newer release the App's updater knows of
+    // (null: none).
+    private readonly TrayState trayState = new();
     private string? trayUpdateVersion;
-    // The tray icon shown, by state (Resources/tray-*.ico), and whether the
-    // window is showing a connection error.
+    // What the open menu's rows say they do: the environment command (null:
+    // none), and whether the update row checks for updates.
+    private string? offeredEnvironmentCommand;
+    private bool offeredUpdateCheck;
+    // The tray icon shown, by state (Resources/tray-*.ico).
     private string? trayIconState;
     private readonly Dictionary<string, Icon> trayIcons = new();
-    private bool trayError;
     private readonly AppUpdater updater;
     private int expectedPort;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, completingUpdate, initializing, webFailed, quitProbeInFlight, pickerOpen;
@@ -102,20 +103,24 @@ internal sealed class MainWindow : Form
         // Stopping asks first in the window, so the window comes forward.
         environmentTrayItem = AddTrayItem("停止环境", TrayIconKind.Power, (_, _) => {
             RestoreWindow();
-            Action(trayEnvironment == TrayEnvironment.Stopped ? "startEnvironment" : "stopEnvironment");
+            if (trayState.StillOffered(offeredEnvironmentCommand) is { } command) Action(command);
         });
         trayMenu.Items.Add(new ToolStripSeparator());
         updateTrayItem = AddTrayItem("检查更新", TrayIconKind.CheckUpdates, (_, _) => {
             RestoreWindow();
+            if (!trayState.Workbench) return;
             Action("about");
-            if (trayUpdateVersion == null) updater!.Handle("check");
+            if (offeredUpdateCheck) updater!.Handle("check");
         });
         completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
             RestoreWindow();
             if (ConfirmStop()) await Bootstrap("--complete-update");
         });
         completeUpdateTrayItem.Visible = false;
-        AddTrayItem("关于", TrayIconKind.About, (_, _) => { RestoreWindow(); Action("about"); });
+        aboutTrayItem = AddTrayItem("关于", TrayIconKind.About, (_, _) => {
+            RestoreWindow();
+            if (trayState.Workbench) Action("about");
+        });
         AddTrayItem("重新加载界面", TrayIconKind.Reload, async (_, _) => await ReloadWorkbench());
         trayMenu.Items.Add(new ToolStripSeparator());
         AddTrayItem("退出 Cage lite…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
@@ -352,16 +357,18 @@ internal sealed class MainWindow : Form
         }
         PublishFocus(visible && Form.ActiveForm == this, force);
     }
-    // The tray menu's changing rows, as it opens.
+    // The tray menu's changing rows, as it opens. Without the workbench there
+    // is nothing to start or stop, and 关于 and 检查更新 have no page to open.
     private void UpdateTrayMenu()
     {
         trayHeader.Version = AppUpdater.Version;
-        trayHeader.Environment = trayEnvironment;
-        trayHeader.Status = trayEnvironment == TrayEnvironment.Unknown ? InterfaceLanguage.Text("未连接")
-            : trayNetwork.Length > 0 ? trayStatus + " · " + trayNetwork : trayStatus;
-        environmentTrayItem.Visible = trayEnvironment != TrayEnvironment.Unknown;
-        environmentTrayItem.Enabled = trayEnvironment is TrayEnvironment.Running or TrayEnvironment.Stopped;
-        environmentTrayItem.Text = trayEnvironment switch {
+        trayHeader.Environment = trayState.Environment;
+        trayHeader.Status = trayState.Status(InterfaceLanguage.Text("未连接"));
+        environmentTrayItem.Visible = trayState.Workbench && trayState.Environment is not (TrayEnvironment.Unknown or TrayEnvironment.Error);
+        offeredEnvironmentCommand = trayState.EnvironmentCommand;
+        environmentTrayItem.Enabled = offeredEnvironmentCommand != null;
+        updateTrayItem.Enabled = aboutTrayItem.Enabled = trayState.Workbench;
+        environmentTrayItem.Text = trayState.Environment switch {
             TrayEnvironment.Stopped => InterfaceLanguage.Text("启动环境"),
             TrayEnvironment.Starting => InterfaceLanguage.Text("正在启动环境…"),
             TrayEnvironment.Stopping => InterfaceLanguage.Text("正在停止环境…"),
@@ -369,6 +376,7 @@ internal sealed class MainWindow : Form
             _ => InterfaceLanguage.Text("停止环境"),
         };
         var newer = trayUpdateVersion;
+        offeredUpdateCheck = newer == null;
         updateTrayItem.Tag = newer == null
             ? new TrayItemMetadata("检查更新", TrayIconKind.CheckUpdates)
             : new TrayItemMetadata("有新版本 {0}", TrayIconKind.Download, Badge: true);
@@ -383,13 +391,8 @@ internal sealed class MainWindow : Form
     {
         if (InvokeRequired) { BeginInvoke(UpdateTrayIcon); return; }
         if (tray == null) return;
-        var state = trayError ? "error"
-            : trayEnvironment is TrayEnvironment.Starting or TrayEnvironment.Stopping or TrayEnvironment.Busy ? "busy"
-            : trayUpdateVersion != null ? "update"
-            : trayEnvironment == TrayEnvironment.Stopped ? "stopped"
-            : "running";
-        var status = trayEnvironment == TrayEnvironment.Unknown ? ""
-            : trayNetwork.Length > 0 ? trayStatus + " · " + trayNetwork : trayStatus;
+        var state = trayState.Icon(trayUpdateVersion != null);
+        var status = trayState.Status(InterfaceLanguage.Text("未连接"));
         var text = status.Length > 0 ? "Cage lite · " + status : "Cage lite";
         tray.Text = text.Length > 127 ? text[..127] : text;
         if (state == trayIconState) return;
@@ -403,19 +406,12 @@ internal sealed class MainWindow : Form
         tray.Icon = icon;
     }
 
-    private static TrayEnvironment ParseTrayEnvironment(string value) => value switch {
-        "running" => TrayEnvironment.Running,
-        "stopped" => TrayEnvironment.Stopped,
-        "starting" => TrayEnvironment.Starting,
-        "stopping" => TrayEnvironment.Stopping,
-        "busy" => TrayEnvironment.Busy,
-        _ => TrayEnvironment.Unknown,
-    };
+    // A page that stays in place (a navigation within it, or one that was
+    // canceled) does not report again by itself.
+    private void AskTrayState() => Script("window.dispatchEvent(new Event('cage-tray-state'))");
 
     private void PublishUpdate(Dictionary<string, object?> state) {
-        var updatePhase = state.GetValueOrDefault("phase") as string;
-        var latest = state.GetValueOrDefault("latestVersion") as string;
-        trayUpdateVersion = latest is { Length: > 0 } && updatePhase is "available" or "ready" or "manual" or "downloading" or "downloaded" or "verifying" or "installing" ? latest : null;
+        trayUpdateVersion = TrayState.NewerRelease(trayUpdateVersion, state.GetValueOrDefault("phase") as string, state.GetValueOrDefault("latestVersion") as string);
         UpdateTrayIcon();
         if (state.TryGetValue("phase", out var phase) && phase as string == "failed") _ = Backend.Report("App update failed: " + state.GetValueOrDefault("message"));
         Script("window.dispatchEvent(new CustomEvent('cage-app-update',{detail:" + JsonSerializer.Serialize(state) + "}));");
@@ -430,8 +426,7 @@ internal sealed class MainWindow : Form
     private void Error(string text)
     {
         _ = Backend.Report(text);
-        trayEnvironment = TrayEnvironment.Unknown;
-        trayError = true;
+        trayState.ShowError();
         UpdateTrayIcon();
         EndStartup();
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
@@ -463,6 +458,8 @@ internal sealed class MainWindow : Form
         {
             if (recreate)
             {
+                trayState.ShowConnecting();
+                UpdateTrayIcon();
                 message.Text = InterfaceLanguage.Text("正在启动工作台…");
                 status.Show(); status.BringToFront();
                 retry.Hide(); existing.Hide(); complete.Hide();
@@ -486,9 +483,10 @@ internal sealed class MainWindow : Form
                     splashPending = false; splashNavigation = e.NavigationId; return;
                 }
                 if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) e.Cancel = true;
-                // A new workbench page reports the environment again.
-                else { trayEnvironment = TrayEnvironment.Unknown; UpdateTrayIcon(); }
+                else { trayState.PageLeaves(); UpdateTrayIcon(); }
             };
+            // The new document: drops what the old page still said meanwhile.
+            core.ContentLoading += (_, _) => { trayState.PageLeaves(); UpdateTrayIcon(); };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.PermissionRequested += (_, e) => {
@@ -522,7 +520,7 @@ internal sealed class MainWindow : Form
                     return;
                 }
                 if (!e.IsSuccess) {
-                    if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                    if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) { AskTrayState(); return; }
                     Error(e.WebErrorStatus.ToString() switch {
                         "Timeout" => InterfaceLanguage.Text("打开工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。"),
                         "CannotConnect" => InterfaceLanguage.Text("打开工作台失败：本机后台没有接受连接，可能尚未启动或已经退出。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。"),
@@ -532,6 +530,9 @@ internal sealed class MainWindow : Form
                 }
                 EndStartup();
                 status.Hide(); web.Show(); web.Focus(); PublishVisibility(force: true);
+                trayState.ShowPage();
+                UpdateTrayIcon();
+                AskTrayState();
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
             if (Program.SmokeOutput != null) await core.AddScriptToExecuteOnDocumentCreatedAsync(SmokeDiagnosticsScript);
@@ -672,6 +673,8 @@ internal sealed class MainWindow : Form
         if (bootstrapping || web.CoreWebView2 == null || updater.Installing) return;
         bootstrapping = true;
         completingUpdate = options.Contains("--complete-update");
+        trayState.ShowConnecting();
+        UpdateTrayIcon();
         message.Text = InterfaceLanguage.Text("正在连接工作台…");
         if (!starting) { status.Show(); status.BringToFront(); }
         retry.Hide(); existing.Hide(); complete.Hide();
@@ -686,6 +689,8 @@ internal sealed class MainWindow : Form
             if (data.Text("status") == "upgrade_pending")
             {
                 if (starting) { EndStartup(); web.Hide(); }
+                trayState.ShowChoice();
+                UpdateTrayIcon();
                 message.Text = data.Text("message"); status.Show(); status.BringToFront(); existing.Show(); complete.Show(); return;
             }
             var entry = UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
@@ -981,15 +986,10 @@ internal sealed class MainWindow : Form
                     web.CoreWebView2.Profile.PreferredColorScheme = mode == "dark" ? CoreWebView2PreferredColorScheme.Dark : mode == "light" ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Auto;
                     result = true; break;
                 case "trayState":
-                {
-                    string Short(string value) => value.Length > 80 ? value[..80] : value;
-                    trayEnvironment = ParseTrayEnvironment(request.Text("environment"));
-                    trayStatus = Short(request.Text("status"));
-                    trayNetwork = Short(request.Text("network"));
-                    trayError = false;
+                    trayState.PageSays(TrayReport.Parse(request.Text("environment"), request.Text("status"), request.Text("network"),
+                        request.TryGetProperty("workbench", out var workbench) && workbench.ValueKind == JsonValueKind.True));
                     UpdateTrayIcon();
                     result = true; break;
-                }
                 case "accountDevice":
                     if (request.Text("operation") != "status") throw new InvalidDataException("此平台暂不支持快捷登录");
                     result = new { supported = false }; break;

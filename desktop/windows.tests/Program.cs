@@ -53,6 +53,7 @@ if (args is ["update-window-demo", var demoScenario, var demoTarget])
 
 await AppUpdaterTests.Run();
 if (args is ["--app-updater-only"]) return;
+TrayStateTests.Run();
 
 #if WINDOWS
 NativeInputTests.Run();

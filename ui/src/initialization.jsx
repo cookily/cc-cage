@@ -21,6 +21,7 @@ import { beginInstall, formatSpeed, mirrorNames } from "./debian-mirrors.mjs";
 import { networkState } from "./safety-state.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { StartupBrand } from "./startup-brand.jsx";
+import { useTrayState } from "./tray-page";
 import "./initialization.css";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -53,6 +54,7 @@ export function InitializationGate({ children }) {
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
   const remote = isRemoteClient();
+  useTrayState(error && !remote ? { environment: "error", status: "连接失败" } : null);
   useEffect(() => {
     // On a high-density screen "balanced display" leaves the guest at 3/4 of
     // the screen's pixels and the remote display blurry; the host turns it
@@ -141,6 +143,7 @@ function Initialization({ initial, onComplete }) {
   const network = networkState(status);
   const needsRestart = needsEnvironmentRestart(status);
   const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !installJob.error && !needsRestart && network.mode === "open");
+  useTrayState({ environment: connectionError ? "error" : busy ? "busy" : "unknown", status: "首次设置" });
   const confirm = options => new Promise(resolve => setDialog({ ...options, resolve }));
   const settleDialog = value => { dialog?.resolve(value); setDialog(null); };
 

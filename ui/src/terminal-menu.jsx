@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { TerminalSquare } from "lucide-react";
 import { AgentIcon } from "./agent-icon";
 import { useTranslation } from "./interface-language.mjs";
-import { useAnchoredPlacement } from "./menu-placement.mjs";
+import { onCloseCommand, onCloseMenus, useAnchoredPlacement } from "./menu-placement.mjs";
 import { focusChecked, MenuGroup, moveFocus, RadioItem } from "./popup-menu";
 import { TERMINAL_LIMIT } from "./session-order.mjs";
 import {
@@ -65,16 +65,21 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
     };
     const resize = () => dismiss();
     document.addEventListener("click", outside, true);
+    // A right click, which is no click, can open another menu.
+    document.addEventListener("contextmenu", outside, true);
     document.addEventListener("keydown", keydown);
-    document.addEventListener("cage-close-modal", closeCommand);
     document.addEventListener("scroll", scroll, true);
     window.addEventListener("resize", resize);
+    const stopListening = onCloseMenus(closeCommand);
+    const stopCommand = onCloseCommand(closeCommand);
     return () => {
+      stopListening();
+      stopCommand();
       anchor.setAttribute("aria-expanded", "false");
       anchor.removeAttribute("aria-controls");
       document.removeEventListener("click", outside, true);
+      document.removeEventListener("contextmenu", outside, true);
       document.removeEventListener("keydown", keydown);
-      document.removeEventListener("cage-close-modal", closeCommand);
       document.removeEventListener("scroll", scroll, true);
       window.removeEventListener("resize", resize);
     };

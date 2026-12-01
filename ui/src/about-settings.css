@@ -11,6 +11,8 @@
 .about-tag { display: inline-flex; align-items: center; margin-inline-start: 8px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--s-xs); font-weight: 500; color: var(--muted); }
 .about-commit .about-tag { margin-inline-start: 0; }
 .settings-page .settings-content .settings-row.about-update-row { gap: 14px; }
+/* This page already says it. */
+body:has(.about-settings[data-says-failure]) .app-update-error { display: none; }
 .about-update-row .status-icon { flex: none; }
 .about-progress { display: block; height: 4px; margin-top: 6px; max-width: 280px; border-radius: 999px; background: var(--line-subtle); overflow: hidden; }
 .about-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width var(--duration-fast) var(--ease-out); }
