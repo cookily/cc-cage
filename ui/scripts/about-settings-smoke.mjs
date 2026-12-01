@@ -71,3 +71,63 @@ for (const platform of ["darwin", "windows"]) {
     console.log(`PASS: ${platform} About shows the App's updater: current, available with its button, release notes, cooldown; no source comparison`);
   } finally { await browser.close(); }
 }
+
+// One state of the App's updater on a freshly opened About page.
+async function about(update, build, check) {
+  const context = { mode: "local", connection_id: "local", client_platform: "windows", server_platform: "windows", connection: { state: "disconnected" } };
+  const { page, browser, errors } = await createWorkbench({
+    clientContext: context,
+    clientRequest: (route, path) => path === "/client/context" ? route.fulfill({ json: context })
+      : path === "/client/about" ? build(route) : route.fulfill({ json: {} }),
+    nativeRequest: async body => body.action === "appUpdate" ? update : null,
+  });
+  try {
+    await page.getByRole("button", { name: "设置", exact: true }).first().click();
+    await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "关于", exact: true }).click();
+    const region = page.getByRole("region", { name: "关于 Cage lite", exact: true });
+    await region.locator(".about-update-row").waitFor();
+    await check(page, region);
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+}
+const known = route => route.fulfill({ json: { version: "0.2.5", commit: "b".repeat(40) } });
+
+// The system installs updates (phase "manual"): a newer version is only
+// named, and offered, when there is one.
+await about({ phase: "manual", currentVersion: "0.2.5", message: "Linux 版本使用系统安装包更新。" }, known, async (page, region) => {
+  await region.getByText("尚未检查", { exact: true }).waitFor();
+  assert.equal(await region.getByText(/有新版本/).count(), 0);
+  assert.equal(await region.getByRole("button", { name: "查看新版本", exact: true }).count(), 0);
+  await region.getByRole("button", { name: "检查更新", exact: true }).click();
+  await page.waitForTimeout(600);
+  await region.getByText("尚未检查", { exact: true }).waitFor();
+  assert.equal(await region.getByText(/^检查于 /).count(), 0, "not checked, yet checked at a time");
+});
+await about({ phase: "manual", currentVersion: "0.2.5", latestVersion: "0.2.6", message: "" }, known, async (page, region) => {
+  await region.getByText("有新版本 0.2.6", { exact: true }).waitFor();
+  await region.getByRole("button", { name: "查看新版本", exact: true }).waitFor();
+});
+console.log("PASS: a manual update names a newer version only when there is one");
+
+// The reason of a failed update is on the page once: in its card.
+const failed = "更新失败，原因是下载中断（最后一条错误：unexpected EOF）。解决建议：检查网络后重试更新。";
+const reasons = page => page.evaluate(() => [...document.querySelectorAll("body *")].filter(element =>
+  element.checkVisibility() && [...element.childNodes].some(node => node.nodeType === 3 && node.data.includes("下载中断"))).length);
+await about({ phase: "failed", currentVersion: "0.2.5", latestVersion: "0.2.6", message: failed, retryable: true }, known, async (page, region) => {
+  await region.locator(".failure-card").getByText("下载中断").waitFor();
+  assert.equal(await region.locator(".about-update-row strong").innerText(), "更新失败");
+  assert.equal(await reasons(page), 1);
+  // Away from About the sidebar's notice is the only one, so it shows.
+  await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "通用", exact: true }).click();
+  await page.locator(".app-update-error").getByText("下载中断").waitFor();
+  assert.equal(await reasons(page), 1);
+});
+// Another failure (the update before this start) is not on the page.
+const previous = { phase: "failed", currentVersion: "0.2.5", latestVersion: "0.2.6", message: "上次更新未完成", retryable: true };
+await about(previous, known, async (page, region) => {
+  await page.locator(".app-update-error").getByText("上次更新未完成").first().waitFor({ state: "attached" });
+  await page.evaluate(message => window.dispatchEvent(new CustomEvent("cage-app-update", { detail: { phase: "failed", currentVersion: "0.2.5", message } })), failed);
+  await region.locator(".failure-card").getByText("下载中断").waitFor();
+  await page.locator(".app-update-error").getByText("上次更新未完成").waitFor();
+});
+console.log("PASS: a failed update's reason shows once, and a notice about another failure stays");

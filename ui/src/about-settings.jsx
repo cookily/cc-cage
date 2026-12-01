@@ -34,8 +34,9 @@ function updaterResult(state) {
 const clockTime = (value) => new Date(value).toLocaleTimeString(activeInterfaceLanguage(), { hour: "2-digit", minute: "2-digit" });
 
 // The update state as one row: a status circle, its name, and the one action
-// that comes next (user, 2026-12-01: design A).
-function updateRow(item, own, checking, tr) {
+// that comes next (user, 2026-12-01: design A). With a failure card below, the
+// card says why and the row only names the state.
+function updateRow(item, own, checking, failure, tr) {
   const phase = own?.state.phase;
   const next = own?.state.latestVersion || item?.version || "";
   if (checking) return { icon: "busy", title: tr("正在检查更新") };
@@ -46,11 +47,13 @@ function updateRow(item, own, checking, tr) {
   if (phase === "downloaded" || phase === "verifying") return { icon: "busy", title: tr("正在验证 {0}", next) };
   if (phase === "installing") return { icon: "busy", title: tr("正在安装 {0}", next) };
   if (phase === "ready") return { icon: "selected", title: tr("{0} 已下载", next), action: "install" };
-  if (phase === "manual") return { icon: "info", title: tr("有新版本 {0}", next), action: "releases" };
+  // Where the system installs updates the phase is always "manual", with a
+  // version only when there is a newer one.
+  if (phase === "manual" && next) return { icon: "info", title: tr("有新版本 {0}", next), action: "releases" };
   if (!item) return { icon: "idle", title: tr("尚未检查"), action: "check" };
   if (item.error) {
     const retry = Date.parse(item.retryAt || "");
-    return { icon: "fail", title: localizeBackendMessage(item.error, tr), action: "check", detail: retry ? tr("{0} 后可重试", clockTime(retry)) : "" };
+    return { icon: "fail", title: failure ? tr("更新失败") : localizeBackendMessage(item.error, tr), action: "check", detail: retry ? tr("{0} 后可重试", clockTime(retry)) : "" };
   }
   if (item.status === "available")
     return { icon: "info", title: tr("有新版本 {0}", item.version), tag: item.prerelease ? tr("预发行版") : "", action: own ? "download" : "check" };
@@ -117,7 +120,8 @@ export function AboutSettings({ updates }) {
     try { await native("appReference", { kind }); } catch (failure) { setError(failure.message); }
   };
 
-  const row = updateRow(item, own, checking, tr);
+  const failure = item?.error && own && updateFailure(item.error, own.state.phase);
+  const row = updateRow(item, own, checking, failure, tr);
   const version = loading ? tr("正在读取…") : build?.version || tr("未知");
   const channel = build?.version?.includes("-") ? tr("预发行版") : tr("正式版");
   const commit = build?.commit ? <code title={build.commit}>{build.commit.slice(0, 12)}</code> : <span>{loading ? tr("正在读取…") : tr("未记录")}</span>;
@@ -127,9 +131,11 @@ export function AboutSettings({ updates }) {
         : row.action === "check" ? <ActionButton phase={checking ? "busy" : "idle"} busyLabel={tr("正在检查")} disabled={coolingDown} onClick={check}>
           {coolingDown ? tr("等待重试") : tr("检查更新")}</ActionButton>
           : null;
-  const detail = row.detail || (checkedAt && row.percent == null && row.icon !== "busy" ? tr("检查于 {0}", clockTime(checkedAt)) : "");
-  const failure = item?.error && own && updateFailure(item.error, own.state.phase);
-  return <section className="about-settings" aria-label={tr("关于 Cage lite")}>
+  const detail = row.detail || (item && checkedAt && row.percent == null && row.icon !== "busy" ? tr("检查于 {0}", clockTime(checkedAt)) : "");
+  // The sidebar's temporary notice would say the same again over this page
+  // (about-settings.css); one about another failure stays.
+  const saysFailure = Boolean(own && item?.error) && (!own.startupFailure || own.startupFailure === item.error);
+  return <section className="about-settings" aria-label={tr("关于 Cage lite")} data-says-failure={saysFailure || undefined}>
     <div className="section-title"><h3>{tr("关于")}</h3></div>
     <div className="settings-card">
       <div className="about-identity">
