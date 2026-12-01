@@ -307,6 +307,9 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
+// 「不用前置」 in the 前置 list; "" there stands for 「未选择」.
+const noVia = "none";
+
 function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environment, usageEnvironment, busy, active, defaultActive, perform, change, changeRoute, login, cancelDraft, removeAccount }) {
   const tr = useTranslation();
   const masked = usePrivacyMask();
@@ -339,6 +342,8 @@ function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environm
     finally { setApplying(false); }
   });
   const chooseExit = (node) => {
+    // Back at the saved exit, its 前置 included: nothing is left to save.
+    if (choosing !== null && savedVia && node === boundNode) { setChoosing(null); return; }
     const ferry = !node || ferryNode(proxySources, node);
     // The 前置 stays with the new exit; one that cannot is chosen again
     // before anything is saved.
@@ -353,6 +358,13 @@ function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environm
     else if (viaOn) setRoute({ proxy_node_id: boundNode, proxy_via_id: "" });
     else if (savedVia) setRoute({ proxy_node_id: boundNode, proxy_via_id: savedVia });
     else setChoosing(boundNode);
+  };
+  // 「不用前置」 saves the exit shown without one, whether or not the saved
+  // route is in use.
+  const chooseVia = (via) => {
+    if (via !== noVia) setRoute({ proxy_node_id: exit, proxy_via_id: via });
+    else if (exit === boundNode && !savedVia) setChoosing(null);
+    else setRoute({ proxy_node_id: exit, proxy_via_id: "" });
   };
   // The chip names the whole account route: 「香港 01 → VPS 日本」.
   const boundNodeName = useMemo(() => {
@@ -456,7 +468,8 @@ function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environm
             <div className="claude-config-via">
               <InlineSelect aria-label={displayName + " " + tr("的前置")} value={choosing === null ? savedVia : ""}
                 disabled={busy || choosing === null && !savedVia}
-                onValueChange={via => setRoute({ proxy_node_id: exit, proxy_via_id: via })}>
+                onValueChange={chooseVia}>
+                <option value={noVia}>{tr("不用前置")}</option>
                 {(choosing !== null || !savedVia) && <option value="" disabled>{tr("未选择")}</option>}
                 {choosing === null && Boolean(savedVia) && !viaName && <option value={savedVia} disabled>{tr("前置节点不可用")}</option>}
                 {viaChoices(proxySources, exit).map(source => <optgroup label={source.name} key={source.id}>
@@ -467,6 +480,10 @@ function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environm
             </div>
           </div>}
           {applying ? <div className="claude-config-pending" role="status"><span>{tr("正在应用…")}</span></div>
+            : choosing !== null && choosing !== boundNode ? <div className="claude-config-pending">
+              <span role="status">{tr("未保存")}</span>
+              <button type="button" disabled={busy} onClick={() => setChoosing(null)}>{tr("撤销修改")}</button>
+            </div>
             : profile.route_pending && choosing === null && <div className="claude-config-pending">
               <span role="status">{tr("线路未应用")}</span>
               <button type="button" disabled={busy} onClick={() => setRoute({ proxy_node_id: profile.proxy_node_id, proxy_via_id: savedVia })}>{tr("应用")}</button>

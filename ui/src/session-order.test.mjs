@@ -78,6 +78,14 @@ test("terminals outside every project folder stay reachable", () => {
   const rows = projectSessionRows(unassignedTerminalTabs(tabs, ["/p/one"], groups), [], {}, undefined, new Map());
   assert.deepEqual(rows.map(row => row.id), ["terminal:removed"], "an ended conversation terminal is listed as itself, not as history");
 });
+test("a session nobody could check is marked, unless its terminal is open here", () => {
+  const session = {id:"original", unverified:true};
+  const mark = tabs => projectSessionRows(tabs, [session], {}, undefined, new Map())[0].sessionUnverified;
+  assert.equal(mark([]), true);
+  assert.equal(mark([{id:"terminal:ended", cli_session_id:"original", closed:true}]), true);
+  assert.equal(mark([{id:"terminal:open", cli_session_id:"original"}]), false);
+  assert.equal(projectSessionRows([], [{id:"checked"}], {}, undefined, new Map())[0].sessionUnverified, false);
+});
 test("a paused terminal and its history row stay selectable from the sidebar", () => {
   const session = {id:"original", running:true, paused:true};
   for (const tabs of [[], [{id:"terminal:owned", cli_session_id:"original"}]]) {

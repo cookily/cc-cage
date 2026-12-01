@@ -152,16 +152,44 @@ try {
   assert.deepEqual([account.proxy_node_id, account.proxy_via_id], ["vps2", "hk"]);
   assert.deepEqual(changes.filter((c) => !c.confirm_apply).at(-1), { action: "update", id: account.id, proxy_node_id: "vps2" });
 
-  // The 前置 itself as the exit: chosen again before anything is saved.
+  // The 前置 itself as the exit: chosen again before anything is saved, and
+  // shown as not saved. Three ways lead back to the saved route: 「撤销修改」,
+  // the switch, and the saved exit.
   const before = changes.length;
+  const unsaved = card.getByText("未保存", { exact: true });
+  for (const back of [
+    () => card.getByRole("button", { name: "撤销修改", exact: true }).click(),
+    () => toggle.click(),
+    () => chooseInline(exit, "vps2"),
+  ]) {
+    assert.equal(await unsaved.count(), 0);
+    await chooseInline(exit, "hk");
+    await page.waitForFunction(() => /未选择/.test(document.querySelector(".claude-config-via")?.textContent || ""));
+    assert.equal(await toggle.isChecked(), false);
+    await unsaved.waitFor();
+    await level();
+    await shot("exit-is-relay");
+    await back();
+    await page.waitForFunction(() => document.querySelector(".claude-config-via input")?.checked);
+    assert.equal(changes.length, before);
+  }
+  // 「不用前置」 saves the new exit at once, without a question.
   await chooseInline(exit, "hk");
-  await page.waitForFunction(() => /未选择/.test(document.querySelector(".claude-config-via")?.textContent || ""));
-  assert.equal(await toggle.isChecked(), false);
-  assert.equal(changes.length, before);
-  await shot("exit-is-relay");
-  await toggle.click(); // Cancelled: the saved route again.
-  await page.waitForFunction(() => document.querySelector(".claude-config-via input")?.checked);
-  assert.equal(changes.length, before);
+  await unsaved.waitFor();
+  await via.click();
+  assert.equal(await page.getByRole("option").first().textContent(), "不用前置");
+  await shot("exit-is-relay-list");
+  await page.getByRole("option", { name: "不用前置", exact: true }).click();
+  await unsaved.waitFor({ state: "hidden" });
+  assert.deepEqual(changes.slice(before), [{ action: "update", id: account.id, proxy_node_id: "hk", proxy_via_id: "" }]);
+  assert.equal(await via.isDisabled(), true);
+  // With the switch just turned on, nothing has changed yet: it goes back off.
+  await toggle.click();
+  assert.equal(await unsaved.count(), 0);
+  await chooseInline(via, "none");
+  assert.equal(await via.isDisabled(), true);
+  assert.equal(changes.length, before + 1);
+  Object.assign(account, { proxy_node_id: "vps2", proxy_via_id: "hk" });
 
   // A 前置 blocked since is named, not shown as an ID.
   account.proxy_via_id = "old";
@@ -194,6 +222,18 @@ try {
   assert.equal(await toggle.isChecked(), false);
   await level();
   await shot("not-applied");
+  // The 前置 can go without being applied first, and without a question.
+  const pending = changes.length;
+  await chooseInline(via, "none");
+  await card.getByText("线路未应用", { exact: true }).waitFor({ state: "hidden" });
+  assert.deepEqual(changes.slice(pending), [{ action: "update", id: account.id, proxy_node_id: "vps", proxy_via_id: "" }]);
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await via.isDisabled(), true);
+  await toggle.click();
+  await chooseInline(via, "jp");
+  await dialog.getByRole("button", { name: "应用", exact: true }).click();
+  await card.getByText("线路未应用", { exact: true }).waitFor();
+  await page.waitForFunction(() => !document.querySelector(".claude-config-pending button")?.disabled);
   failJob = false;
   await card.getByRole("button", { name: "应用", exact: true }).click();
   await dialog.getByRole("button", { name: "应用", exact: true }).click();
