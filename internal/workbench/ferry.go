@@ -603,9 +603,7 @@ func (s *Server) ferryRememberTyped(server, username string) {
 	}
 }
 
-// ferryRelaySourceName is the name the Ferry steps import the relay
-// subscription as (ferry-setup.jsx RELAY_SOURCE).
-const ferryRelaySourceName = "前置订阅"
+const ferryRelaySourceName = managedproxy.RelaySourceName
 
 var errFerryRelayIsFerry = errors.New("前置订阅不能用 Ferry 的订阅链接")
 
@@ -617,7 +615,7 @@ func ferryRelayIsFerry(p managedproxy.Store, subURL string) bool {
 		return false
 	}
 	for _, src := range p.Sources {
-		if src.Name != ferryRelaySourceName || src.URL == "" {
+		if !src.IsRelaySubscription() {
 			continue
 		}
 		if relay, err := url.Parse(src.URL); err == nil && strings.EqualFold(relay.Host, sub.Host) {

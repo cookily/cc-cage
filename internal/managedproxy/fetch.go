@@ -19,16 +19,12 @@ import (
 	"github.com/miekg/dns"
 )
 
-// BootstrapClient serves only explicitly host-routed subscription requests.
-func BootstrapClient() *http.Client { return BootstrapClientWith(BootstrapDNSURLs()) }
-
-// BootstrapClientWith downloads over the host network, resolving names with
-// the given numeric DoH endpoints.
-func BootstrapClientWith(servers []string) *http.Client {
-	if len(servers) == 0 {
-		servers = BootstrapDNSURLs()
-	}
-	return &http.Client{Transport: newSubscriptionHostTransport(hostproxy.NewTransport(), servers), Timeout: 30 * time.Second, CheckRedirect: SubscriptionRedirect}
+// BootstrapClient downloads subscriptions over the host network, and serves
+// nothing else. It resolves names with MainlandDNSURLs only, whatever the
+// node DNS setting says: a download through a node uses the resolvers behind
+// that node (2026-12-01).
+func BootstrapClient() *http.Client {
+	return &http.Client{Transport: newSubscriptionHostTransport(hostproxy.NewTransport(), MainlandDNSURLs()), Timeout: 30 * time.Second, CheckRedirect: SubscriptionRedirect}
 }
 
 // SubscriptionRedirect follows at most three HTTPS redirects without
@@ -294,11 +290,20 @@ func publicIP(ip netip.Addr) bool {
 	return ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip)
 }
 
-// BootstrapDNSURLs is shared by host downloads and the core's node resolver.
-// Numeric HTTPS endpoints need neither the host resolver nor a working proxy.
+// MainlandDNSURLs are resolvers in mainland China, for host downloads and the
+// node domains of Ferry's relay subscription. 1.1.1.1 answers over the host
+// network, but with addresses that often do not work from there: with one
+// relay subscription, 29 of its 46 node domains resolved to non-public
+// addresses, against 3 or 4 here (2026-12-01).
+func MainlandDNSURLs() []string {
+	return []string{"https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query", "https://1.12.12.12/dns-query"}
+}
+
+// BootstrapDNSURLs is the core's default node resolver. Numeric HTTPS
+// endpoints need neither the host resolver nor a working proxy.
 // Keep in step with cage.DefaultBootstrapDNS (#470).
 func BootstrapDNSURLs() []string {
-	return []string{"https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query", "https://1.12.12.12/dns-query"}
+	return append([]string{"https://1.1.1.1/dns-query"}, MainlandDNSURLs()...)
 }
 
 func resolveInfrastructureWith(ctx context.Context, host string, client *http.Client, servers []string) (netip.Addr, error) {

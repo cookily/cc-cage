@@ -469,7 +469,7 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 		return nil, err
 	}
 	if host {
-		return managedproxy.BootstrapClientWith(cfg.BootstrapEndpoints()), nil
+		return managedproxy.BootstrapClient(), nil
 	}
 	if err = cfg.RequireManagedProxy(s.profile); err != nil {
 		return nil, err

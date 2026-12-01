@@ -118,6 +118,102 @@ func TestSubscriptionNodeDNSIsScopedToExactNodeDomains(t *testing.T) {
 	}
 }
 
+// Ferry's relay subscription: its node domains go to the mainland resolvers,
+// also with its own list, and where another source has them with its own.
+func TestRelaySubscriptionNodesUseMainlandDNS(t *testing.T) {
+	policies := func(t *testing.T, s Store) (map[string][]string, map[string]any, error) {
+		t.Helper()
+		s.Selected = s.Sources[0].Nodes[0].ID
+		wire, err := s.Runtime(t.TempDir())
+		if err != nil {
+			return nil, nil, err
+		}
+		var cfg struct {
+			DNS map[string]any `yaml:"dns"`
+		}
+		if err := yaml.Unmarshal(wire, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string][]string{}
+		rules, _ := cfg.DNS["proxy-server-nameserver-policy"].(map[string]any)
+		for host, servers := range rules {
+			for _, server := range servers.([]any) {
+				out[host] = append(out[host], server.(string))
+			}
+		}
+		return out, cfg.DNS, nil
+	}
+	add := func(t *testing.T, s *Store, name, link, input string) {
+		t.Helper()
+		if err := s.Import(name, link, []byte(input), name, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const link = "https://airport.example.test/sub"
+	own := []string{"https://own.example.test/dns-query"}
+
+	for _, reverse := range []bool{false, true} {
+		for _, other := range [][]string{nil, own} {
+			for _, relayOwn := range [][]string{nil, {"https://relay.example.test/dns-query"}} {
+				s, _ := Load(t.TempDir())
+				s.BootstrapDNS = []string{"https://1.1.1.1/dns-query"}
+				inputs := []func(){
+					func() { add(t, &s, RelaySourceName, link, sourceDNSInput("Shared.example.test.", relayOwn...)) },
+					func() { add(t, &s, "机场", link, sourceDNSInput("shared.example.test", other...)) },
+					func() { add(t, &s, "other", "", sourceDNSInput("plain.example.test")) },
+				}
+				if reverse {
+					inputs[0], inputs[1] = inputs[1], inputs[0]
+				}
+				for _, run := range inputs {
+					run()
+				}
+				got, dns, err := policies(t, s)
+				if err != nil {
+					t.Fatalf("reverse %v other %v relay %v: %v", reverse, other, relayOwn, err)
+				}
+				if want := map[string][]string{"shared.example.test": MainlandDNSURLs()}; !reflect.DeepEqual(got, want) {
+					t.Fatalf("reverse %v other %v relay %v: %v", reverse, other, relayOwn, got)
+				}
+				if !reflect.DeepEqual(dns["proxy-server-nameserver"], []any{"https://1.1.1.1/dns-query"}) || !reflect.DeepEqual(dns["default-nameserver"], []any{"https://1.1.1.1/dns-query"}) {
+					t.Fatal("the default node DNS changed", dns)
+				}
+			}
+		}
+	}
+
+	// Other domains keep their rules and conflicts.
+	s, _ := Load(t.TempDir())
+	add(t, &s, RelaySourceName, link, sourceDNSInput("relay.example.test"))
+	add(t, &s, "custom", "", sourceDNSInput("custom.example.test", own...))
+	got, _, err := policies(t, s)
+	if err != nil || !reflect.DeepEqual(got, map[string][]string{"relay.example.test": MainlandDNSURLs(), "custom.example.test": own}) {
+		t.Fatal(got, err)
+	}
+	add(t, &s, "conflict", "", sourceDNSInput("custom.example.test"))
+	if _, _, err := policies(t, s); err == nil || !strings.Contains(err.Error(), "不同 DNS") {
+		t.Fatal("a conflict outside the relay subscription was accepted", err)
+	}
+
+	// A stored list that no longer validates, a name the rule cannot hold and
+	// a numeric address fail nothing.
+	s, _ = Load(t.TempDir())
+	add(t, &s, RelaySourceName, link, `proxies: [{name: a, type: http, server: "*.example.test", port: 8080}, {name: b, type: http, server: 203.0.113.5, port: 8080}, {name: c, type: http, server: ok.example.test, port: 8080}]`)
+	s.Sources[0].NodeDNS = []string{"http://plain.example.test/dns-query"}
+	if got, _, err = policies(t, s); err != nil || !reflect.DeepEqual(got, map[string][]string{"ok.example.test": MainlandDNSURLs()}) {
+		t.Fatal(got, err)
+	}
+
+	// Only the relay subscription: not a file of that name, nor one renamed.
+	for name, url := range map[string]string{RelaySourceName: "", "改名": link} {
+		s, _ = Load(t.TempDir())
+		add(t, &s, name, url, sourceDNSInput("relay.example.test"))
+		if got, _, err = policies(t, s); err != nil || len(got) != 0 {
+			t.Fatal(name, got, err)
+		}
+	}
+}
+
 func TestSubscriptionNodeDNSRejectsCrossSourceConflicts(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		for _, other := range []string{"", "https://other.example.test/dns-query"} {

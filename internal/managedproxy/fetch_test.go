@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,6 +46,19 @@ func writeDNSAnswer(t *testing.T, w http.ResponseWriter, r *http.Request, mutate
 	}
 	w.Header().Set("Content-Type", "application/dns-message")
 	_, _ = w.Write(wire)
+}
+
+// Host downloads never ask 1.1.1.1, directly or through the system proxy:
+// both use the transport's resolvers.
+func TestHostDownloadsResolveWithMainlandDNS(t *testing.T) {
+	transport, ok := BootstrapClient().Transport.(subscriptionHostTransport)
+	if !ok || !reflect.DeepEqual(transport.resolvers, MainlandDNSURLs()) || slices.Contains(transport.resolvers, "https://1.1.1.1/dns-query") {
+		t.Fatalf("%+v", transport.resolvers)
+	}
+	// The node resolver keeps its default.
+	if want := append([]string{"https://1.1.1.1/dns-query"}, MainlandDNSURLs()...); !reflect.DeepEqual(BootstrapDNSURLs(), want) || !reflect.DeepEqual((Store{}).NodeResolvers(), want) {
+		t.Fatal(BootstrapDNSURLs())
+	}
 }
 
 func TestInfrastructureDNSDoesNotWaitForBlockedResolver(t *testing.T) {

@@ -129,14 +129,57 @@ func validateSourceDNS(servers []string) ([]string, error) {
 	return out, nil
 }
 
+// RelaySourceName is the name the Ferry steps import the relay subscription
+// as (ferry-setup.jsx RELAY_SOURCE).
+const RelaySourceName = "前置订阅"
+
+// IsRelaySubscription: src is Ferry's relay subscription. An imported file of
+// that name has no link and is not one.
+func (src Source) IsRelaySubscription() bool {
+	return src.Name == RelaySourceName && src.URL != ""
+}
+
+// nodeServerName is the node's server as the resolver sees it; numeric when
+// it is an address, which nothing resolves.
+func nodeServerName(node Node) (host string, numeric bool) {
+	host, _ = node.Config["server"].(string)
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	_, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return host, err == nil
+}
+
+// relayDomains are the node domains of Ferry's relay subscription, which
+// MainlandDNSURLs resolve (2026-12-01). The subscription's own list is not
+// used for them. A name that is no exact domain gets no rule.
+func (s Store) relayDomains(blocked map[string]string) map[string]bool {
+	domains := map[string]bool{}
+	for _, src := range s.Sources {
+		if !src.IsRelaySubscription() {
+			continue
+		}
+		for _, node := range src.Nodes {
+			if host, numeric := nodeServerName(node); blocked[node.ID] == "" && !numeric && exactDNSHost(host) {
+				domains[host] = true
+			}
+		}
+	}
+	return domains
+}
+
 // The bundled core has a separate resolver/cache for proxy server domains.
 // Exact policies there cannot alter business DNS or resolver bootstrapping.
 // It keys policies by domain, not node/source; reject conflicting ownership
 // rather than silently sending another source's queries to this resolver.
 // The same resolvers in another order are the same ownership.
+// The relay subscription's domains are the exception: they go to
+// MainlandDNSURLs wherever else they appear, and are never a conflict.
 func (s Store) sourceDNSPolicies(blocked map[string]string) (map[string][]string, error) {
 	policies := map[string][]string{}
 	owners := map[string][]string{}
+	relay := s.relayDomains(blocked)
+	for host := range relay {
+		policies[host] = MainlandDNSURLs()
+	}
 	sameServers := func(a, b []string) bool {
 		a, b = slices.Clone(a), slices.Clone(b)
 		slices.Sort(a)
@@ -144,9 +187,12 @@ func (s Store) sourceDNSPolicies(blocked map[string]string) (map[string][]string
 		return slices.Equal(a, b)
 	}
 	for _, src := range s.Sources {
-		servers, err := validateSourceDNS(src.NodeDNS)
-		if err != nil {
-			return nil, err
+		var servers []string
+		if !src.IsRelaySubscription() {
+			var err error
+			if servers, err = validateSourceDNS(src.NodeDNS); err != nil {
+				return nil, err
+			}
 		}
 		custom := len(servers) > 0
 		if !custom {
@@ -156,9 +202,8 @@ func (s Store) sourceDNSPolicies(blocked map[string]string) (map[string][]string
 			if blocked[node.ID] != "" {
 				continue
 			}
-			host, _ := node.Config["server"].(string)
-			host = strings.ToLower(strings.TrimSuffix(host, "."))
-			if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
+			host, numeric := nodeServerName(node)
+			if numeric || relay[host] {
 				continue
 			}
 			if previous, ok := owners[host]; ok && !sameServers(previous, servers) {
