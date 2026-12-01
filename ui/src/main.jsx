@@ -28,7 +28,6 @@ import {
   X,
 } from "lucide-react";
 import { api, normalizeURL, native, nativeAvailable } from "./api";
-import { isWindows } from "./platform.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { ProductName } from "./product-name.jsx";
@@ -40,6 +39,8 @@ import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { newlyPending, restartDialog } from "./restart-pending.mjs";
 import { AppearanceProvider } from "./appearance";
 import { EnvironmentShield } from "./environment-shield";
+import { environmentState } from "./tray-state.mjs";
+import { useTrayState } from "./tray-page";
 import { TailscalePanel } from "./tailscale";
 import { HostPluginsPanel, pluginPages, pluginPageTitle, useHostPlugins } from "./host-plugins";
 import { PluginView, FloatingPluginView } from "./plugin-view";
@@ -518,33 +519,18 @@ function App() {
   const network = connectionError
     ? { mode: "unknown", label: "外网状态待确认" }
     : networkState(status);
-  const runtimeLabel = tr(connectionError
-    ? "连接中断"
-    : busy
-      ? network.mode === "checking" || status?.job?.kind === "safety"
-        ? "检查中"
-        : status?.job?.kind === "stop"
-          ? "停止中"
-          : running
-            ? "应用中"
-            : "启动中"
-      : status?.ready
-        ? network.mode === "open"
-          ? "运行中"
-          : "离线可用"
-        : running
-          ? status?.environment_update_required ? "环境待更新" : "浏览器待恢复"
-          : orphaned ? "未完全停止" : "已停止");
-  // The Windows tray menu shows the same state as the sidebar, and offers to
-  // start or stop the environment (desktop/windows/TrayMenu.cs).
-  const trayEnvironment = connectionError ? "unknown"
-    : busy ? status?.job?.kind === "stop" ? "stopping" : running ? "busy" : "starting"
-      : running || orphaned ? "running" : "stopped";
-  const trayNetwork = trayEnvironment === "running" && status?.ready ? tr(network.label) : "";
-  useEffect(() => {
-    if (!isWindows || !nativeAvailable()) return;
-    native("trayState", { environment: trayEnvironment, status: runtimeLabel, network: trayNetwork }).catch(() => {});
-  }, [trayEnvironment, runtimeLabel, trayNetwork]);
+  // The sidebar, the start card and the Windows tray name the same state.
+  const runtime = environmentState(status, { disconnected: Boolean(connectionError || fatal), networkMode: network.mode });
+  const runtimeLabel = tr(runtime.status);
+  // Until everything below is loaded, and on the page that says loading it
+  // failed, there is no workbench to take the tray's commands.
+  const workbenchUp = Boolean(status && settings && !fatal);
+  useTrayState({
+    ...runtime,
+    ...(fatal && { status: "连接失败" }),
+    network: runtime.environment === "running" && status.ready ? network.label : "",
+    workbench: workbenchUp,
+  });
   // A Linux environment keeps what it learned about project files for a while.
   const projectFilesCached = settings?.project_file_cache === true;
   const refreshProjectFiles = async () => {
@@ -1594,13 +1580,16 @@ function App() {
         return;
       }
       if (command === "settings" || command === "about") {
+        if (command === "about" && !workbenchUp) return;
         if (!projectDialog && !rename && !dialog) openSettings(command === "about" ? "about" : undefined);
         return;
       }
       // The Windows tray menu: 启动环境 does what the start card's button does;
-      // 停止环境 asks first, as the status bar's button does.
+      // 停止环境 asks first, as the status bar's button does. Both act on the
+      // state on screen only: not before it is read, nor once it cannot be.
+      if (["startEnvironment", "stopEnvironment"].includes(command) && (!workbenchUp || connectionError)) return;
       if (command === "startEnvironment") {
-        if (busy || running || connectionError || startRequest) return;
+        if (busy || running || startRequest) return;
         if (setupProxy) openSettings("network");
         else if (validGuestChoice(guestSystem) && !(!account?.guest_system && status?.local_vm_storage && !isRemoteClient() && guestSystem === undefined))
           void startEnvironment(guestSystem ? { guest_system: guestSystem.guest_system } : {});
@@ -1721,6 +1710,7 @@ function App() {
     orphaned,
     account,
     startRequest,
+    workbenchUp,
   ]);
   const project = tr(projectName(contentWorkspace, groups, tr("新项目")));
   const tabLayoutKey = status?.environment_identity_directory || status?.environment_directory || status?.workspace;

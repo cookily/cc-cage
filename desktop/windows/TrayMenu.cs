@@ -18,9 +18,6 @@ internal enum TrayIconKind
 // Badge: a blue dot at the item's end (有新版本).
 internal sealed record TrayItemMetadata(string SourceKey, TrayIconKind Icon, bool Destructive = false, bool Badge = false);
 
-// The environment as the tray menu's header shows it (from the workbench page).
-internal enum TrayEnvironment { Unknown, Running, Stopped, Starting, Stopping, Busy }
-
 internal static class TrayMenuIcons
 {
     internal static void Draw(Graphics graphics, TrayIconKind kind, RectangleF bounds, Color color, float scale)
@@ -121,8 +118,8 @@ internal static class TrayMenuIcons
 }
 
 // The tray menu's header: logo, Cage [lite], version, and below them the
-// environment's state as the sidebar names it. Not clickable (user,
-// 2026-12-01: design A).
+// environment's state as the sidebar names it, when there is one to name. Not
+// clickable (user, 2026-12-01: design A).
 internal sealed class TrayHeaderItem : ToolStripItem
 {
     internal const int HeightDip = 56;
@@ -171,7 +168,7 @@ internal sealed class TrayHeaderItem : ToolStripItem
         using var small = SmallFont(menu.Font);
         var x = (int)(left + logo + GapDip * scale);
         var nameSize = TextRenderer.MeasureText(g, "Cage", name, Size.Empty, Flags);
-        var lineTop = (int)(logoTop - 1 * scale);
+        var lineTop = Status.Length > 0 ? (int)(logoTop - 1 * scale) : (Height - nameSize.Height) / 2;
         TextRenderer.DrawText(g, "Cage", name, new Point(x, lineTop), ink, Flags);
         // The edition in a small framed tag, as ProductName draws it.
         var tagSize = TextRenderer.MeasureText(g, "lite", tag, Size.Empty, Flags);
@@ -187,6 +184,7 @@ internal sealed class TrayHeaderItem : ToolStripItem
         TextRenderer.DrawText(g, "lite", tag, new Point(tagBox.X + (int)(3 * scale), tagBox.Y + (int)scale), muted, Flags);
         var versionSize = TextRenderer.MeasureText(g, Version, small, Size.Empty, Flags);
         TextRenderer.DrawText(g, Version, small, new Point(Width - (int)(RightDip * scale) - versionSize.Width, lineTop + (nameSize.Height - versionSize.Height) / 2), muted, Flags);
+        if (Status.Length == 0) return;
 
         var statusTop = lineTop + nameSize.Height + (int)(3 * scale);
         var statusSize = TextRenderer.MeasureText(g, Status, small, Size.Empty, Flags);

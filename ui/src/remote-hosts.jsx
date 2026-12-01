@@ -27,6 +27,7 @@ import "./remote-hosts.css";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { LanguageSettings } from "./language-settings";
 import { ProductName } from "./product-name.jsx";
+import { useTrayState } from "./tray-page";
 
 const Navigation = createContext(null);
 export const useSSHNavigation = () => useContext(Navigation);
@@ -68,6 +69,7 @@ export function ClientRoot({ children }) {
   const [error, setError] = useState("");
   const currentIdentity = useRef(null);
   const currentText = useRef("");
+  useTrayState(error && !context ? { environment: "error", status: "连接失败" } : null);
   const mounted = useRef(false);
   const serial = useRef(0);
   const refresh = useCallback(async () => {
@@ -153,7 +155,7 @@ export function ClientRoot({ children }) {
         </div>
       )}
       {context ? (
-        <Environment context={context} refresh={refresh}>
+        <Environment context={context} refresh={refresh} unreachable={Boolean(error)}>
           {children}
         </Environment>
       ) : (
@@ -165,7 +167,7 @@ export function ClientRoot({ children }) {
   );
 }
 
-function Environment({ context, refresh, children }) {
+function Environment({ context, refresh, unreachable, children }) {
   const tr = useTranslation();
   const gateway = Boolean(context.desktop_gateway);
   const local = context.mode === "local" && !context.client_only;
@@ -206,6 +208,14 @@ function Environment({ context, refresh, children }) {
   const verifying = candidate?.connection?.state === "connecting";
   const connection =
     candidate?.connection || (!gateway ? context.connection : null);
+  const localFailed = defaultLocal && (Boolean(error) || candidate?.connection?.state === "failed");
+  const openingLocal = defaultLocal && !localFailed && !expanded;
+  // This page is up while no environment is connected. Losing one, or failing
+  // to open the local one, is an error; choosing one is not.
+  useTrayState(ready ? null
+    : unreachable || localLost || remote ? { environment: "error", status: "连接中断" }
+      : localFailed ? { environment: "error", status: "连接失败" }
+        : { status: openingLocal ? "" : "未连接" });
   const host = hosts.find((item) => item.id === selected);
   const hostConnected = Boolean(active && host?.id === context.host_id);
   const connectionHostID = connection?.host_id || candidate?.host_id;
@@ -785,7 +795,7 @@ function Environment({ context, refresh, children }) {
         )}
         {ready ? (
           <div className="client-workbench">{children}</div>
-        ) : defaultLocal && !error && candidate?.connection?.state !== "failed" && !expanded ? (
+        ) : openingLocal ? (
           <StartupStage status={tr("正在打开工作台…")} />
         ) : (
           <main className="environment-picker">

@@ -1,0 +1,80 @@
+namespace Cage.Windows;
+
+// The environment as the tray's icon and menu header show it. Error is a real
+// one: the page cannot reach the backend, or the page itself broke.
+internal enum TrayEnvironment { Unknown, Running, Stopped, Starting, Stopping, Busy, Error }
+
+// What the page says about the environment (trayState, ui/src/tray-state.mjs).
+// Workbench: the page takes 启动/停止环境, 关于 and 检查更新.
+internal sealed record TrayReport(TrayEnvironment Environment, string Status, string Network, bool Workbench)
+{
+    internal static readonly TrayReport None = new(TrayEnvironment.Unknown, "", "", false);
+
+    internal static TrayReport Parse(string environment, string status, string network, bool workbench)
+    {
+        static string Short(string value) => value.Length > 80 ? value[..80] : value;
+        return new(environment switch {
+            "running" => TrayEnvironment.Running,
+            "stopped" => TrayEnvironment.Stopped,
+            "starting" => TrayEnvironment.Starting,
+            "stopping" => TrayEnvironment.Stopping,
+            "busy" => TrayEnvironment.Busy,
+            "error" => TrayEnvironment.Error,
+            _ => TrayEnvironment.Unknown,
+        }, Short(status), Short(network), workbench);
+    }
+}
+
+// What the tray shows, from its two sources:
+//  - the page says how the environment is, and takes that back when it goes
+//    (ui/src/tray-state.mjs); a new document starts with nothing said.
+//  - the window says what it shows. What a page says counts only while the
+//    window shows that page: under the connecting or error screen an old page
+//    can still run and report, but nobody can see it or its confirmation.
+// The error mark goes up with an error and down when that error is over: the
+// page says something else, or the window shows the page or has the backend's
+// answer. Trying again does not take it down by itself.
+internal sealed class TrayState
+{
+    private TrayReport report = TrayReport.None;
+    private bool pageShown, failed;
+
+    private TrayReport Current => pageShown ? report : TrayReport.None;
+
+    internal TrayEnvironment Environment => Current.Environment;
+    internal bool Workbench => Current.Workbench;
+
+    // The state in words; without a page, the window's word for that. Empty
+    // when the page has nothing to say.
+    internal string Status(string disconnected) => !pageShown ? disconnected
+        : report.Network.Length > 0 ? report.Status + " · " + report.Network : report.Status;
+
+    // The workbench's command for the menu's 启动环境 / 停止环境, null while
+    // there is nothing to start or stop.
+    internal string? EnvironmentCommand => !Workbench ? null : Environment switch {
+        TrayEnvironment.Running => "stopEnvironment",
+        TrayEnvironment.Stopped => "startEnvironment",
+        _ => null,
+    };
+
+    // The tray icon (Resources/tray-*.ico, user's design T3).
+    internal string Icon(bool newerRelease) => failed || Environment == TrayEnvironment.Error ? "error"
+        : Environment is TrayEnvironment.Starting or TrayEnvironment.Stopping or TrayEnvironment.Busy ? "busy"
+        : newerRelease ? "update"
+        : Environment == TrayEnvironment.Stopped ? "stopped"
+        : "running";
+
+    internal void PageSays(TrayReport value) => report = value;
+
+    // The page is being replaced: what it said goes with it.
+    internal void PageLeaves() => report = TrayReport.None;
+
+    internal void ShowPage() { pageShown = true; failed = false; }
+
+    internal void ShowConnecting() { pageShown = false; report = TrayReport.None; }
+
+    // The backend answered, but with something to decide first (a pending update).
+    internal void ShowChoice() { ShowConnecting(); failed = false; }
+
+    internal void ShowError() { ShowConnecting(); failed = true; }
+}

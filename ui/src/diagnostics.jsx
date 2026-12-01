@@ -4,6 +4,7 @@ import { api, native, nativeAvailable } from "./api";
 import { reportDiagnostic } from "./diagnostics.mjs";
 import { isRemoteClient, runtimeURL } from "./client-context.mjs";
 import { useTranslation, translate } from "./interface-language.mjs";
+import { TrayPage } from "./tray-page";
 
 // exportDiagnostics saves or downloads the diagnostics package. It returns
 // the notice to show, or "" when the save dialog was canceled.
@@ -62,6 +63,7 @@ export class DiagnosticBoundary extends React.Component {
   render() {
     if (!this.state.failed) return this.props.children;
     return <main style={{ padding: 32 }}>
+      <TrayPage state={{ environment: "error", status: "界面异常" }} />
       <h2>{translate("工作台显示遇到异常")}</h2>
       <p>{translate("后台任务仍可继续运行。可以导出诊断包，再重新加载界面。")}</p>
       <DiagnosticSettings />

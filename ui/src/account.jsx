@@ -28,6 +28,8 @@ import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import { FerryCard, FerrySetup, SetupBack, SetupChooser } from "./ferry-setup.jsx";
 import { StatusIcon } from "./status-icon";
+import { useTrayState } from "./tray-page";
+import { gateState } from "./tray-state.mjs";
 
 const AccountContext = createContext(null);
 export const useAccount = () => useContext(AccountContext);
@@ -213,6 +215,7 @@ export function AccountGate({ children }) {
   // "done" (Ferry finished or left). Then the official first run continues:
   // the recovery key of the account just made, then initialization.
   const [setupMode, setSetupMode] = useState(null);
+  useTrayState(gateState({ account, disconnected: Boolean(connectionError), ferrySetup: setupMode === "ferry", recoveryKey: Boolean(recovery) }));
   const automaticAttempt = useRef("");
   const gateAcknowledged = useRef(false);
   const trustedAttempt = useRef(false);
