@@ -83,6 +83,15 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const resourcesVerified = data?.resources_verified === true && !resourceError;
   const busy = starting || status.job?.running;
   const preallocate = Boolean(draft?.preallocate ?? data?.preallocate);
+  const minMemory = Math.max(data?.min_memory_gib || 2, preallocate ? data?.min_preallocated_gib || 0 : 0);
+  const switchPreallocate = (on) => {
+    setDraft((current) => ({
+      ...current,
+      preallocate: on,
+      ...(on && !current.automatic ? { memory_gib: Math.max(current.memory_gib || 0, data.min_preallocated_gib || 0) } : {}),
+    }));
+    setSaved(false);
+  };
   const dirty = draft && data && (preallocate !== Boolean(data.preallocate) || draft.automatic !== data.automatic || (!draft.automatic && (draft.memory_gib !== data.memory_gib || draft.cpus !== data.cpus || draft.disk_gib !== data.disk_gib)));
   useEffect(() => {
     onDirtyChange?.(Boolean(dirty));
@@ -127,8 +136,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       <fieldset disabled={busy} className="resource-fields">
         <legend className="sr-only">{tr("资源配置")}</legend>
         <label><span>{tr("内存上限")}{status.restart_pending?.includes("memory") && <span className="restart-tag">{tr("待重启")}</span>}</span>
-          <span className="resource-input"><input aria-label={tr("内存上限（GiB）")} aria-describedby="resource-memory-help" type="number" min={data.min_memory_gib || 2} max={data.max_memory_gib} step="1" required value={draft.memory_gib} onChange={(e) => edit("memory_gib", e.target.value)} /><span aria-hidden="true">GiB</span></span>
-          <small id="resource-memory-help">{tr("默认") + " "}{gib(data.recommended_memory_bytes)}{" " + tr("· 可调") + " "}{data.min_memory_gib || 2}–{data.max_memory_gib} GiB</small>
+          <span className="resource-input"><input aria-label={tr("内存上限（GiB）")} aria-describedby="resource-memory-help" type="number" min={minMemory} max={data.max_memory_gib} step="1" required value={draft.memory_gib} onChange={(e) => edit("memory_gib", e.target.value)} /><span aria-hidden="true">GiB</span></span>
+          <small id="resource-memory-help">{tr("默认") + " "}{gib(data.recommended_memory_bytes)}{" " + tr("· 可调") + " "}{minMemory}–{data.max_memory_gib} GiB</small>
         </label>
         <label><span>{tr("CPU 上限")}{status.restart_pending?.includes("cpus") && <span className="restart-tag">{tr("待重启")}</span>}</span>
           <span className="resource-input"><input aria-label={tr("CPU 逻辑核心数")} aria-describedby="resource-cpu-help" type="number" min={data.min_cpus || 1} max={data.max_cpus} step="1" required value={draft.cpus} onChange={(e) => edit("cpus", e.target.value)} /><span aria-hidden="true">{tr("逻辑核心")}</span></span>
@@ -142,7 +151,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       {data.preallocate_available && <label className="toggle-row resource-preallocate">
         <span>{tr("启动时分配全部内存")}{status.restart_pending?.includes("preallocate") && <span className="restart-tag">{tr("待重启")}</span>}</span>
         <input type="checkbox" role="switch" checked={preallocate} disabled={busy}
-          onChange={(e) => { setDraft((current) => ({ ...current, preallocate: e.target.checked })); setSaved(false); }} />
+          onChange={(e) => switchPreallocate(e.target.checked)} />
       </label>}
       <div className="resource-actions">
         <span className="resource-mode">{defaults ? tr("默认配置") : tr("自定义配置")}{dirty ? " " + tr("· 未保存") : ""}</span>

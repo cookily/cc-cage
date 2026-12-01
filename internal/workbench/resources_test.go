@@ -87,6 +87,12 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 // 启动时分配全部内存 is saved with the sizes, and kept by a save that leaves
 // it out (an agent's, say).
 func TestPreallocateIsSavedAndKept(t *testing.T) {
+	oldMem, oldCPU, oldAvailable := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
+	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = oldMem, oldCPU, oldAvailable })
+	host.MemGiB = func() int { return 24 }
+	host.CPUs = func() int { return 10 }
+	host.WindowsAvailableMemory = func() uint64 { return 16 << 30 }
+	t.Setenv("AGENT_VM_HOST_SHARE", "2")
 	s := testServer(t)
 	supported := cage.PreallocationSupported()
 	for _, tc := range []struct {
@@ -95,7 +101,7 @@ func TestPreallocateIsSavedAndKept(t *testing.T) {
 	}{
 		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0}}`, false},
 		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0,"preallocate":true}}`, supported},
-		{`{"allocation":{"automatic":false,"memory_gib":2,"cpus":1}}`, supported},
+		{`{"allocation":{"automatic":false,"memory_gib":4,"cpus":1}}`, supported},
 		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0,"preallocate":false}}`, false},
 	} {
 		if w := request(s, "POST", "/api/environment/resources", s.origin, tc.body, true); w.Code != 200 {
@@ -113,6 +119,23 @@ func TestPreallocateIsSavedAndKept(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Preallocate != tc.want || data.Available != supported {
 			t.Fatalf("%s: %s (%v)", tc.body, w.Body, err)
 		}
+	}
+	// While it is on, a size set by hand is at least 4 GiB, whether the save
+	// turns it on or leaves it as it was.
+	save := func(body string) int {
+		return request(s, "POST", "/api/environment/resources", s.origin, body, true).Code
+	}
+	if code := save(`{"allocation":{"automatic":false,"memory_gib":3,"cpus":1,"preallocate":true}}`); supported != (code != 200) {
+		t.Fatalf("3 GiB with it on: %d", code)
+	}
+	if code := save(`{"allocation":{"automatic":false,"memory_gib":4,"cpus":1,"preallocate":true}}`); code != 200 {
+		t.Fatalf("4 GiB with it on: %d", code)
+	}
+	if code := save(`{"allocation":{"automatic":false,"memory_gib":2,"cpus":1}}`); supported != (code != 200) {
+		t.Fatalf("2 GiB with it left on: %d", code)
+	}
+	if code := save(`{"allocation":{"automatic":false,"memory_gib":2,"cpus":1,"preallocate":false}}`); code != 200 {
+		t.Fatalf("2 GiB with it off: %d", code)
 	}
 }
 

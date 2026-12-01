@@ -125,6 +125,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
 		"preallocate": a.Preallocate, "preallocate_available": cage.PreallocationSupported(),
+		"min_preallocated_gib":     cage.PreallocatedMinGiB,
 		"resource_error":           allocationError,
 		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": maxCPUs,
 		"recommended_disk_bytes":  uint64(cage.DefaultDiskGiB) << 30,
@@ -154,6 +155,16 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Allocation != nil {
+		// Merged first: the limits depend on whether it is on.
+		if input.Allocation.Preallocate == nil {
+			saved, err := cage.LoadResourceAllocation(s.configPath)
+			input.Allocation.ResourceAllocation.Preallocate = err == nil && saved.Preallocate
+		} else {
+			input.Allocation.ResourceAllocation.Preallocate = *input.Allocation.Preallocate
+		}
+		if !cage.PreallocationSupported() {
+			input.Allocation.ResourceAllocation.Preallocate = false
+		}
 		if _, _, err := input.Allocation.Limits(0); err != nil {
 			requestError(w, err)
 			return
@@ -187,14 +198,7 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
 			return
 		}
-		allocation := input.Allocation.ResourceAllocation
-		saved, err := cage.LoadResourceAllocation(s.configPath)
-		allocation.Preallocate = err == nil && saved.Preallocate
-		if input.Allocation.Preallocate != nil {
-			allocation.Preallocate = *input.Allocation.Preallocate
-		}
-		allocation.Preallocate = allocation.Preallocate && cage.PreallocationSupported()
-		err = writePrivate(cage.ResourceAllocationPath(s.configPath), allocation)
+		err := writePrivate(cage.ResourceAllocationPath(s.configPath), input.Allocation.ResourceAllocation)
 		s.op.Unlock()
 		if err != nil {
 			requestError(w, err)

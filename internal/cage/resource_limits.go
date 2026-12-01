@@ -29,6 +29,10 @@ type ResourceAllocation struct {
 // needs QEMU and the computer's free memory, which only Windows reports.
 func PreallocationSupported() bool { return runtime.GOOS == "windows" }
 
+// PreallocatedMinGiB is the least memory Preallocate takes, also for a size
+// set by hand (user, 2026-12-01). Automatic memory is never below it.
+const PreallocatedMinGiB = WindowsMinAutomaticGiB
+
 const (
 	DefaultDiskGiB          = 24
 	MinDiskGiB              = 16
@@ -112,6 +116,9 @@ func (a ResourceAllocation) Limits(availableBytes uint64) (memory, cpus int, err
 	}
 	if a.MemoryGiB < 2 || a.MemoryGiB > memory || a.CPUs < 1 {
 		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB，CPU 须为 1–%d 个逻辑核心", memory, cpus)
+	}
+	if a.Preallocate && PreallocationSupported() && a.MemoryGiB < PreallocatedMinGiB {
+		return 0, 0, fmt.Errorf("打开「启动时分配全部内存」时，内存上限须为 %d–%d GiB", PreallocatedMinGiB, memory)
 	}
 	// A value saved before this host's ceiling was lowered still starts the
 	// environment, at the ceiling.

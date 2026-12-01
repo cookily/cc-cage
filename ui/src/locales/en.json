@@ -3519,6 +3519,7 @@
   "硬盘上限须为 {0}–{1} GiB": "The disk limit must be {0}–{1} GiB",
   "暂不支持缩小硬盘：当前版本只能扩大硬盘上限，已有数据和硬盘大小保持不变": "Shrinking the disk isn't supported yet: this version can only raise the disk limit. Existing data and disk size stay unchanged",
   "内存上限须为 2–{0} GiB，CPU 须为 1–{1} 个逻辑核心": "The memory limit must be 2–{0} GiB and the CPU count 1–{1} logical cores",
+  "打开「启动时分配全部内存」时，内存上限须为 {0}–{1} GiB": "With “Allocate all memory at start” on, the memory limit must be {0}–{1} GiB",
   "环境未能返回完整有效的内存与 CPU 数据": "The environment didn't return complete, valid memory and CPU data",
   "读取资源用量失败：{0}。自动回收内存已暂停；若持续出现，请在设置中导出诊断包。": "Couldn't read resource usage: {0}. Automatic memory reclaim is paused; if this keeps happening, export diagnostics in Settings.",
   "读取资源用量失败：{0}。若持续出现，请在设置中导出诊断包。": "Couldn't read resource usage: {0}. If this keeps happening, export diagnostics in Settings.",
