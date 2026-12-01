@@ -350,7 +350,7 @@ class BridgeEventLoopTests(unittest.TestCase):
                 child.send({'ack': 1})
                 self.assertEqual(next_output(), {'ack': 1})
                 child.send({'text': 'guest-text'})
-                self.assertEqual(next_output(), {'text': 'guest-text'})
+                self.assertEqual(next_output(), {'text': 'guest-text', 'copy': 1})
                 self.assertLess(time.monotonic() - t0, 0.5)
 
                 # Image (PNG) roundtrip
@@ -449,17 +449,229 @@ class BridgeEventLoopTests(unittest.TestCase):
                 browser.send({'text': 'guest copy'})
                 self.assertTrue(desktop.poll(2))
                 desktop.send({'error': 'refused', 'serial': desktop.recv()['serial']})
-                self.assertEqual(lines.get(timeout=2), {'text': 'guest copy'})
+                self.assertEqual(lines.get(timeout=2), {'text': 'guest copy', 'copy': 1})
 
-                # A copy that cannot be shared has no serial.
+                # A copy that cannot be shared has a number and no serial.
                 browser.send({'error': 'too large'})
-                self.assertEqual(lines.get(timeout=2), {'error': 'too large'})
+                self.assertEqual(lines.get(timeout=2), {'error': 'too large', 'copy': 2})
             finally:
                 os.close(stdin_w)
                 thread.join(timeout=3)
                 self.assertFalse(thread.is_alive())
                 os.close(stdin_r)
                 output.close()
+
+
+class BridgeProtocolTests(unittest.TestCase):
+    """Drives bridge() with two displays that the tests play themselves."""
+
+    def start(self, shown=(':77', ':78')):
+        self.ends, self.alive, self.shown = {}, {}, set(shown)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        stdin_r, self.stdin_w = os.pipe()
+        stdout_r, stdout_w = os.pipe()
+        output = os.fdopen(stdout_w, 'w', buffering=1)
+        reader = os.fdopen(stdout_r, 'r', buffering=1)
+        self.lines = queue.Queue()
+        threading.Thread(target=lambda: [self.lines.put(json.loads(line)) for line in reader], daemon=True).start()
+        test = self
+
+        class FakeProcess:
+            def __init__(self, name):
+                self.name = name
+                test.alive[name] = True
+            def is_alive(self):
+                return test.alive[self.name]
+            def join(self, timeout=None):
+                pass
+            def terminate(self):
+                test.alive[self.name] = False
+
+        def spawn(name, _user):
+            parent, self.ends[name] = multiprocessing.Pipe()
+            return FakeProcess(name), parent
+
+        registry = clipboard.CacheRegistry(Path(directory.name) / 'receipts')
+        self.retired = []
+        retire = registry.retire
+        registry.retire = lambda paths: (self.retired.extend(paths), retire(paths))
+        thread = threading.Thread(target=clipboard.bridge, daemon=True, kwargs={
+            'stdin_fd': stdin_r, 'stdout': output, 'registry': registry, 'spawn_worker': spawn,
+            'display_exists': lambda name: name in self.shown,
+            'materialize': lambda paths, _user, _session: paths,
+        })
+        thread.start()
+
+        def stop():
+            os.close(self.stdin_w)
+            thread.join(timeout=3)
+            self.assertFalse(thread.is_alive())
+            os.close(stdin_r)
+            output.close()
+        self.addCleanup(stop)
+        return self.output()['hello']
+
+    def host(self, **message):
+        os.write(self.stdin_w, (json.dumps(message) + '\n').encode())
+
+    def output(self):
+        return self.lines.get(timeout=3)
+
+    def quiet(self):
+        with self.assertRaises(queue.Empty):
+            self.lines.get(timeout=0.3)
+
+    def given(self, name):
+        self.assertTrue(self.ends[name].poll(3), name + ' is given nothing')
+        return self.ends[name].recv()
+
+    def share(self, serial, **content):
+        """Host content that both displays take."""
+        self.host(**content, serial=serial)
+        for name in sorted(self.ends):
+            self.assertEqual(self.given(name)['serial'], serial)
+            self.ends[name].send({'ack': serial})
+        self.assertEqual(self.output(), {'ack': serial})
+
+    def stop_display(self, name):
+        self.shown.discard(name)
+        self.alive[name] = False
+        self.ends[name].close()
+
+    def test_the_hello_names_the_features(self):
+        self.assertEqual(self.start()['features'], ['refusals', 'copies', 'resume'])
+
+    def test_a_display_that_goes_away_no_longer_holds_up_anything(self):
+        self.start()
+        self.share(1, text='start', seen=0)
+        # Host content.
+        self.host(text='host copy', serial=2, seen=0)
+        self.given(':77'), self.given(':78')
+        self.ends[':77'].send({'ack': 2})
+        self.stop_display(':78')
+        self.assertEqual(self.output(), {'ack': 2})
+
+    def test_a_copy_for_an_older_host_does_not_wait_for_a_display_that_went_away(self):
+        self.start()
+        self.share(1, text='start')
+        self.ends[':77'].send({'text': 'guest copy'})
+        self.given(':78')
+        self.quiet()
+        self.stop_display(':78')
+        self.assertEqual(self.output(), {'text': 'guest copy', 'copy': 1})
+
+    def test_content_that_a_later_display_refuses_is_not_reported(self):
+        self.start(shown=(':77',))
+        self.host(text='refused', serial=1, seen=0)
+        self.given(':77')
+        self.ends[':77'].send({'error': 'refused', 'serial': 1})
+        self.assertEqual(self.output(), {'error': 'refused', 'serial': 1})
+        self.shown.add(':78')
+        # Wake the bridge, which otherwise looks for displays once a second.
+        self.ends[':77'].send({'clipboard_files': []})
+        deadline = time.monotonic() + 3
+        while ':78' not in self.ends and time.monotonic() < deadline:
+            time.sleep(0.02)
+        content = self.given(':78')
+        self.assertEqual(content['text'], 'refused')
+        self.ends[':78'].send({'error': 'refused', 'serial': content['serial']})
+        self.quiet()
+
+    def test_a_copy_made_before_a_display_took_host_content_goes_to_every_display(self):
+        self.start()
+        self.share(1, text='start', seen=0)
+        self.host(text='host copy', serial=2, seen=0)
+        self.given(':77'), self.given(':78')
+        # :77 made its copy before it took the host content.
+        self.ends[':77'].send({'text': 'guest copy'})
+        self.assertEqual(self.output(), {'text': 'guest copy', 'copy': 1})
+        for name in (':77', ':78'):
+            again = self.given(name)
+            self.assertEqual(again['text'], 'guest copy')
+            self.ends[name].send({'ack': 2})
+            self.ends[name].send({'ack': again['serial']})
+        self.assertEqual(self.output(), {'ack': 2})
+
+    def test_host_content_sent_before_the_newest_copy_was_seen_is_not_used(self):
+        self.start()
+        self.share(1, text='start', seen=0)
+        # Also when the copy cannot be shared.
+        for number, message in ((1, {'png': 'guest image'}), (2, {'error': 'too large'})):
+            self.ends[':77'].send(message)
+            self.assertEqual(self.output(), {**message, 'copy': number})
+            if 'png' in message:
+                given = self.given(':78')
+                self.ends[':78'].send({'ack': given['serial']})
+            self.host(text='older host copy', serial=number + 1, seen=number - 1)
+            self.assertEqual(self.output(), {'ack': number + 1})
+            self.assertFalse(self.ends[':77'].poll(0.2) or self.ends[':78'].poll(0))
+        self.share(9, text='newer host copy', seen=2)
+
+    def test_the_same_content_copied_after_one_that_cannot_be_shared_is_new(self):
+        self.start()
+        self.share(1, text='start', seen=0)
+        self.ends[':77'].send({'error': 'too large'})
+        self.assertEqual(self.output(), {'error': 'too large', 'copy': 1})
+        self.ends[':77'].send({'text': 'start'})
+        self.assertEqual(self.output(), {'text': 'start', 'copy': 2})
+
+    def test_a_copy_that_cannot_be_shared_and_is_already_replaced_does_not_count(self):
+        self.start()
+        self.share(1, text='start', seen=0)
+        self.ends[':77'].send({'text': 'guest copy'})
+        self.assertEqual(self.output(), {'text': 'guest copy', 'copy': 1})
+        given = self.given(':78')
+        self.ends[':78'].send({'error': 'too large'})
+        self.ends[':78'].send({'ack': given['serial']})
+        self.quiet()
+        self.share(2, text='host copy', seen=1)
+
+    def test_an_older_host_gets_a_copy_only_if_no_host_content_replaced_it(self):
+        self.start()
+        self.share(1, text='start')
+        self.ends[':77'].send({'files': ['/copied/file']})
+        for name in (':77', ':78'):
+            given = self.given(name)
+            self.assertEqual(given['files'], ['/copied/file'])
+        self.host(text='host copy', serial=2)
+        for name in (':77', ':78'):
+            self.assertEqual(self.given(name)['text'], 'host copy')
+            self.ends[name].send({'ack': -1})
+            self.ends[name].send({'ack': 2})
+        self.assertEqual(self.output(), {'ack': 2})
+        self.quiet()
+        self.assertEqual(self.retired, ['/copied/file'])
+
+    def test_resuming_replaces_nothing_and_reports_copies(self):
+        self.start()
+        self.host(text='shared', resume=True, fill=True, serial=1, seen=0)
+        for name in (':77', ':78'):
+            self.assertEqual(self.given(name), {'text': 'shared', 'resume': True, 'fill': True, 'serial': 1})
+        # What a display already holds is not replaced by this message, so
+        # the display does not get its copy back.
+        self.ends[':77'].send({'text': 'copied meanwhile'})
+        self.assertEqual(self.output(), {'text': 'copied meanwhile', 'copy': 1})
+        given = self.given(':78')
+        self.assertEqual((given['text'], 'resume' in given), ('copied meanwhile', False))
+        self.assertFalse(self.ends[':77'].poll(0.2))
+        for name in (':77', ':78'):
+            self.ends[name].send({'ack': 1})
+        self.assertEqual(self.output(), {'ack': 1})
+
+    def test_a_display_that_starts_after_resuming_does_not_get_compared_content(self):
+        self.start(shown=(':77',))
+        for serial, message in enumerate(({}, {'text': 'shared'}), start=1):
+            self.host(**message, resume=True, serial=serial, seen=0)
+            self.assertEqual(self.given(':77'), {**message, 'resume': True, 'serial': serial})
+            self.ends[':77'].send({'ack': serial})
+            self.assertEqual(self.output(), {'ack': serial})
+        self.shown.add(':78')
+        self.ends[':77'].send({'clipboard_files': []})
+        deadline = time.monotonic() + 3
+        while ':78' not in self.ends and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual({key: value for key, value in self.given(':78').items() if key != 'serial'}, {'resume': True})
 
 
 if __name__ == '__main__':

@@ -45,6 +45,9 @@ func compressedClipboardCommand(script string) (string, error) {
 		base64.StdEncoding.EncodeToString(compressed.Bytes()), nil
 }
 
+// Messages are decoded and encoded again on their way: a field that is not
+// listed here never arrives. shared-clipboard.py explains the features and
+// the fields they use (Copy, Seen, Resume and Fill).
 type clipboardPayload struct {
 	Hello   *clipboardHello `json:"hello,omitempty"`
 	Text    *string         `json:"text,omitempty"`
@@ -55,6 +58,12 @@ type clipboardPayload struct {
 	Serial  int             `json:"serial,omitempty"`
 	Ack     int             `json:"ack,omitempty"`
 	Release []string        `json:"release,omitempty"`
+	Copy    int             `json:"copy,omitempty"`
+	// 0 is a value of its own: the host has seen no copy yet. A host that
+	// leaves it out does not know about the numbers.
+	Seen   *int `json:"seen,omitempty"`
+	Resume bool `json:"resume,omitempty"`
+	Fill   bool `json:"fill,omitempty"`
 }
 
 type clipboardHello struct {
@@ -64,6 +73,7 @@ type clipboardHello struct {
 	Formats     []string `json:"formats"`
 	Available   bool     `json:"available"`
 	FileRelease bool     `json:"file_release,omitempty"`
+	Features    []string `json:"features,omitempty"`
 }
 
 // The profile chooses the transport. A guest file selection can never choose
@@ -369,6 +379,12 @@ func (s *Server) sharedDesktopClipboard(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	defer func() { cancel(); in.Close(); out.Close(); _ = cmd.Wait() }()
+	s.streamClipboard(w, r, desktopID, source, out, in, cancel)
+}
+
+// streamClipboard relays between the window's WebSocket and the guest's
+// helper until one of them ends.
+func (s *Server) streamClipboard(w http.ResponseWriter, r *http.Request, desktopID, source string, out io.ReadCloser, in io.WriteCloser, cancel context.CancelFunc) {
 	ws, err := s.upgrade(w, r)
 	if err != nil {
 		return

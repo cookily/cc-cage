@@ -412,20 +412,28 @@ def clipboard_worker(name, connection, authority=None):
     commands = queue.Queue()
     changes = {}
     written = None
+    # What both sides held before the connection was lost, until this
+    # display's clipboard has been read: (payload, serial, fill).
+    offered = None
     def signature(image):
         return pixel_signature(image.get_width(), image.get_height(), image.get_rowstride(), image.get_n_channels(), image.get_pixels())
+    def picture(payload):
+        loader = GdkPixbuf.PixbufLoader.new_with_type('png')
+        loader.write(base64.b64decode(payload['png'], validate=True))
+        loader.close()
+        image = loader.get_pixbuf()
+        if image.get_width() * image.get_height() > 40_000_000:
+            raise ValueError('Clipboard image too large')
+        return image
     # Bytes are owned by Gtk and retained until another application copies.
     def write(clipboard, payload):
+        nonlocal written
+        image = picture(payload) if 'png' in payload else None
+        # A read still in progress would report what this replaces.
+        changes[name] = changes.get(name, 0) + 1
         if 'text' in payload:
             clipboard.set_text(payload['text'], -1)
-        elif 'png' in payload:
-            loader = GdkPixbuf.PixbufLoader.new_with_type('png')
-            loader.write(base64.b64decode(payload['png'], validate=True))
-            loader.close()
-            image = loader.get_pixbuf()
-            if image.get_width() * image.get_height() > 40_000_000:
-                raise ValueError('Clipboard image too large')
-            nonlocal written
+        elif image:
             written = signature(image)
             clipboard.set_image(image)
         else:
@@ -485,40 +493,81 @@ def clipboard_worker(name, connection, authority=None):
             message['source'] = 'cage-browser' if source == ':77' else 'cage'
         connection.send(message)
 
+    def answer(serial, action=lambda: None):
+        try:
+            action()
+            connection.send({'ack': serial})
+        except (TypeError, ValueError, KeyError, OSError, GLib.Error):
+            connection.send({'error': '剪贴板内容无法共享。', 'serial': serial})
+
+    def restored(empty=False, read=True):
+        # Resuming is done once this display's clipboard has been read. What
+        # was shared before goes back only where nothing is copied, and only
+        # if the host still holds it.
+        nonlocal offered, last
+        if offered:
+            payload, serial, fill = offered
+            offered = None
+            if read and not fill and last is payload:
+                # It was only compared. Copying it again is a new copy.
+                last = None
+            if empty and fill and any(payload.values()):
+                answer(serial, lambda: write(clipboard, payload))
+            else:
+                answer(serial)
+
     def changed(clipboard, _event, name):
         # Read the actual OS CLIPBOARD, never X11's drag-selection PRIMARY.
         # Requests stay asynchronous: reading one X server must not block this
         # process from answering selection requests on the other X server.
         changes[name] = changes.get(name, 0) + 1
         sequence = changes[name]
+        # What was there before the first host message is no new copy.
+        new = initialized
         def valid():
             return sequence == changes.get(name)
-        def failure():
-            connection.send({'error': '剪贴板内容无法共享，请检查文件是否仍存在及大小限制。'})
+        def share(payload):
+            if new:
+                publish(payload, name)
+            restored()
+        def failure(reason='剪贴板内容无法共享，请检查文件是否仍存在及大小限制。'):
+            nonlocal last
+            if new:
+                # Copying the shared content again is a new copy after this.
+                last = None
+                connection.send({'error': reason})
+            restored()
         def text_ready(_clipboard, text, _data):
-            if not valid() or text is None:
+            if not valid():
                 return
-            if len(text.encode()) > TEXT_LIMIT:
-                failure()
+            if text is None:
+                restored()
+            elif len(text.encode()) > TEXT_LIMIT:
+                failure('文本不能超过 2 MB')
             else:
-                publish({'text': text}, name)
+                share({'text': text})
         def image_ready(_clipboard, image, _data):
             if not valid():
                 return
             if not image:
                 clipboard.request_text(text_ready, None)
                 return
+            if image.get_width() * image.get_height() > 40_000_000:
+                failure('图片不能超过 4000 万像素')
+                return
             try:
-                if image.get_width() * image.get_height() > 40_000_000:
-                    raise ValueError('Clipboard image too large')
                 # Reading back the picture this process just wrote is not a
                 # new copy; publishing it would overwrite its source.
                 if last and 'png' in last and signature(image) == written:
+                    restored()
                     return
                 ok, data = image.save_to_bufferv('png', [], [])
-                if not ok or len(data) > IMAGE_LIMIT:
-                    raise ValueError('Clipboard image too large')
-                publish({'png': base64.b64encode(data).decode()}, name)
+                if ok and len(data) > IMAGE_LIMIT:
+                    failure('图片不能超过 20 MB')
+                    return
+                if not ok:
+                    raise ValueError('Clipboard image cannot be saved')
+                share({'png': base64.b64encode(data).decode()})
             except (ValueError, OSError, GLib.Error):
                 failure()
         def rich_text_ready(_clipboard, text, _data):
@@ -531,7 +580,9 @@ def clipboard_worker(name, connection, authority=None):
         def targets_ready(_clipboard, targets, _count, _data=None):
             if not valid():
                 return
-            if copies_rich_text(target.name() for target in targets or []):
+            if offered and not targets:
+                restored(empty=True)
+            elif copies_rich_text(target.name() for target in targets or []):
                 clipboard.request_text(rich_text_ready, None)
             else:
                 clipboard.request_image(image_ready, None)
@@ -542,13 +593,15 @@ def clipboard_worker(name, connection, authority=None):
                 try:
                     paths = file_paths(uris)
                     connection.send({'clipboard_files': paths})
-                    publish({'files': paths}, name)
+                    share({'files': paths})
                 except (ValueError, OSError):
-                    failure()
+                    failure('剪贴板文件无法共享，请检查文件是否仍存在及读取权限。')
             else:
                 connection.send({'clipboard_files': []})
                 clipboard.request_targets(targets_ready, None)
         def gnome_ready(_clipboard, selection, _data):
+            if not valid():
+                return
             data = selection.get_data() or b''
             if len(data) > TEXT_LIMIT:
                 failure()
@@ -566,30 +619,49 @@ def clipboard_worker(name, connection, authority=None):
                 clipboard.request_contents(Gdk.Atom.intern('x-special/gnome-copied-files', False), gnome_ready, None)
         clipboard.request_uris(uris_ready, None)
 
+    def take(payload, resume):
+        nonlocal last, initialized, written
+        if 'text' in payload and isinstance(payload['text'], str) and len(payload['text'].encode()) <= TEXT_LIMIT:
+            pass
+        elif 'png' in payload and len(base64.b64decode(payload['png'], validate=True)) <= IMAGE_LIMIT:
+            pass
+        elif 'files' in payload:
+            payload = {'files': file_paths([Path(path).as_uri() for path in payload['files']])}
+        elif payload or not resume:
+            raise ValueError('Invalid clipboard payload')
+        if resume and 'png' in payload:
+            # Recognize the picture if an application still holds it.
+            written = signature(picture(payload))
+        last = payload
+        initialized = True
+        if not resume:
+            for _, clipboard in displays.values():
+                write(clipboard, payload)
+
     def tick():
-        nonlocal last, initialized
+        nonlocal offered
         while not commands.empty():
             payload = commands.get()
             if payload is None:
                 Gtk.main_quit()
                 return False
             serial = payload.pop('serial', 0)
+            resume = payload.pop('resume', False)
+            fill = payload.pop('fill', False)
+            restored()
+            if not resume or not payload:
+                answer(serial, lambda: take(payload, resume))
+                continue
             try:
-                if 'text' in payload and isinstance(payload['text'], str) and len(payload['text'].encode()) <= TEXT_LIMIT:
-                    pass
-                elif 'png' in payload and len(base64.b64decode(payload['png'], validate=True)) <= IMAGE_LIMIT:
-                    pass
-                elif 'files' in payload:
-                    payload = {'files': file_paths([Path(path).as_uri() for path in payload['files']])}
-                else:
-                    raise ValueError('Invalid clipboard payload')
-                last = payload
-                initialized = True
-                for _, clipboard in displays.values():
-                    write(clipboard, payload)
-                connection.send({'ack': serial})
+                take(payload, True)
             except (TypeError, ValueError, KeyError, OSError, GLib.Error):
                 connection.send({'error': '剪贴板内容无法共享。', 'serial': serial})
+                continue
+            offered = payload, serial, fill
+            # Reading waits for an application only where something is
+            # copied, so there is nothing to put back after this time.
+            GLib.timeout_add_seconds(2, lambda waiting=offered: waiting is offered and restored(read=False))
+            changed(clipboard, None, name)
         return False
 
     def read():
@@ -630,6 +702,12 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
     last = None
     initialized = False
     internal_serial = 0
+    # Copies made here are numbered, also those that cannot be shared. Host
+    # content names the newest one the host had seen when it was sent. An
+    # older host names none. It gets a copy only once the displays have it,
+    # and not if host content replaced it meanwhile.
+    copies = 0
+    numbered = False
     session = str(uuid.uuid4())
     announced = None
     registry = registry or CacheRegistry()
@@ -647,8 +725,8 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
         selected = [path for paths in current_files.values() for path in paths]
         if last:
             selected.extend(last.get('files', []))
-        for value in pending.values():
-            selected.extend(value.get('files', []))
+        for entry in pending.values():
+            selected.extend(entry['payload'].get('files', []))
         return selected
     def run_worker(name, connection, uid, gid, home):
         for descriptor in namespace_fds:
@@ -670,6 +748,34 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
     selector = selectors.DefaultSelector()
     selector.register(stdin_fd, selectors.EVENT_READ, ('stdin', None))
     incoming = b''
+    def settle(serial):
+        nonlocal cleanup_needed
+        entry = pending.get(serial)
+        if entry and not entry['targets']:
+            del pending[serial]
+            files = entry['payload'].get('files', [])
+            if entry['acknowledge']:
+                emit({'ack': serial})
+            if entry['held'] and entry['payload'] == last:
+                emit(entry['held'])
+            elif entry['held']:
+                registry.retire(files)
+            cleanup_needed = cleanup_needed or bool(files)
+    def give(serial, payload, names, resume=None, held=None):
+        pending[serial] = {'targets': set(names), 'payload': payload, 'held': held,
+                           'acknowledge': serial >= 0, 'replaces': not resume}
+        for name in list(names):
+            try:
+                workers[name][1].send({**payload, **(resume or {}), 'serial': serial})
+            except OSError:
+                remove_worker(name)
+        settle(serial)
+    def unshareable(reason):
+        # The host needs to know that what it holds is the older copy.
+        nonlocal last, copies
+        last = {}
+        copies += 1
+        emit({'error': reason, 'copy': copies})
     def remove_worker(name):
         previous = workers.pop(name, None)
         if not previous:
@@ -685,8 +791,12 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
             pass
         process.join(timeout=1)
         current_files.pop(name, None)
+        # Nothing waits for an answer from a display that has gone.
+        for serial in list(pending):
+            pending[serial]['targets'].discard(name)
+            settle(serial)
     def sync_workers():
-        nonlocal announced
+        nonlocal announced, internal_serial
         for name, user in displays:
             previous = workers.get(name)
             if previous and (not previous[0].is_alive() or not display_exists(name)):
@@ -698,11 +808,21 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                 workers[name] = (process, parent)
                 selector.register(parent.fileno(), selectors.EVENT_READ, ('worker', name))
                 if initialized:
-                    parent.send(last)
+                    internal_serial -= 1
+                    give(internal_serial, last, [name], resume=None if last else {'resume': True})
         available = bool(workers)
         if available != announced:
+            # refusals: an error names the host content it is about; one
+            # without a serial is about a copy made here.
+            # copies: copies made here have numbers, and host content can name
+            # the newest one seen. If there is a newer one, that one wins.
+            # resume: a host message can begin sharing without replacing
+            # anything. Its content, if any, is what both sides last held, and
+            # a display that holds something else reports that. With fill, the
+            # content also goes where nothing is copied.
             emit({'hello': {'version': 1, 'os': 'linux', 'session': session,
-                  'formats': ['text', 'png', 'files'], 'available': available, 'file_release': True}})
+                  'formats': ['text', 'png', 'files'], 'available': available, 'file_release': True,
+                  'features': ['refusals', 'copies', 'resume']}})
             announced = available
     try:
         running = True
@@ -740,18 +860,25 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                     cleanup_needed = True
                     continue
                 serial = message.get('serial', 0)
-                last = {key: value for key, value in message.items() if key in ('text', 'png', 'files')}
-                initialized = True
-                registry.adopt(last.get('files', []), session)
-                pending[serial] = {'targets': set(workers), 'message': None, 'files': last.get('files', [])}
-                for _, connection in workers.values():
-                    connection.send({**last, 'serial': serial})
-                if not pending[serial]['targets']:
+                resume = {key: True for key in ('resume', 'fill') if message.get(key)} if message.get('resume') else None
+                numbered = numbered or 'seen' in message
+                if not resume and message.get('seen', copies) < copies:
+                    # This crossed a copy made here. The copy wins on both
+                    # sides; the host already has its number.
                     emit({'ack': serial})
-                    del pending[serial]
+                    continue
+                payload = {key: value for key, value in message.items() if key in ('text', 'png', 'files')}
+                # A display that starts later does not get content that was
+                # only compared.
+                last = payload if not resume or 'fill' in resume else {}
+                initialized = True
+                registry.adopt(payload.get('files', []), session)
+                give(serial, payload, workers, resume)
             for name, (process, connection) in list(workers.items()):
-                while connection.poll():
+                while workers.get(name) == (process, connection):
                     try:
+                        if not connection.poll():
+                            break
                         message = connection.recv()
                     except (EOFError, OSError):
                         remove_worker(name)
@@ -760,34 +887,27 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                         current_files[name] = message['clipboard_files']
                         cleanup_needed = True
                         continue
-                    if 'error' in message and message.get('serial', 0) > 0:
-                        # This display cannot take host content. The host is
-                        # told once; another display's later answer is moot.
-                        if pending.pop(message['serial'], None) is not None:
-                            cleanup_needed = True
-                            emit(message)
+                    serial = message.get('ack', message.get('serial'))
+                    if serial is not None:
+                        entry = pending.get(serial)
+                        if entry:
+                            # A display that cannot take host content ends it:
+                            # the host is told once, and another display's
+                            # answer is moot. A copy made here still counts
+                            # when another display cannot take it.
+                            if 'error' in message and entry['acknowledge']:
+                                entry['acknowledge'] = False
+                                emit(message)
+                            entry['targets'].discard(name)
+                            settle(serial)
                         continue
-                    if 'error' in message and message.get('serial', 0) < 0:
-                        # A copy from one display that another cannot take
-                        # still goes to the host.
-                        message = {'ack': message['serial']}
-                    if 'ack' in message:
-                        serial = message['ack']
-                        if serial in pending:
-                            pending[serial]['targets'].discard(name)
-                            if not pending[serial]['targets']:
-                                outgoing = pending[serial]['message']
-                                if outgoing is None:
-                                    emit({'ack': serial})
-                                elif {key: value for key, value in outgoing.items() if key in ('text','png','files')} == last:
-                                    emit(outgoing)
-                                else:
-                                    registry.retire(outgoing.get('files', []))
-                                    cleanup_needed = True
-                                del pending[serial]
-                        continue
+                    # A display takes content that it has not answered yet
+                    # after making this copy. So it gets the copy back, and a
+                    # copy that cannot be shared is gone.
+                    behind = any(entry['replaces'] and name in entry['targets'] for entry in pending.values())
                     if message.get('error'):
-                        emit(message)
+                        if initialized and not behind:
+                            unshareable(message['error'])
                         continue
                     payload = {key: value for key, value in message.items() if key in ('text', 'png', 'files')}
                     if not initialized or payload == last:
@@ -798,18 +918,17 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                                 payload = {'files': materialize(payload['files'], 'cage-browser' if name == ':77' else 'cage', session)}
                             message = {**payload, 'source': 'cage'}
                         except (ValueError, OSError, tarfile.TarError):
-                            emit({'error': '剪贴板文件无法共享，请检查文件是否仍存在及读取权限。'})
+                            if not behind:
+                                unshareable('剪贴板文件无法共享，请检查文件是否仍存在及读取权限。')
                             continue
                     last = payload
-                    internal_serial -= 1
-                    targets = set(workers) if 'files' in payload else set(workers) - {name}
-                    pending[internal_serial] = {'targets': targets, 'message': message, 'files': payload.get('files', [])}
-                    for other, (_, sibling) in workers.items():
-                        if other in targets:
-                            sibling.send({**payload, 'serial': internal_serial})
-                    if not targets:
+                    copies += 1
+                    message['copy'] = copies
+                    if numbered:
                         emit(message)
-                        del pending[internal_serial]
+                    internal_serial -= 1
+                    give(internal_serial, payload, set(workers) if 'files' in payload or behind else set(workers) - {name},
+                         held=None if numbered else message)
             if workers and all(name in current_files for name in workers) and (cleanup_needed or (cache_retry and time.monotonic() >= next_cache_check)):
                 try:
                     cache_retry = registry.collect(referenced_files(), session)
