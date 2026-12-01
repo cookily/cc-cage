@@ -14,9 +14,32 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const connectionHeader = "X-Cage-Connection"
+
+// gatewayRefusal is a reply the gateway does not pass on.
+type gatewayRefusal string
+
+func (e gatewayRefusal) Error() string { return string(e) }
+
+// gatewayFailure is the reply when a request could not be forwarded. A reply
+// that takes too long is not a lost connection: the page names the operation
+// and this reason for a 504 (error-message.mjs, httpErrorMessage). This
+// computer's own backend is never a remote connection.
+func gatewayFailure(remote bool, err error) (string, int) {
+	var refused gatewayRefusal
+	switch {
+	case errors.As(err, &refused):
+		return "后台返回的内容无效；请重新连接，仍出现时导出诊断包", http.StatusBadGateway
+	case usererror.TimedOut(err):
+		return "The backend did not answer in time.", http.StatusGatewayTimeout
+	case remote:
+		return "远程连接已中断；已提交的操作请重连后核对", http.StatusBadGateway
+	}
+	return "与本机后台的连接已中断；已提交的操作请核对后再试", http.StatusBadGateway
+}
 
 type remoteGateway struct {
 	mu             sync.Mutex
@@ -357,7 +380,7 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 				return s.addDesktopDiagnosticResponse(response)
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {
-				return errors.New("remote redirects are refused")
+				return gatewayRefusal("remote redirects are refused")
 			}
 			if downloadID := strings.TrimSuffix(strings.TrimPrefix(response.Request.URL.Path, "/api/browser/files/downloads/"), "/content"); strings.HasSuffix(response.Request.URL.Path, "/content") && browserFileID.MatchString(downloadID) {
 				name := "download"
@@ -372,18 +395,18 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 			if response.StatusCode != http.StatusSwitchingProtocols && response.StatusCode != http.StatusNoContent {
 				contentType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 				if err != nil {
-					return errors.New("remote response has no supported content type")
+					return gatewayRefusal("remote response has no supported content type")
 				}
 				switch contentType {
 				case "application/json", "text/plain", "text/event-stream", "application/octet-stream", "application/zip", "image/png", "image/jpeg", "image/webp":
 				case "image/svg+xml":
 					if r.Method != http.MethodGet || r.URL.Path != hostPluginIconPath || response.StatusCode != http.StatusOK {
-						return errors.New("remote SVG is only allowed for plugin icons")
+						return gatewayRefusal("remote SVG is only allowed for plugin icons")
 					}
 					// The gateway strips upstream policies. Apply our own sandbox to the icon.
 					response.Header.Set("Content-Security-Policy", hostPluginIconCSP)
 				default:
-					return errors.New("remote active content is refused")
+					return gatewayRefusal("remote active content is refused")
 				}
 			}
 			return nil
@@ -395,7 +418,8 @@ func (s *Server) routeRemote(w http.ResponseWriter, r *http.Request) bool {
 				http.Error(w, merge.Error(), http.StatusInternalServerError)
 				return
 			}
-			http.Error(w, "远程连接已中断；已提交的操作请重连后核对", http.StatusBadGateway)
+			message, status := gatewayFailure(remote, err)
+			http.Error(w, message, status)
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))

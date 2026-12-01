@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 )
 
 func TestRemoteHostManagementKeepsLocalSessionAndOriginBoundary(t *testing.T) {
@@ -78,6 +81,45 @@ func TestDesktopGatewayForwardsOnlySandboxedPluginSVGIcons(t *testing.T) {
 		if response := gatewayRequest(s, path, generation); response.Code != http.StatusBadGateway {
 			t.Errorf("unexpected active content reached the client for %s: %d", path, response.Code)
 		}
+	}
+}
+
+// This computer's backend took too long, or stopped: neither is a lost remote
+// connection. The page names the operation and the reason for a 504 itself.
+func TestGatewayNamesWhyTheLocalBackendFailed(t *testing.T) {
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		connection, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			connection.Close()
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { close(release) })
+	upstream.Client().Transport.(*http.Transport).ResponseHeaderTimeout = 100 * time.Millisecond
+	s := testServer(t)
+	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
+	t.Cleanup(s.remote.close)
+	d := s.remote.desktop
+	generation := chooseLocal(t, d, d.context().ConnectionID)
+
+	slow := gatewayRequest(s, "/api/status", generation)
+	if slow.Code != http.StatusGatewayTimeout || strings.IndexFunc(slow.Body.String(), func(r rune) bool { return unicode.Is(unicode.Han, r) }) >= 0 {
+		t.Errorf("slow reply: %d %s", slow.Code, slow.Body.String())
+	}
+	stopped := gatewayRequest(s, "/api/projects", generation)
+	if stopped.Code != http.StatusBadGateway || strings.Contains(stopped.Body.String(), "远程") || !strings.Contains(stopped.Body.String(), "与本机后台的连接已中断") {
+		t.Errorf("closed connection: %d %s", stopped.Code, stopped.Body.String())
+	}
+	if message, status := gatewayFailure(true, io.ErrUnexpectedEOF); status != http.StatusBadGateway || !strings.Contains(message, "远程连接已中断") {
+		t.Errorf("remote: %d %s", status, message)
 	}
 }
 

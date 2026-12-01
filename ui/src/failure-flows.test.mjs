@@ -126,8 +126,7 @@ function ferryBackend({ vmRunning = false, known = {} } = {}) {
   const api = async (path, body) => {
     if (path === "/proxy") return proxy;
     if (path === "/ferry") return { source: "f", exits: [{ name: "🇦🇺 AU", region: "AU" }], ...known };
-    if (path === "/proxy/delay" && body.node_ids) return { results: [{ node_id: "au", delay: 80 }, { node_id: "jp", delay: 120 }] };
-    if (path === "/proxy/delay") return { delay: 200 };
+    if (path === "/proxy/delay") return { delay: { au: 80, jp: 120 }[body.node_id] || 200 };
     if (path === "/status") return { job: last, vm_running: vmRunning, ready: false };
     if (path === "/proxy/refresh" || path === "/proxy/route" || path === "/start" || path === "/safety/check") {
       posted.push([path, body]);

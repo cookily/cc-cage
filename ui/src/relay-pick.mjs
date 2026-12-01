@@ -41,6 +41,19 @@ export function regionDistance(a, b) {
   return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
 
+// nearestFirst orders nodes for a test that may end before all of them are
+// measured: the ones in an exit's region, then the nearest region's, taking
+// turns between the exits' regions. The order is kept otherwise.
+export function nearestFirst(regions, nodes) {
+  const lists = [...new Set((regions || []).filter(Boolean))].map((region) => nodes
+    .map((node, i) => ({ node, i, far: regionDistance(region, regionOf(node.name)) }))
+    .sort((a, b) => (a.far === b.far ? a.i - b.i : a.far < b.far ? -1 : 1)));
+  if (!lists.length) return [...nodes];
+  const ordered = new Set();
+  for (let i = 0; i < nodes.length; i++) for (const list of lists) ordered.add(list[i].node);
+  return [...ordered];
+}
+
 // The relay in front of an exit: the fastest working candidate in the exit's
 // region (sameRegion). Without one, the nearest region's fastest working
 // candidate (2026-11-30: the fastest from this computer anywhere ignored the

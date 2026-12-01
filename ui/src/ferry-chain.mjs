@@ -1,4 +1,5 @@
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { loadNodes, measureNodes } from "./node-delays.mjs";
+import { exitRegion, nearestFirst, pickRelay } from "./relay-pick.mjs";
 import { hopsFromProxy } from "./relay-group.mjs";
 
 // ferryUsageExpired: the subscription's Subscription-Userinfo expire is past.
@@ -58,6 +59,21 @@ export function chainCandidates({ exits, candidates, results, maxRelays = 3, max
     }
   }
   return pairs;
+}
+
+const exitRegions = (exits) => exits.map(({ node, info }) => exitRegion(info || { name: node.name }));
+
+// The first run measures the relays before it knows the exits, and stops soon
+// after one works. measureNearExits then measures the others for at most this
+// long, the ones nearest to the exits first, and returns all the results.
+const NEAR_LIMIT_MS = 10_000;
+export async function measureNearExits(api, { exits, candidates, results }) {
+  const measured = new Set(results.map((result) => result.node_id));
+  const others = (candidates || []).filter((node) => !node.blocked_reason && !measured.has(node.id));
+  if (!others.length) return results;
+  const ids = nearestFirst(exitRegions(exits), others).map((node) => node.id);
+  const more = await measureNodes(api, ids, { limit: NEAR_LIMIT_MS });
+  return [...results, ...more.results];
 }
 
 // routeIs: the applied route is exactly relay → exit.
@@ -127,15 +143,16 @@ export async function restoreFerryChain(api, runJob) {
   const relaySource = sources.find((source) => source.name === RELAY_SOURCE && source.remote) || null;
   const ferrySource = sources.find((source) => source.id && source.id === known?.source) || sources.find((source) => source.name === "Ferry" && source.remote) || null;
   if (!ferrySource) throw new Error("Ferry 账号没有可用出口");
-  const ids = (relaySource?.nodes || []).filter((node) => !node.blocked_reason).map((node) => node.id).slice(0, 300);
-  if (!ids.length) throw new Error("前置订阅没有可用节点");
-  // Measuring needs the core: apply a relay node first when it is stopped.
-  if (!proxy.running) await runJob("select", { node_id: ids[0] });
-  const measured = await api("/proxy/delay", { node_ids: ids });
+  const relays = (relaySource?.nodes || []).filter((node) => !node.blocked_reason);
+  if (!relays.length) throw new Error("前置订阅没有可用节点");
   const exitNode = ferrySource.nodes.find((node) => node.id === proxy.selected) || null;
   const exits = orderedExits(ferrySource.nodes, known?.exits || [], exitNode);
   if (!exits.length) throw new Error("Ferry 账号没有可用出口");
-  const pairs = chainCandidates({ exits, candidates: relaySource.nodes, results: measured.results || [] });
+  const ids = nearestFirst(exitRegions(exits), relays).map((node) => node.id).slice(0, 300);
+  // Measuring needs the core: apply a relay node first when it is stopped.
+  if (!proxy.running) await loadNodes(api, runJob, ids[0]);
+  const measured = await measureNodes(api, ids);
+  const pairs = chainCandidates({ exits, candidates: relaySource.nodes, results: measured.results });
   if (!pairs.length) throw new Error("前置订阅没有可用节点");
   const chosen = await applyWorkingChain({
     pairs,

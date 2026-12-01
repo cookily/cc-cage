@@ -24,7 +24,8 @@ import { ActionButton, useAction, usePhase } from "./action-button";
 import { SafetyMessage } from "./safety-message";
 import { isLocalListener } from "./proxy-server.mjs";
 import { groupNodesByRegion, regionLabel } from "./proxy-region.mjs";
-import { exitRegion, pickRelay } from "./relay-pick.mjs";
+import { measureNodes } from "./node-delays.mjs";
+import { exitRegion, nearestFirst, pickRelay } from "./relay-pick.mjs";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
 import { LocalConfigImport } from "./local-config-import";
 import { FerryImport } from "./ferry-import.jsx";
@@ -394,16 +395,18 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onTool, o
     setError("");
     setNotice("");
     try {
-      const measured = await api("/proxy/delay", { node_ids: candidates.map((n) => n.id).slice(0, 300) });
-      const results = measured.results || [];
-      for (const result of results) {
-        if (result.delay > 0) {
-          delete delayReasons.current[result.node_id];
-          delayTargets.current[result.node_id] = result.target;
-        } else if (result.error) delayReasons.current[result.node_id] = result.error;
-      }
-      if (alive.current) setDelays((old) => ({ ...old, ...Object.fromEntries(results.map((r) => [r.node_id, r.delay > 0 ? `${r.delay} ms` : "不可用 / 未载入"])) }));
-      const pick = pickRelay({ region: exitRegion({ name: exitNode.name }), candidates, results });
+      const region = exitRegion({ name: exitNode.name });
+      const { results } = await measureNodes(api, nearestFirst([region], candidates).map((n) => n.id).slice(0, 300), {
+        alive: () => alive.current,
+        onResult: (result) => {
+          if (result.delay > 0) {
+            delete delayReasons.current[result.node_id];
+            delayTargets.current[result.node_id] = result.target;
+          } else delayReasons.current[result.node_id] = result.error;
+          if (alive.current) setDelays((old) => ({ ...old, [result.node_id]: result.delay > 0 ? `${result.delay} ms` : "不可用 / 未载入" }));
+        },
+      });
+      const pick = pickRelay({ region, candidates, results });
       if (!pick) { setError(tr("前置订阅没有可用节点")); return; }
       if (alive.current) {
         setRouteDraft([pick.node.id, exitId]);

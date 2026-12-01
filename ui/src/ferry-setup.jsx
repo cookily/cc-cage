@@ -4,7 +4,8 @@ import { api } from "./api";
 import { CageLogo } from "./cage-logo.jsx";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
-import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, orderedExits, routeIs } from "./ferry-chain.mjs";
+import { RELAY_SOURCE, applyWorkingChain, chainCandidates, chooseFerryManual, measureNearExits, orderedExits, routeIs } from "./ferry-chain.mjs";
+import { loadNodes, measureNodes } from "./node-delays.mjs";
 import { ferryOwnLink } from "./ferry-link.mjs";
 import { regionLabel } from "./proxy-region.mjs";
 import { FERRY_SERVER } from "./ferry-preset.mjs";
@@ -325,12 +326,12 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
     connect: async (ctx) => {
       const ids = ctx.relaySource.nodes.filter((n) => !n.blocked_reason).map((n) => n.id).slice(0, 300);
       if (!ids.length) throw new Error(tr("前置订阅没有可用节点"));
-      // The core runs once a route is applied: apply one node, then measure them all.
-      await proxyJob("select", { node_id: ids[0] });
-      const measured = await api("/proxy/delay", { node_ids: ids });
-      ctx.relayResults = measured.results || [];
+      // The core runs once a route is applied: apply one node, then measure them.
+      const works = await loadNodes(api, proxyJob, ids[0]);
+      const measured = await measureNodes(api, ids);
+      ctx.relayResults = measured.results;
       if (!measured.best) throw new Error(tr("前置订阅没有可用节点"));
-      if (measured.best !== ids[0]) await proxyJob("select", { node_id: measured.best });
+      if (measured.best !== ids[0] || !works) await proxyJob("select", { node_id: measured.best });
     },
     ferry: async (ctx) => {
       // The Ferry sign-in only: an account made before keeps its own password.
@@ -381,6 +382,7 @@ export function FerrySetup({ account, act, rememberLogin, waitRecovery, onBack, 
       // the nearest regions' fastest whole chain.
       const exits = orderedExits(ctx.ferrySource.nodes, ctx.exits);
       if (!exits.length) throw new Error(tr("Ferry 账号没有可用出口"));
+      ctx.relayResults = await measureNearExits(api, { exits, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
       const pairs = chainCandidates({ exits, candidates: ctx.relaySource.nodes, results: ctx.relayResults });
       if (!pairs.length) throw new Error(tr("前置订阅没有可用节点"));
       const chosen = await applyWorkingChain({

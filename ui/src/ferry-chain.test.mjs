@@ -141,9 +141,10 @@ test("restoreFerryChain keeps the first pair that answers, the exit in use first
   const api = async (path, body) => {
     if (path === "/proxy") return proxy;
     if (path === "/ferry") return { source: "f", exits: ferryExits };
-    if (path === "/proxy/delay" && body.node_ids) return { results };
     if (path === "/proxy/delay") {
-      if (body.node_id === "vless") throw new Error("测速失败：连接节点或前置失败");
+      const relay = results.find((r) => r.node_id === body.node_id);
+      if (relay?.delay) return relay;
+      if (relay || body.node_id === "vless") throw Object.assign(new Error("测速失败：连接节点或前置失败"), { status: 400 });
       return { delay: 300 };
     }
     throw new Error(path);
@@ -154,7 +155,7 @@ test("restoreFerryChain keeps the first pair that answers, the exit in use first
 
   // Nothing answers: the best relay alone keeps the network, and it says so.
   jobs.length = 0;
-  const dead = async (path, body) => (path === "/proxy/delay" && body.node_id ? Promise.reject(new Error("x")) : api(path, body));
+  const dead = async (path, body) => (path === "/proxy/delay" && ferryNodes.some((node) => node.id === body.node_id) ? Promise.reject(new Error("x")) : api(path, body));
   await assert.rejects(restoreFerryChain(dead, async (action, input) => { jobs.push([action, ...(input.node_ids || [input.node_id])].join(" ")); }), /前置节点都连不上 Ferry 出口（试了 6 个组合）/);
   assert.equal(jobs.at(-1), "select au");
 });
