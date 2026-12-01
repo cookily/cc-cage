@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -627,6 +628,19 @@ class ChannelTests(unittest.TestCase):
                 channel.running_sessions(config)
             self.assertEqual(run.call_args.args[0], ["claude", "agents", "--json"])
 
+    def test_a_check_never_waits_for_a_sudo_it_cannot_stop(self):
+        # After its timeout subprocess.run also waits for the process to end.
+        release = threading.Event()
+        self.addCleanup(release.set)
+        def stuck(*_, **__):
+            release.wait(20)
+            return subprocess.CompletedProcess([], 0, "[]", "")
+        with patch.object(channel.subprocess, "run", side_effect=stuck), patch.object(channel, "CHECK_MARGIN", 0):
+            started = time.monotonic()
+            with self.assertRaises(ValueError):
+                channel.running_sessions("", 1)
+            self.assertLess(time.monotonic() - started, 5)
+
     def test_polls_start_the_cli_only_for_a_registration_that_may_run(self):
         config = self.home / ".claude"
         sessions = config / "sessions"
@@ -675,13 +689,30 @@ class ChannelTests(unittest.TestCase):
             found = {item["cli_id"]: item for item in channel.discover(request)}
             self.assertEqual(set(found), set(sessions.values()))
             # Its live registration still shows; only deciding needs the CLI.
-            self.assertTrue(all(item["running"] for item in found.values()))
+            self.assertTrue(all(item["running"] and not item["unverified"] for item in found.values()))
             self.assertEqual(calls.call_count, 2)
             with self.assertRaises(ValueError):
                 channel.active_sessions(sessions[str(other)], str(other))
-            # With the request's time used up, nothing else starts.
+            # A session without one is unverified in that account, also while
+            # the listing is reused, and has ended in the other.
+            ended = {}
+            for config in (self.home / ".claude", other):
+                ended[str(config)] = str(uuid.uuid4())
+                path = config / "projects/project" / (ended[str(config)] + ".jsonl")
+                path.write_text(json.dumps({"cwd": self.project, "uuid": str(uuid.uuid4()), "type": "user", "message": {"content": "hi"}}) + "\n")
+            for _ in range(2):
+                found = {item["cli_id"]: item for item in channel.discover(request)}
+                self.assertTrue(found[ended[str(other)]]["unverified"])
+                self.assertFalse(found[ended[str(other)]]["running"])
+                self.assertFalse(found[ended[str(self.home / ".claude")]]["unverified"])
+            self.assertEqual(calls.call_count, 3)
+            # With the request's time used up, nothing else starts, and only
+            # what is registered counts.
             with patch.object(channel, "DISCOVER_LIMIT", 0):
-                self.assertEqual(len(channel.discover({**request, "fresh": True})), 2)
+                found = {item["cli_id"]: item for item in channel.discover({**request, "fresh": True})}
+                self.assertEqual(len(found), 4)
+                self.assertTrue(all(found[session]["unverified"] for session in ended.values()))
+                self.assertFalse(any(found[session]["unverified"] for session in sessions.values()))
             self.assertEqual(calls.call_count, 3)
 
     def test_an_unreadable_registration_folder_asks_the_cli(self):

@@ -35,6 +35,7 @@ type mobileSummary struct {
 	Active        bool      `json:"active"`
 	Running       bool      `json:"running"`
 	Paused        bool      `json:"paused,omitempty"`
+	Unverified    bool      `json:"unverified,omitempty"`
 	ClaudeDesktop bool      `json:"claude_desktop,omitempty"`
 	MetadataSet   bool      `json:"metadata_set"`
 	Deleted       bool      `json:"deleted,omitempty"`
@@ -138,6 +139,8 @@ type mobileCLIStore struct {
 	catalog    map[string]mobileSummary
 	running    map[string]bool // Fresh guest process observation, never restored from disk.
 	desktop    map[string]bool // Claude Desktop ownership from the same live observation.
+	unverified map[string]bool // Conversations it could not check, unless running says they run.
+	unchecked  map[string]bool // The projects of all such conversations, listed or not.
 	generation string
 }
 
@@ -279,6 +282,7 @@ func (m *mobileCLIStore) summaries(profile string, granted map[string]bool, arch
 		}
 		summary.Running = m.running[id]
 		summary.Paused = summary.Running && summary.Paused && !summary.Archived
+		summary.Unverified = !summary.Running && !summary.Active && m.unverified[id]
 		summary.ClaudeDesktop = summary.Running && m.desktop[id]
 		if granted[summary.Workspace] && !summary.Deleted && summary.Archived == archived {
 			if summary.CustomTitle != "" {

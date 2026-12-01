@@ -114,6 +114,7 @@ type Server struct {
 	mobileCLI                                        mobileCLIStore
 	conversationMu                                   sync.Mutex
 	conversationDiscovered                           conversationDiscovery       // guarded by conversationMu
+	conversationUnchecked                            string                      // accounts that could not be checked; guarded by conversationMu
 	conversationViews                                map[string]conversationView // guarded by conversationMu
 	conversationGeneration                           atomic.Uint64
 	historySyncing                                   atomic.Bool              // one background shared-history sync at a time

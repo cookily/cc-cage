@@ -138,7 +138,10 @@ func (s *Server) checkProjectFoldersIdle(ctx context.Context, folders []string, 
 		if err == nil {
 			err = s.discoverTerminalConversations(ctx, projects)
 		}
-		if err != nil {
+		s.mobileCLI.mu.Lock()
+		unchecked := slices.ContainsFunc(folders, func(folder string) bool { return s.mobileCLI.unchecked[folder] })
+		s.mobileCLI.mu.Unlock()
+		if err != nil || unchecked {
 			return errors.New("暂时无法核对运行中的会话。请恢复会话连接，或保存工作并停止环境后再移除项目。")
 		}
 	}

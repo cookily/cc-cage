@@ -229,6 +229,13 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 		if err != nil {
 			return claudeSelection{}, err
 		}
+		// It may run as a copy that could not be checked: picking another
+		// would use the wrong account, or run it twice.
+		for _, h := range copies {
+			if h.CLIID == latest.CLIID && h.Unverified {
+				return claudeSelection{}, errResumeUnverified
+			}
+		}
 		pick := resumeCopy(copies, *latest, known[latest.CLIID], list)
 		a, _ := matchDiscoveredAccount(list, pick.Config)
 		if a.ID != "" {
@@ -246,6 +253,8 @@ func (s *Server) hostCLIHistoryAccount(ctx context.Context, args []string, proje
 	}
 	return s.cliDefaultAccount(project)
 }
+
+var errResumeUnverified = errors.New("接回会话失败，原因是无法确认它是否正在运行。解决建议：稍后重试；仍失败时重启环境。")
 
 // resumeCopy picks the copy of the latest matching conversation whose
 // account resumes it. The shared history shows one conversation under

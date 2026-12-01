@@ -48,13 +48,15 @@ def native_sessions(config):
             continue
 
 
+def default_config(config):
+    return config == (Path.home() / ".claude").resolve()
+
+
 def local_entry(config, cwd):
-    path = config / ".claude.json"
+    # Claude keeps this file beside its default folder, not in it.
+    path = (Path.home() if default_config(config) else config) / ".claude.json"
     if not path.exists():
-        if config == (Path.home() / ".claude").resolve():
-            path = Path.home() / ".claude.json"
-        if not path.exists():
-            return None
+        return None
     data = read(path, 16 << 20)
     if NAME in (data.get("mcpServers") or {}):
         return False
@@ -92,6 +94,9 @@ def register(config, cwd, grant, offline):
     cli = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
     env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config), "DISABLE_AUTOUPDATER": "1",
            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    if default_config(config):
+        # Named explicitly, Claude would use ~/.claude/.claude.json (#662).
+        del env["CLAUDE_CONFIG_DIR"]
     # sudo keeps little of the environment, and root may not open the project:
     # only the CLI, as its own user, goes there.
     kept = ("PATH", "LANG", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")

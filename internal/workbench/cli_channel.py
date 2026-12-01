@@ -5,6 +5,7 @@ import json
 import mmap
 import os
 from pathlib import Path
+import queue
 import re
 import runpy
 import shlex
@@ -576,30 +577,37 @@ DISCOVER_LIMIT = 9
 
 
 def running_sessions_cached(config, fresh=False, limit=POLL_LIMIT):
-    """For the session list and views only, which ask every few seconds;
-    fresh asks the CLI itself. One account that cannot be checked must not
-    fail the whole list, so its registrations are shown instead. Checks that
-    decide something (resuming, a handoff, an account switch, a purge) call
-    running_sessions, which fails."""
+    return observe_sessions(config, fresh, limit)[0]
+
+
+def observe_sessions(config, fresh=False, limit=POLL_LIMIT):
+    """The running sessions, and whether the CLI could list them. For the
+    session list and views, which ask every few seconds; fresh asks the CLI
+    itself. One account that cannot be checked must not fail the whole list,
+    so its registrations are returned instead. They say what runs, never what
+    does not: the list marks the account's other sessions as unverified.
+    Checks on one session (resuming, a handoff, an account switch, a purge)
+    call running_sessions, which fails."""
     sig = session_registrations(config)
     # Nothing registered still runs: the CLI need not start to say so. It is
     # not known to register every session, so this is for showing only.
     if sig is not None and not fresh and not any(may_be_running(entry[0]) for entry in sig):
-        return []
+        return [], True
     path = cache_path("agents", config)
     cached = {} if fresh or sig is None else read_cache(path)
-    rows, at = cached.get("rows"), cached.get("at")
+    rows, at, known = cached.get("rows"), cached.get("at"), cached.get("known") is not False
     if fresh or cached.get("signature") != sig or not (isinstance(at, (int, float)) and 0 <= time.time() - at < AGENTS_REFRESH) or not isinstance(rows, list):
+        known = True
         try:
             rows = running_sessions(config, limit)
         except ValueError:
-            rows = registered_sessions(config)
+            rows, known = registered_sessions(config), False
         if sig is not None:
             try:
-                save(path, {"signature": sig, "at": time.time(), "rows": rows})
+                save(path, {"signature": sig, "at": time.time(), "rows": rows, "known": known})
             except OSError:
                 pass
-    return [row for row in rows if isinstance(row, dict) and live(row.get("pid"))]
+    return [row for row in rows if isinstance(row, dict) and live(row.get("pid"))], known
 
 
 def locate(request):
@@ -631,17 +639,16 @@ def discover(request):
             configs.add(state["config"])
     for config_name in configs:
         config = Path(config_name)
-        running = None
-        def observed_running():
-            nonlocal running
-            if running is None:
-                limit = min(POLL_LIMIT, int(deadline - time.monotonic()))
-                running = (running_sessions_cached(config_name, fresh=bool(request.get("fresh")), limit=limit)
-                           if limit > 0 else registered_sessions(config_name))
-            return running
+        observed = None
         def process_state(session_id):
-            rows = [row for row in observed_running() if row.get("sessionId") == session_id]
-            return {"running": bool(rows), "paused": any_paused(rows), "claude_desktop": any(
+            nonlocal observed
+            if observed is None:
+                limit = min(POLL_LIMIT, int(deadline - time.monotonic()))
+                observed = (observe_sessions(config_name, fresh=bool(request.get("fresh")), limit=limit)
+                            if limit > 0 else (registered_sessions(config_name), False))
+            running, known = observed
+            rows = [row for row in running if row.get("sessionId") == session_id]
+            return {"running": bool(rows), "unverified": not rows and not known, "paused": any_paused(rows), "claude_desktop": any(
                 session_entrypoint(row, config) in ("claude-desktop", "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop")
                 for row in rows)}
         summary_path = cache_path("summaries", config_name)
@@ -679,7 +686,8 @@ def discover(request):
             external = os.name != "nt" and status == "exited" and process["running"]
             sessions.append({"cli_id": session_id, "config": config_name, "connection": "" if external else connection, "external_running": external,
                              "workspace": workspace, "title": title or "Claude Code", "updated_at": info.st_mtime,
-                             "running": process["running"] or status != "exited", "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"],
+                             "running": process["running"] or status != "exited", "unverified": process["unverified"] and status == "exited",
+                             "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"],
                              "active": bool(status == "running" and (state.get("busy") or state.get("approvals")))})
             found.add(session_id)
         stale = set(summaries) - current
@@ -700,6 +708,7 @@ def discover(request):
             if os.name != "nt" and process["running"] and (not item["running"] or item["external_running"]):
                 item.update(connection="", external_running=True, paused=process["paused"])
             item["running"] = item["running"] or process["running"]
+            item["unverified"] = process["unverified"] and not item["running"]
             item["claude_desktop"] = process["claude_desktop"]
             item.pop("turns")
             sessions.append(item)
@@ -853,6 +862,31 @@ done
 script=$ROUTE_COMMAND; unset ROUTE_COMMAND SUDO_COMMAND SUDO_UID SUDO_GID SUDO_USER; exec /bin/bash -c "$script"'"""
 
 
+# How much longer than the CLI's own limit a check waits: it also covers a
+# process the CLI left holding its output.
+CHECK_MARGIN = 3
+
+
+def run_check(command, env, limit):
+    """subprocess.run, but for at most limit seconds in all. After its
+    timeout, run also waits for the process to end, and sudo is root's: this
+    helper may not be able to stop it."""
+    result = queue.Queue()
+    def work():
+        try:
+            result.put(subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            result.put(error)
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        found = result.get(timeout=limit + 1)
+    except queue.Empty:
+        raise subprocess.TimeoutExpired(command, limit) from None
+    if isinstance(found, Exception):
+        raise found
+    return found
+
+
 def claude_agents(config="", limit=8):
     """`claude agents --json`, the CLI's list of sessions on this machine.
 
@@ -880,10 +914,8 @@ def claude_agents(config="", limit=8):
         env["ROUTE_COMMAND"] = exports + "exec timeout -k 1 %d " % limit + " ".join(command)
         command = ["/bin/bash", "--noprofile", "--norc", "-c", OFFLINE]
     try:
-        # Longer than the inner limit, which also covers a process the CLI
-        # left holding its output.
-        return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit + 3)
-    except (OSError, subprocess.SubprocessError) as error:
+        return run_check(command, env, limit + CHECK_MARGIN)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ValueError("无法检查原会话是否仍在运行") from error
 
 

@@ -805,6 +805,8 @@
   "打开 {0}": "Open {0}",
   "打开 {0} 的编辑器": "Open editor for {0}",
   "打开「订阅」→「添加来源」，填写来源名称，再选择一种方式：": "Open \"Subscriptions\" → \"Add source\", enter a source name, then choose a method:",
+  "打开会话失败，原因是它的 Claude 账号已删除（历史已保留）。解决建议：用现有账号新建会话。": "Couldn't open the session: its Claude account was deleted (its history is kept). Suggestion: start a new session with an existing account.",
+  "接回会话失败，原因是无法确认它是否正在运行。解决建议：稍后重试；仍失败时重启环境。": "Couldn't resume the session: it's unclear whether it's still running. Suggestion: try again later; if it still fails, restart the environment.",
   "打开会话超时，历史已保留。请重新打开；若仍失败，请在设置中导出诊断包。": "Opening the session timed out; history is kept. Open it again; if it still fails, export a diagnostics bundle in Settings.",
   "打开地址": "Open address",
   "打开扩展商店": "Open extension store",

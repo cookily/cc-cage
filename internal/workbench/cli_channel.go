@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,10 +157,13 @@ type terminalConversation struct {
 	Running             bool          `json:"running"`
 	Paused              bool          `json:"paused"`
 	ExternalRunning     bool          `json:"external_running"`
-	ClaudeDesktop       bool          `json:"claude_desktop"`
-	Active              bool          `json:"active"`
-	ConnectionNotice    string        `json:"connection_notice"`
-	HistoryTruncated    bool          `json:"history_truncated"`
+	// Unverified: the CLI could not say whether this one runs, and nothing
+	// else says it does. Never the same as not running.
+	Unverified       bool   `json:"unverified"`
+	ClaudeDesktop    bool   `json:"claude_desktop"`
+	Active           bool   `json:"active"`
+	ConnectionNotice string `json:"connection_notice"`
+	HistoryTruncated bool   `json:"history_truncated"`
 	// Token identifies the guest inputs of this view; Unchanged answers a
 	// request that already held the view for that token.
 	Token     string `json:"token"`
@@ -176,11 +180,12 @@ type conversationView struct {
 
 const conversationViewLimit = 32
 
-// cliChannelEnvironment tells the helper where account exits don't exist: it
-// then need not keep account checks off the network (claude_agents).
+// cliChannelEnvironment tells the helper whether account exits exist. Only
+// where they don't may it check accounts with the network (claude_agents), so
+// it is always said: a login shell's own setting must not decide it.
 func (s *Server) cliChannelEnvironment() string {
 	if s.accountDesktopsSupported() {
-		return ""
+		return "env ACCOUNT_EXITS=supported "
 	}
 	return "env ACCOUNT_EXITS=none "
 }
@@ -316,6 +321,44 @@ func matchDiscoveredAccount(list claudeAccountList, guestConfig string) (claudeS
 	return claudeSelection{GuestID: "default"}, ""
 }
 
+// deletedAccountConfig says config is the folder of an account that is gone.
+// Its login can still work, but nothing says any more which exit it uses.
+func deletedAccountConfig(list claudeAccountList, config string) bool {
+	selection, _ := matchDiscoveredAccount(list, config)
+	return selection.ID == "" && strings.Contains(strings.ReplaceAll(config, "\\", "/"), "/claude-accounts/")
+}
+
+var errConversationAccountDeleted = errors.New("打开会话失败，原因是它的 Claude 账号已删除（历史已保留）。解决建议：用现有账号新建会话。")
+
+// logUncheckedAccounts notes the accounts whose sessions the CLI could not
+// list, when they change. Called with conversationMu held.
+func (s *Server) logUncheckedAccounts(found []terminalConversation, list claudeAccountList) {
+	var accounts []string
+	for _, item := range found {
+		if !item.Unverified {
+			continue
+		}
+		name := "default"
+		if selection, _ := matchDiscoveredAccount(list, item.Config); selection.ID != "" {
+			name = shortAccountID(selection.ID)
+		}
+		if !slices.Contains(accounts, name) {
+			accounts = append(accounts, name)
+		}
+	}
+	slices.Sort(accounts)
+	unchecked := strings.Join(accounts, ", ")
+	if unchecked == s.conversationUnchecked {
+		return
+	}
+	s.conversationUnchecked = unchecked
+	if unchecked == "" {
+		diagnostics.Log("info", "sessions", "the running sessions of every account can be checked again")
+	} else {
+		diagnostics.Log("warn", "sessions", "the running sessions of these accounts could not be checked: "+unchecked)
+	}
+}
+
 func (s *Server) discoverTerminalConversations(ctx context.Context, paths []string) error {
 	return s.discoverConversations(ctx, paths, false)
 }
@@ -375,8 +418,16 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	}
 	running := map[string]bool{}
 	desktop := map[string]bool{}
+	unverified := map[string]bool{}
+	unchecked := map[string]bool{}
+	s.logUncheckedAccounts(found, list)
 	// The shared history shows a conversation under every account that
-	// mounts it; follow one copy per conversation.
+	// mounts it; follow one copy per conversation. It may still run as any
+	// copy that could not be checked.
+	uncheckedCopy := map[string]bool{}
+	for _, item := range found {
+		uncheckedCopy[item.CLIID] = uncheckedCopy[item.CLIID] || item.Unverified
+	}
 	found = dedupeDiscovered(found, known, list)
 	for _, item := range found {
 		var workspace, matched string
@@ -388,6 +439,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		if workspace == "" || !validCLIUUID(item.CLIID) {
 			continue
 		}
+		unchecked[workspace] = unchecked[workspace] || uncheckedCopy[item.CLIID]
 		record := known[item.CLIID]
 		if record != nil && record.CLIID != item.CLIID {
 			continue
@@ -448,10 +500,13 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		m.catalog[record.ID] = record.summary()
 		running[record.ID] = running[record.ID] || item.Running
 		desktop[record.ID] = desktop[record.ID] || item.Running && item.ClaudeDesktop
+		unverified[record.ID] = uncheckedCopy[item.CLIID]
 		known[record.CLIID] = record
 	}
 	m.running = running
 	m.desktop = desktop
+	m.unverified = unverified
+	m.unchecked = unchecked
 	completed = true
 	return nil
 }
@@ -723,6 +778,9 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	record, err := m.record(s.profile, id)
 	if err != nil {
 		return "", nil, err
+	}
+	if selection.ID == "" && deletedAccountConfig(list, record.GuestConfig) {
+		return "", nil, errConversationAccountDeleted
 	}
 	if selection.ID == "" && selection.Subject == "" {
 		selection.GuestID = ""

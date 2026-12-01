@@ -49,6 +49,30 @@ class DesktopConnectorTests(unittest.TestCase):
                 self.assertFalse(adapter.register(config,"/project",str(uuid.uuid4()),"offline script"))
                 run.assert_not_called()
 
+    def test_the_default_folder_uses_the_file_beside_it(self):
+        # Claude keeps ~/.claude.json there; with ~/.claude named explicitly
+        # it would use ~/.claude/.claude.json, which no session reads (#662).
+        with tempfile.TemporaryDirectory() as folder, patch.object(adapter, "ROOT", Path(folder) / "state"), \
+                patch.object(adapter.Path, "home", return_value=Path(folder).resolve()), \
+                patch.dict(adapter.os.environ, {"CLAUDE_CONFIG_DIR": "/inherited"}), \
+                patch.object(adapter.shutil, "which", return_value="/usr/bin/claude"):
+            (Path(folder) / "state").mkdir()
+            config, grant = Path(folder).resolve() / ".claude", str(uuid.uuid4())
+            config.mkdir()
+            args = ["-I", str(Path(adapter.__file__).resolve()), "serve", grant]
+            entry = {"projects": {"/project": {"mcpServers": {"codex": {"command": adapter.sys.executable, "args": args}}}}}
+            (config / ".claude.json").write_text(json.dumps(entry))
+            with patch.object(adapter.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertTrue(adapter.register(config, "/project", grant, "offline script"))
+                env = run.call_args.kwargs["env"]
+                self.assertNotIn("CLAUDE_CONFIG_DIR", env)
+                self.assertNotIn("CLAUDE_CONFIG_DIR", env["ROUTE_COMMAND"])
+                run.reset_mock()
+                (Path(folder) / ".claude.json").write_text(json.dumps(entry))
+                self.assertTrue(adapter.register(config, "/project", grant, "offline script"))
+                run.assert_not_called()
+
     def test_registering_runs_without_network_and_waits_after_a_failure(self):
         # `claude mcp add-json` contacts Anthropic with the account's login,
         # from outside the account's own exit.
