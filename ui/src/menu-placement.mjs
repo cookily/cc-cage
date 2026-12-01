@@ -41,9 +41,10 @@ export function useAnchoredPlacement(ref, anchor) {
 
 // What is about to open over the menus: "settings" or a "dialog". Menus are
 // above both, so they close first; a popup that asks for confirmation itself
-// stays under its dialog.
-export function closeMenus(opening) {
-  document.dispatchEvent(new CustomEvent("cage-close-menus", { detail: opening }));
+// stays under its dialog. The event comes from the dialog, so that a popup can
+// tell its own.
+export function closeMenus(opening, dialog = document) {
+  dialog.dispatchEvent(new CustomEvent("cage-close-menus", { detail: opening, bubbles: true }));
 }
 
 // Ctrl+W closes one layer. An open menu is above the page it was opened on, so

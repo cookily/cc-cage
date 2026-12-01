@@ -5,6 +5,8 @@ import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { cleanDisplayURL } from "./browser-omnibox.mjs";
 import { isMac } from "./platform.mjs";
+import { modalOpen } from "./modal";
+import { onCloseCommand, onCloseMenus } from "./menu-placement.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 
 function dayBucket(timestamp) {
@@ -76,16 +78,10 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
   stateRef.current = { open, saving, show, shortcuts, ready };
 
   useEffect(() => {
-    const onShow = () => stateRef.current.shortcuts && stateRef.current.ready && stateRef.current.show();
-    const onClose = () => {
-      if (!stateRef.current.saving) setOpen(false);
-    };
+    // The panel would be above a dialog that is open.
+    const onShow = () => stateRef.current.shortcuts && stateRef.current.ready && !modalOpen() && stateRef.current.show();
     document.addEventListener("cage-show-history", onShow);
-    document.addEventListener("cage-close-modal", onClose);
-    return () => {
-      document.removeEventListener("cage-show-history", onShow);
-      document.removeEventListener("cage-close-modal", onClose);
-    };
+    return () => document.removeEventListener("cage-show-history", onShow);
   }, []);
 
   useEffect(() => {
@@ -97,16 +93,30 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
   useEffect(() => {
     if (!open) return;
     searchRef.current?.focus();
+    const focusButton = () => (returnFocusRef?.current || triggerRef.current)?.focus();
+    let focusGiven = false;
     const onKey = (event) => {
-      if (event.key === "Escape" && !stateRef.current.saving) {
+      if (event.key === "Escape" && !event.defaultPrevented && !stateRef.current.saving) {
         event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
       }
     };
     document.addEventListener("keydown", onKey);
+    // A dialog or settings takes the focus from the button, to give it back
+    // there: not once it has it.
+    const stopListening = onCloseMenus(() => {
+      focusGiven = true;
+      focusButton();
+      setOpen(false);
+    });
+    // Ctrl+W closes one layer.
+    const stopCommand = onCloseCommand(() => { if (!stateRef.current.saving) setOpen(false); });
     return () => {
       document.removeEventListener("keydown", onKey);
-      (returnFocusRef?.current || triggerRef.current)?.focus();
+      stopListening();
+      stopCommand();
+      if (!focusGiven) focusButton();
     };
   }, [open, returnFocusRef]);
 

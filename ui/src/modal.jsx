@@ -44,10 +44,10 @@ export function Modal({ title, icon, children, onClose, wide = false, footer, an
     };
   }, [anchor]);
   useEffect(() => {
-    // Before reading the focus: an open menu gives it back to its button.
-    closeMenus("dialog");
-    const previous = anchor || document.activeElement;
     const current = panel.current;
+    // Before reading the focus: an open menu gives it back to its button.
+    closeMenus("dialog", current);
+    const previous = anchor || document.activeElement;
     const focusTarget =
       (current.contains(document.activeElement) ? document.activeElement : null) ||
       current.querySelector("[autofocus]:not([disabled])") ||
