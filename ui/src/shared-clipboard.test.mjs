@@ -37,9 +37,9 @@ test("web copy stops before key injection after its target changes", async () =>
   }));
   assert.equal(sent, false);
 });
-function fixture({ available = true, deferFiles = false, initial = { text: "host initial" }, readError = "" } = {}) {
+function fixture({ available = true, deferFiles = false, initial = { text: "host initial" }, readError = "", delayAcks = false } = {}) {
   const sent = [], writes = [], active = [], notices = [], released = [], reads = [], reports = [];
-  let revision = 1, content = initial, pauseRead, pauseWrite, nativeGeneration = 0, delayAcks = false, closes = 0, time = 0;
+  let revision = 1, content = initial, pauseRead, pauseWrite, pauseResult, writeError = "", nativeGeneration = 0, closes = 0, time = 0;
   const pendingAcks = [];
   const socket = { readyState: 1, send: text => {
     const value = JSON.parse(text);
@@ -65,20 +65,25 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
       if (action === "clipboardSyncWrite") {
         const generation = nativeGeneration;
         if (pauseWrite) await pauseWrite;
+        if (writeError) throw new Error(writeError);
         if (generation !== nativeGeneration || value.revision !== revision) return { superseded: true, revision };
         content = { ...value }; delete content.revision;
-        writes.push(content); return { revision: ++revision };
+        writes.push(content);
+        const written = { revision: ++revision };
+        if (pauseResult) await pauseResult;
+        return written;
       }
     },
   });
   socket.onopen();
   socket.onmessage({ data: JSON.stringify({ hello: { version: 1, os: "windows", session: "fixture-session", formats: ["text", "png", "files"], available } }) });
   return { socket, controller, sent, writes, active, notices, released, reads, reports, cancels: () => nativeGeneration,
-    closes: () => closes, failRead: text => { readError = text; }, wait: ms => { time += ms; },
-    host: value => { content = value; revision++; },
+    closes: () => closes, failRead: text => { readError = text; }, failWrite: text => { writeError = text; },
+    lock: text => { readError = text; writeError = text; }, wait: ms => { time += ms; },
+    host: value => { content = value; revision++; }, held: () => content,
     serial: () => pendingAcks.at(-1),
     guest: value => socket.onmessage({ data: JSON.stringify(value) }),
-    readDelay: value => { pauseRead = value; }, writeDelay: value => { pauseWrite = value; },
+    readDelay: value => { pauseRead = value; }, writeDelay: value => { pauseWrite = value; }, resultDelay: value => { pauseResult = value; },
     delayAcks: () => { delayAcks = true; },
     acknowledge: () => {
       assert.ok(pendingAcks.length, "a guest acknowledgement is pending");
@@ -339,7 +344,7 @@ test("a newer host copy still wins over a guest copy, also when it cannot be sha
   for (const [name, change] of [
     ["text", f => f.host({ text: "newer host copy" })],
     ["files", f => f.host({ files: "newer host files" })],
-    ["unreadable", f => { f.failRead("图片不能超过 20 MB"); f.host({ png: "newer host image" }); }],
+    ["too large", f => f.host({ text: "x".repeat(2 * 1024 * 1024 + 1) })],
   ]) {
     const f = fixture({ deferFiles: true, initial: { text: "" } });
     try {
@@ -348,6 +353,31 @@ test("a newer host copy still wins over a guest copy, also when it cannot be sha
       f.guest({ text: "guest copy" }); await settle(); await settle();
       assert.deepEqual(f.writes, [], name);
       assert.deepEqual(f.reports, ["clipboard: a newer host copy replaced a guest copy"], name);
+    } finally { f.controller.dispose(); }
+  }
+});
+
+// Until it can be read, nobody knows whether changed host content is a newer
+// copy or the same content written again.
+test("a guest copy waits while changed host content cannot be read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [content, writes, held] of [
+    [{ text: "host initial" }, [{ text: "guest copy" }], { text: "guest copy" }],
+    [{ text: "newer host copy" }, [], { text: "newer host copy" }],
+  ]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.lock("OpenClipboard failed"); f.host(content);
+      f.guest({ text: "guest copy" }); await settle(); await settle();
+      assert.deepEqual(f.writes, []);
+      assert.deepEqual(f.reports, []);
+      f.lock(""); f.wait(clipboardContentDelay(1));
+      await f.controller.poll(); await settle();
+      assert.deepEqual(f.writes, writes);
+      assert.deepEqual(f.held(), held);
+      assert.deepEqual(f.sent.at(-1), writes.length ? { text: "host initial" } : held);
+      assert.equal(f.reports.length, writes.length ? 0 : 1);
     } finally { f.controller.dispose(); }
   }
 });
@@ -636,5 +666,226 @@ test("external clipboard revision bumps with identical content or native unchang
     f.host({ unchanged: true });
     await f.controller.poll();
     assert.equal(f.sent.length, 1, "native unchanged marker must not send or fail");
+  } finally { f.controller.dispose(); }
+});
+
+// The guest takes text up to 2 MB and images up to 20 MB, and the relay
+// closes the connection for a message over 30 MiB. Such text was sent again
+// after every reconnect, so nothing was shared in either direction.
+test("host content over the guest's limits is not sent, and a paste names why", async () => {
+  const image = size => Buffer.alloc(size, 1).toString("base64");
+  for (const [content, reason] of [
+    [{ text: "x".repeat(31 * 1024 * 1024) }, /文本不能超过 2 MB/],
+    [{ text: "字".repeat(700 * 1024) }, /文本不能超过 2 MB/],
+    [{ png: image(20 * 1024 * 1024 + 1) }, /图片不能超过 20 MB/],
+  ]) {
+    const f = fixture({ initial: content });
+    try {
+      await settle(); await settle();
+      assert.deepEqual(f.sent, [{ text: "" }], "the guest reports its copies after a first message");
+      assert.equal(f.active.at(-1), true);
+      await assert.rejects(f.controller.sync(), reason);
+      f.guest({ text: "guest copy" }); await settle();
+      assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+      f.host(content); await f.controller.poll();
+      await assert.rejects(f.controller.sync(), reason);
+      assert.deepEqual(f.sent, [{ text: "" }]);
+      assert.equal(f.closes(), 0);
+    } finally { f.controller.dispose(); }
+  }
+  for (const content of [{ text: "x".repeat(2 * 1024 * 1024) }, { png: image(20 * 1024 * 1024) }, { png: image(20 * 1024 * 1024 - 1) }]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.host(content); await f.controller.sync();
+      assert.equal(f.sent.length, 2, "content at the limit is sent");
+    } finally { f.controller.dispose(); }
+  }
+});
+
+// The same program often blocks reading X and writing the later guest copy.
+test("host content that could not be read does not replace a later guest copy", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  try {
+    await settle();
+    f.lock("OpenClipboard failed"); f.host({ text: "older host copy" });
+    await f.controller.poll();
+    f.guest({ text: "newer guest copy" }); await settle(); await settle();
+    await f.controller.sync();
+    assert.deepEqual(f.sent, [{ text: "host initial" }], "a paste uses the newer copy in the guest");
+    f.lock(""); f.wait(clipboardContentDelay(20)); await f.controller.poll();
+    t.mock.timers.tick(clipboardContentDelay(1)); await settle(); await settle();
+    assert.deepEqual(f.held(), { text: "newer guest copy" });
+    await f.controller.sync();
+    assert.deepEqual(f.sent, [{ text: "host initial" }]);
+  } finally { f.controller.dispose(); }
+});
+
+test("a guest copy that cannot be shared also ends the retries of older content on both sides", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  try {
+    await settle();
+    f.lock("OpenClipboard failed");
+    f.guest({ text: "older guest copy" }); await settle();
+    f.host({ text: "older host copy" }); await f.controller.poll();
+    f.guest({ error: "too large" }); await settle();
+    f.lock(""); f.wait(clipboardContentDelay(20)); t.mock.timers.tick(clipboardContentDelay(20));
+    await f.controller.poll(); await settle(); await f.controller.sync();
+    assert.deepEqual(f.held(), { text: "older host copy" });
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.sent, [{ text: "host initial" }]);
+    f.host({ text: "newest host copy" }); await f.controller.poll();
+    assert.deepEqual(f.sent.at(-1), { text: "newest host copy" });
+  } finally { f.controller.dispose(); }
+});
+
+test("host content that is readable again and unchanged is not a new copy", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.failRead("OpenClipboard failed"); f.host({ text: "host initial" }); await f.controller.poll();
+    // The window is hidden: nothing is read until the guest copies.
+    f.failRead(""); f.host({ text: "host initial" });
+    f.guest({ text: "guest copy" }); await settle(); await settle();
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+    assert.deepEqual(f.reports, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("a guest copy that cannot be written is tried again after growing pauses", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const content of [{ text: "guest copy" }, { png: "guest image" }, { files: "guest files" }]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.failWrite("OpenClipboard failed");
+      f.guest(content); await settle();
+      for (const attempt of [1, 2]) {
+        assert.deepEqual(f.notices, [], "a short lock shows nothing");
+        t.mock.timers.tick(clipboardContentDelay(attempt)); await settle();
+      }
+      assert.equal(f.notices.length, 1, "a lasting failure shows once");
+      assert.deepEqual(f.released, [], "the files stay readable while the copy waits");
+      await f.controller.sync();
+      assert.equal(f.sent.length, 1, "the guest holds the newer copy, so a paste sends nothing");
+      f.failWrite("");
+      t.mock.timers.tick(clipboardContentDelay(3) - 1); await settle();
+      assert.deepEqual(f.writes, [], "the pause grew");
+      t.mock.timers.tick(1); await settle();
+      assert.deepEqual(f.writes, [content]);
+      assert.deepEqual(f.released, content.files ? ["guest files"] : []);
+      await f.controller.poll();
+      assert.equal(f.sent.length, 1, "the written copy is not sent back");
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test("a newer copy on either side ends the retries of a guest copy and releases its files", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const [name, copy] of [
+    ["host", async f => { f.host({ text: "newer" }); await f.controller.poll(); }],
+    ["guest", async f => { f.guest({ text: "newer" }); await settle(); }],
+    ["disconnect", async f => { f.socket.close(); }],
+  ]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.failWrite("OpenClipboard failed");
+      f.guest({ files: "older guest files" }); await settle();
+      f.failWrite("");
+      await copy(f);
+      assert.deepEqual(f.released, ["older guest files"], name);
+      t.mock.timers.tick(clipboardContentDelay(1)); await settle();
+      assert.deepEqual(f.writes, name === "guest" ? [{ text: "newer" }] : [], name);
+      if (name === "host") assert.deepEqual(f.sent.at(-1), { text: "newer" });
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test("a poll while a guest copy is being written does not count it as a host copy", async () => {
+  for (const content of [{ text: "guest copy" }, { png: "guest image" }, { files: "guest files" }]) {
+    const f = fixture({ deferFiles: true });
+    let finish;
+    try {
+      await settle();
+      f.resultDelay(new Promise(resolve => { finish = resolve; }));
+      f.guest(content); await settle();
+      assert.deepEqual(f.held(), content);
+      await f.controller.poll();
+      f.guest({ text: "next guest copy" });
+      finish(); await settle(); await settle();
+      assert.deepEqual(f.sent, [{ text: "host initial" }], "the guest keeps what it copied");
+      assert.deepEqual(f.writes, [content, { text: "next guest copy" }]);
+      assert.deepEqual(f.reports, []);
+    } finally { finish?.(); f.controller.dispose(); }
+  }
+});
+
+test("receiving guest files does not hold back a host copy", async () => {
+  const f = fixture();
+  let finish;
+  try {
+    await settle();
+    f.writeDelay(new Promise(resolve => { finish = resolve; }));
+    f.guest({ files: "large guest files" }); await settle();
+    f.host({ text: "host copy during the transfer" }); await f.controller.poll();
+    assert.deepEqual(f.sent.at(-1), { text: "host copy during the transfer" });
+    assert.deepEqual(f.released, [], "the transfer still reads them");
+    finish(); await settle();
+    assert.deepEqual(f.writes, []);
+    assert.deepEqual(f.released, ["large guest files"]);
+  } finally { finish?.(); f.controller.dispose(); }
+});
+
+// The guest takes the host content after making its copy. Both sides kept a
+// different copy until the next one.
+test("a guest copy that crosses host content wins on both sides", async () => {
+  for (const content of [{ text: "guest copy" }, { png: "guest image" }]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.delayAcks();
+      f.host({ text: "host copy" });
+      const poll = f.controller.poll(); await settle();
+      f.guest(content); await settle();
+      f.acknowledge(); await poll; await settle(); await settle();
+      assert.deepEqual(f.held(), content);
+      assert.deepEqual(f.sent.at(-1), content, "the guest gets its copy back");
+      let pasted = false;
+      const sync = f.controller.sync().then(() => { pasted = true; });
+      await settle();
+      assert.equal(pasted, false, "a paste waits for it");
+      f.acknowledge(); await sync;
+      const sent = f.sent.length;
+      await f.controller.poll();
+      assert.equal(f.sent.length, sent);
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test("a guest copy before the first acknowledgement makes sharing active", async () => {
+  const f = fixture({ delayAcks: true });
+  try {
+    await settle();
+    assert.equal(f.active.includes(true), false, "the guest has not answered yet");
+    f.guest({ text: "guest copy" }); await settle();
+    assert.equal(f.active.at(-1), true);
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+  } finally { f.controller.dispose(); }
+});
+
+test("content that one display refused is replaced when the host returns to earlier content", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.delayAcks();
+    f.host({ png: "unsupported" });
+    const poll = f.controller.poll(); await settle();
+    f.guest({ error: "refused", serial: f.serial() }); await poll;
+    f.host({ text: "host initial" });
+    void f.controller.poll(); await settle();
+    assert.deepEqual(f.sent.at(-1), { text: "host initial" });
   } finally { f.controller.dispose(); }
 });
