@@ -30,9 +30,6 @@ type failureFacts struct {
 	dir string
 	// memoryGiB is the environment's memory setting; 0 when unknown.
 	memoryGiB int
-	// automatic: that setting follows the computer, and a start needs only
-	// startupMemoryFloorGiB free.
-	automatic bool
 	// preallocate is 启动时分配全部内存: the start takes it all at once.
 	preallocate bool
 	// orphaned reports a virtual machine left running without Lima (#508).
@@ -98,6 +95,10 @@ func environmentFailure(op, action string, cause error, output string, facts fai
 	// for any start (#1115).
 	case strings.Contains(output, cage.WindowsStartupMemoryLow) && facts.vm() != vmUp:
 		return memoryFailure(action, cause, startupMemoryFloorGiB, hostFreeMemory())
+	// Windows itself had no memory left, for a step of the start or for the
+	// start's own program (then only cause says it).
+	case op == "up" && windowsOutOfMemory.MatchString(fmt.Sprintf("%s\n%v", output, cause)) && facts.vm() != vmUp:
+		return reportedMemoryFailure(action, cause, facts)
 	case strings.Contains(lower, strings.ToLower(host.HypervisorPlatformMissing)), strings.Contains(lower, strings.ToLower(host.HypervisorNotReady)):
 		return hypervisorFailure(action, cause)
 	// Lima reads the VM as stopped while its hostagent still runs (its PID
@@ -150,8 +151,12 @@ const startupMemoryFloorGiB = 3
 const lowDiskGiB = 2
 
 // checkedFailure reads the computer after a start the output does not
-// explain: disk space, a left-over virtual machine, memory, Windows
-// virtualization, and the file system the environment lives on.
+// explain: disk space, a left-over virtual machine, Windows virtualization,
+// and the file system the environment lives on. Not the free memory, which
+// other programs change after the start: a start refused for memory says so
+// itself (cage.ResourceAllocation.StartLimits), one with memory set by hand
+// and filled as used is never refused, and QEMU and Windows report what they
+// could not get.
 func checkedFailure(action string, cause error, facts failureFacts) *usererror.Failure {
 	if facts.dir != "" {
 		if free, ok := hostFreeGiB(facts.dir); ok && free < lowDiskGiB {
@@ -160,16 +165,6 @@ func checkedFailure(action string, cause error, facts failureFacts) *usererror.F
 	}
 	if facts.orphaned != nil && facts.orphaned() {
 		return orphanFailure(action, cause)
-	}
-	// The memory a running virtual machine took is missing from what is free
-	// now. 启动时分配全部内存 checks it before the start, and QEMU reports
-	// what it cannot get, so free memory afterwards says nothing about it.
-	need := facts.memoryGiB
-	if facts.automatic {
-		need = startupMemoryFloorGiB
-	}
-	if free := hostFreeMemory(); !facts.preallocate && memoryShort(need, free) && facts.vm() == vmStopped {
-		return memoryFailure(action, cause, need, free)
 	}
 	if err := hostHypervisorReady(); err != nil {
 		return hypervisorFailure(action, cause)
@@ -249,6 +244,21 @@ func deniedFailure(action string, cause error, output, dir string) *usererror.Fa
 	return usererror.Fail(action, "原因是系统拒绝访问环境所需的文件或程序", "在安全软件中允许 Cage lite，并检查环境目录的权限", cause, usererror.ToolDiagnostics)
 }
 
+// windowsOutOfMemory is Windows out of memory or of page file, in words the
+// environment's Linux does not use: the messages of ERROR_COMMITMENT_LIMIT,
+// ERROR_NOT_ENOUGH_MEMORY and ERROR_OUTOFMEMORY (in Chinese where Windows has
+// no English ones), what Go's runtime says about the first two, and the exit
+// codes STATUS_NO_MEMORY and STATUS_COMMITMENT_LIMIT.
+var windowsOutOfMemory = regexp.MustCompile(`(?i)the paging file is too small for this operation|not enough memory resources are available to|页面文件太小，无法完成操作|内存资源不足，无法|VirtualAlloc of \d+ bytes failed with errno=(?:8|1455)\b|exit status 0xc0000(?:017|12d)\b`)
+
+// reportedMemoryFailure: QEMU or Windows could not get the memory.
+func reportedMemoryFailure(action string, cause error, facts failureFacts) *usererror.Failure {
+	if facts.preallocate {
+		return memoryNotReserved(action, cause, "")
+	}
+	return memoryFailure(action, cause, facts.memoryGiB, hostFreeMemory())
+}
+
 var qemuProgram = regexp.MustCompile(`qemu-(?:system-[a-z0-9_]+|img)(?:\.exe)?`)
 
 func diskFailure(action string, cause error, dir string) *usererror.Failure {
@@ -289,14 +299,11 @@ func qemuFailure(action string, cause error, output string, facts failureFacts) 
 	switch {
 	case containsAny(lower, `failed to get "write" lock`, "is another process using the image"):
 		return fail("原因是环境磁盘正被另一个进程使用", "重启环境", usererror.ToolRestart, usererror.ToolDiagnostics)
-	case containsAny(lower, "cannot set up guest memory", "cannot allocate memory"):
+	case containsAny(lower, "cannot set up guest memory", "cannot allocate memory") || windowsOutOfMemory.MatchString(message):
 		if facts.vm() == vmUp {
 			return nil // an earlier try in this job
 		}
-		if facts.preallocate {
-			return memoryNotReserved(action, cause, "")
-		}
-		return memoryFailure(action, cause, facts.memoryGiB, hostFreeMemory())
+		return reportedMemoryFailure(action, cause, facts)
 	case containsAny(lower, "could not access kvm kernel module", "failed to initialize kvm"):
 		return fail("原因是 KVM 不可用", "确认已开启 CPU 虚拟化，并允许当前用户使用 KVM", usererror.ToolStart)
 	case containsAny(lower, "hv_error", "hvf error"):
@@ -457,7 +464,6 @@ func (s *Server) failureFacts() failureFacts {
 	limaHome, _ := s.commandLimaHome()
 	facts := failureFacts{dir: limaHome, orphaned: s.vmOrphaned, activity: s.vmActivity}
 	if a, err := cage.LoadResourceAllocation(s.configPath); err == nil {
-		facts.automatic = a.Automatic
 		// The budget the start asked for: automatic memory follows what the
 		// computer had free (#1115).
 		if memoryGiB, _, err := a.Limits(host.WindowsAvailableMemory()); err == nil {

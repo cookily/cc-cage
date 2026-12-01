@@ -44,9 +44,7 @@ func TestUnexplainedStartChecksTheComputer(t *testing.T) {
 		{"nothing found", func() {}, failureFacts{dir: `C:\env`, memoryGiB: 8}, "原因未识别", []string{"start", "log", "diagnostics"}},
 		{"disk", func() { hostFreeGiB = func(string) (int, bool) { return 1, true } }, failureFacts{dir: `C:\env`},
 			"原因是环境所在磁盘空间不足（剩余 1 GiB）", []string{"start", "settings:project"}},
-		{"memory", func() { hostFreeMemory = func() uint64 { return 5 << 30 } }, failureFacts{dir: `C:\env`, memoryGiB: 8},
-			"原因是电脑可用内存不足（需要 8 GiB，可用 5.0 GiB）", []string{"settings:resources", "start"}},
-		{"memory setting unknown", func() { hostFreeMemory = func() uint64 { return 1 << 30 } }, failureFacts{dir: `C:\env`},
+		{"little free memory", func() { hostFreeMemory = func() uint64 { return 1 << 30 } }, failureFacts{dir: `C:\env`, memoryGiB: 8},
 			"原因未识别", []string{"start", "log", "diagnostics"}},
 		{"left-over virtual machine", func() {}, failureFacts{dir: `C:\env`, orphaned: func() bool { return true }},
 			"原因是上次的虚拟机仍在运行，没能停止", []string{"restart", "diagnostics"}},
@@ -154,80 +152,124 @@ func TestLowMemoryLeavesOutNumbersThatReadAsEnough(t *testing.T) {
 		3584 << 20: "原因是电脑可用内存不足",
 	} {
 		hostFreeMemory = func() uint64 { return free }
-		f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "Error: "+cage.WindowsStartupMemoryLow, failureFacts{memoryGiB: 4, automatic: true})
+		f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "Error: "+cage.WindowsStartupMemoryLow, failureFacts{memoryGiB: 4})
 		if f == nil || f.Reason != reason {
 			t.Fatalf("%d bytes free: %+v, want %q", free, f, reason)
 		}
 	}
 }
 
-// A start, or an install step, that nothing explains blames memory only when
-// its own rule did not hold: automatic memory needs 3 GiB free, whatever its
-// ceiling. 启动时分配全部内存 was checked before the start and then took its
-// memory, so free memory now says nothing about it.
-func TestUnexplainedFailureFollowsTheMemoryRules(t *testing.T) {
-	const unknown = "原因未识别"
+// A start, or an install step, blames memory exactly when its own check
+// refused it (cage.ResourceAllocation.StartLimits), by what that check says.
+// One it allowed and nothing explains does not, however little memory is free
+// after it: the check has passed, or there is none for memory set by hand and
+// filled as used.
+func TestMemoryIsBlamedOnlyWhenTheStartCheckRefused(t *testing.T) {
+	mem, cpus, available := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
+	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = mem, cpus, available })
 	for _, tc := range []struct {
-		name   string
-		free   uint64
-		facts  failureFacts
-		reason string
+		name       string
+		totalGiB   int
+		allocation cage.ResourceAllocation
+		before     uint64 // free at the check; 0 for unknown
+		refused    string // what the failure says, "" when the start is allowed
 	}{
-		{"automatic, 3 GiB free", 3 << 30, failureFacts{memoryGiB: 4, automatic: true}, unknown},
-		{"automatic, 3.5 GiB free", 3584 << 20, failureFacts{memoryGiB: 4, automatic: true}, unknown},
-		{"automatic, just under 3 GiB free", 3<<30 - 1, failureFacts{memoryGiB: 4, automatic: true}, "原因是电脑可用内存不足（需要 3 GiB，可用 2.9 GiB）"},
-		{"by hand", 5 << 30, failureFacts{memoryGiB: 8}, "原因是电脑可用内存不足（需要 8 GiB，可用 5.0 GiB）"},
-		{"all at start, by hand", 4 << 30, failureFacts{memoryGiB: 7, preallocate: true}, unknown},
-		{"all at start, automatic", 1 << 30, failureFacts{memoryGiB: 4, automatic: true, preallocate: true}, unknown},
-		{"free memory unknown", 0, failureFacts{memoryGiB: 4, automatic: true}, unknown},
+		// An 8 GiB computer, whose automatic ceiling is 4 GiB.
+		{"automatic", 7, cage.ResourceAllocation{Automatic: true}, 3 << 30, ""},
+		{"automatic, 3.5 GiB free", 7, cage.ResourceAllocation{Automatic: true}, 3584 << 20, ""},
+		{"automatic, too little", 7, cage.ResourceAllocation{Automatic: true}, 3<<30 - 1, "原因是电脑可用内存不足"},
+		{"automatic, unknown", 16, cage.ResourceAllocation{Automatic: true}, 0, ""},
+		{"by hand", 16, cage.ResourceAllocation{MemoryGiB: 8, CPUs: 2}, 6 << 30, ""},
+		{"by hand, very little", 16, cage.ResourceAllocation{MemoryGiB: 8, CPUs: 2}, 1 << 30, ""},
+		{"all at start", 16, cage.ResourceAllocation{MemoryGiB: 7, CPUs: 2, Preallocate: true}, 8 << 30, ""},
+		{"all at start, too little", 16, cage.ResourceAllocation{MemoryGiB: 7, CPUs: 2, Preallocate: true}, 8<<30 - 1, "原因是无法为启动环境预留足够的内存（需要 8 GiB，可用 7.9 GiB）"},
+		{"all at start, automatic", 16, cage.ResourceAllocation{Automatic: true, Preallocate: true}, 12 << 30, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			healthyHost(t)
-			hostFreeMemory = func() uint64 { return tc.free }
-			start := environmentFailure("up", "启动环境", errors.New("exit status 1"), "guest service failed\nexit status 1", tc.facts)
-			if start == nil || start.Reason != tc.reason {
-				t.Errorf("start: %+v, want %q", start, tc.reason)
+			host.MemGiB, host.CPUs = func() int { return tc.totalGiB }, func() int { return 8 }
+			host.WindowsAvailableMemory = func() uint64 { return tc.before }
+			output := "guest service failed\nexit status 1"
+			_, _, err := tc.allocation.StartLimits()
+			if (err != nil) != (tc.refused != "") {
+				t.Fatalf("the start check says %v", err)
 			}
-			want := tc.reason
-			if want == unknown {
-				want = "卡在安装 Claude Code，" + unknown
+			if err != nil {
+				output = "Error: " + err.Error() + "\nexit status 1"
 			}
-			install := installFailure("安装 Claude Code", errors.New("exit status 1"), "npm failed\nexit status 1", tc.facts)
-			if install == nil || install.Reason != want {
-				t.Errorf("install step: %+v, want %q", install, want)
+			s := testServer(t)
+			if err := writePrivate(cage.ResourceAllocationPath(s.configPath), tc.allocation); err != nil {
+				t.Fatal(err)
+			}
+			for _, after := range []uint64{0, 1 << 29, 2 << 30, 3<<30 - 1, 5 << 30, 32 << 30} {
+				host.WindowsAvailableMemory = func() uint64 { return after }
+				hostFreeMemory = host.WindowsAvailableMemory
+				facts := s.failureFacts()
+				if facts.memoryGiB == 0 || facts.vm() != vmStopped {
+					t.Fatalf("facts %+v, vm %v", facts, facts.vm())
+				}
+				// The switch is only read on Windows; the rule is the same.
+				facts.preallocate = tc.allocation.Preallocate
+				for step, f := range map[string]*usererror.Failure{
+					"start":   environmentFailure("up", "启动环境", errors.New("exit status 1"), output, facts),
+					"install": installFailure("安装 Claude Code", errors.New("exit status 1"), output, facts),
+				} {
+					if tc.refused == "" && !f.Unknown || tc.refused != "" && !strings.HasPrefix(f.Reason, tc.refused) {
+						t.Errorf("%s, %d MiB free after it: %+v, want %q", step, after>>20, f, tc.refused)
+					}
+				}
 			}
 		})
 	}
 }
 
-// The facts a failure is judged by agree with the start's own check: with
-// automatic memory and 3 to 4 GiB free a start is allowed, and its failure is
-// not blamed on memory (an 8 GiB computer, whose ceiling is 4 GiB).
-func TestAutomaticMemoryFailureAgreesWithTheStartCheck(t *testing.T) {
+// What Windows reports is evidence, whatever is free by then, from a step of
+// the start, from QEMU, or from the start's own program, which then has no
+// output. The same words about the environment's Linux are not.
+func TestWindowsOutOfMemoryIsBlamed(t *testing.T) {
 	healthyHost(t)
-	mem, cpus, available := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
-	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = mem, cpus, available })
-	free := uint64(3584) << 20
-	host.MemGiB, host.CPUs = func() int { return 7 }, func() int { return 8 }
-	host.WindowsAvailableMemory = func() uint64 { return free }
-	hostFreeMemory = func() uint64 { return free }
-	s := testServer(t)
-	if _, _, err := (cage.ResourceAllocation{Automatic: true}).StartLimits(); err != nil {
-		t.Fatal("the start was refused:", err)
+	cause := errors.New("exit status 1")
+	const low, reserve = "原因是电脑可用内存不足", "原因是无法为启动环境预留足够的内存"
+	for _, report := range []string{
+		`fork/exec C:\Cage\resources\cage.exe: The paging file is too small for this operation to complete.`,
+		`fork/exec C:\Cage\resources\cage.exe: Not enough memory resources are available to process this command.`,
+		`CreateFile: Not enough memory resources are available to complete this operation.`,
+		`fork/exec C:\Cage\resources\cage.exe: 页面文件太小，无法完成操作。`,
+		`fork/exec C:\Cage\resources\cage.exe: 内存资源不足，无法处理此命令。`,
+		"runtime: VirtualAlloc of 8388608 bytes failed with errno=1455\nfatal error: out of memory",
+		"exit status 0xc0000017",
+		"exit status 0xc000012d",
+	} {
+		for name, f := range map[string]*usererror.Failure{
+			"output": environmentFailure("up", "启动环境", cause, "Error: "+report+"\nexit status 1", failureFacts{memoryGiB: 8}),
+			"QEMU":   environmentFailure("up", "启动环境", cause, "Error: QEMU 启动失败："+strings.ReplaceAll(report, "\n", "；")+"\nexit status 1", failureFacts{memoryGiB: 8}),
+			"cause":  environmentFailure("up", "启动环境", errors.New(report), "", failureFacts{memoryGiB: 8}),
+		} {
+			if f == nil || f.Reason != low {
+				t.Errorf("%s, %q: %+v", name, report, f)
+			}
+		}
+		if f := installFailure("安装 Claude Code", cause, report, failureFacts{memoryGiB: 8, preallocate: true}); f == nil || f.Reason != reserve {
+			t.Errorf("all at start, %q: %+v", report, f)
+		}
+		// Not while a virtual machine runs (审查 M2), nor for a stop.
+		if f := environmentFailure("up", "启动环境", cause, report, failureFacts{memoryGiB: 8, activity: func() vmActivity { return vmUp }}); f == nil || strings.Contains(f.Reason, "内存") {
+			t.Errorf("with a virtual machine, %q: %+v", report, f)
+		}
+		if f := environmentFailure("stop", "停止环境", cause, report, failureFacts{memoryGiB: 8}); f == nil || strings.Contains(f.Reason, "内存") {
+			t.Errorf("a stop, %q: %+v", report, f)
+		}
 	}
-	facts := s.failureFacts()
-	if !facts.automatic || facts.vm() != vmStopped {
-		t.Fatalf("facts %+v, vm %v", facts, facts.vm())
-	}
-	if f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "exit status 1", facts); !f.Unknown {
-		t.Fatalf("start: %+v", f)
-	}
-	if f := installFailure("安装 Node.js 24", errors.New("exit status 1"), "exit status 1", facts); !f.Unknown {
-		t.Fatalf("install step: %+v", f)
-	}
-	free = 2 << 30
-	if f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "exit status 1", s.failureFacts()); f.Reason != "原因是电脑可用内存不足（需要 3 GiB，可用 2.0 GiB）" {
-		t.Fatalf("2 GiB free: %+v", f)
+	for _, output := range []string{
+		"FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory",
+		"bash: fork: Cannot allocate memory",
+		"dpkg: error: failed to allocate memory",
+		"exit status 0xc0000005",
+		"VirtualAlloc of 64 bytes failed with errno=14550",
+	} {
+		if f := installFailure("安装 Claude Code", cause, output+"\nexit status 1", failureFacts{memoryGiB: 8}); f == nil || !f.Unknown {
+			t.Errorf("%q: %+v", output, f)
+		}
 	}
 }
 
@@ -244,11 +286,10 @@ func TestMemoryIsNotBlamedWhileAVirtualMachineRuns(t *testing.T) {
 			facts        failureFacts
 			blamed       bool // unless one runs
 		}{
-			{"unexplained, automatic", "exit status 1", failureFacts{memoryGiB: 4, automatic: true}, activity == vmStopped},
-			{"unexplained, by hand", "exit status 1", failureFacts{memoryGiB: 8}, activity == vmStopped},
-			{"checked before the start", "Error: " + cage.WindowsStartupMemoryLow + "\nexit status 1", failureFacts{memoryGiB: 4, automatic: true}, true},
+			{"unexplained", "exit status 1", failureFacts{memoryGiB: 8}, false},
+			{"checked before the start", "Error: " + cage.WindowsStartupMemoryLow + "\nexit status 1", failureFacts{memoryGiB: 4}, true},
 			{"checked before taking it all", "Error: " + cage.StartupMemoryNotReserved + "（需要 9 GiB，可用 8.9 GiB）\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true}, true},
-			{"QEMU", "QEMU 启动失败：cannot set up guest memory 'pc.ram'\nexit status 1", failureFacts{memoryGiB: 4, automatic: true}, true},
+			{"QEMU", "QEMU 启动失败：cannot set up guest memory 'pc.ram'\nexit status 1", failureFacts{memoryGiB: 4}, true},
 			{"QEMU taking it all", "QEMU 启动失败：cannot set up guest memory 'pc.ram'\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true}, true},
 		} {
 			tc.facts.activity = func() vmActivity { return activity }
