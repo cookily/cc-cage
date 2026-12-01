@@ -140,7 +140,7 @@ func TestNetworkRecoveryAdmissionRequiresObservedPressureToDefer(t *testing.T) {
 		name    string
 		status  cage.ResourceStatus
 		wantJob bool
-		// since, when set, is how long host pressure has already postponed it.
+		// since, when set, is how long pressure has already postponed it.
 		since time.Duration
 	}{
 		{"memory target could not be applied", cage.ResourceStatus{ObservedAt: now, Error: "内存目标未能应用，保持当前配置"}, true, 0},
@@ -150,6 +150,9 @@ func TestNetworkRecoveryAdmissionRequiresObservedPressureToDefer(t *testing.T) {
 		{"stale host pressure", cage.ResourceStatus{HostPressure: true, UpdatedAt: now.Add(-time.Minute)}, true, 0},
 		{"host pressure past the wait limit", cage.ResourceStatus{HostPressure: true}, true, hostPressureMaxWait},
 		{"guest pressure past the host wait limit", cage.ResourceStatus{ObservedAt: now, Pressure: true, HostPressure: true}, false, hostPressureMaxWait},
+		{"guest pressure just under its wait limit", cage.ResourceStatus{ObservedAt: now, Pressure: true}, false, guestPressureMaxWait - 10*time.Second},
+		{"guest pressure past its wait limit", cage.ResourceStatus{ObservedAt: now, Pressure: true}, true, guestPressureMaxWait},
+		{"guest and host pressure past the guest wait limit", cage.ResourceStatus{ObservedAt: now, Pressure: true, HostPressure: true}, true, guestPressureMaxWait},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, gate := failedMonitoringServer(t)

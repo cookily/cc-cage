@@ -18,7 +18,8 @@ type networkRecovery struct {
 	Next                 time.Time
 	Attempts             int
 	pressureLogged       bool
-	// pressureSince is when host memory pressure first postponed this attempt.
+	// pressureSince is when memory pressure, of the host or the environment,
+	// first postponed this attempt.
 	pressureSince time.Time
 }
 
@@ -26,6 +27,13 @@ type networkRecovery struct {
 // automatic recheck. A Windows host running a large guest can stay below 10%
 // free memory for hours while a full check still passes (#955).
 const hostPressureMaxWait = 2 * time.Minute
+
+// guestPressureMaxWait bounds the wait for the environment's own memory. The
+// check runs there, so it gets longer to recover. One whose memory keeps
+// growing stays short of it until it restarts: without a bound the network
+// never came back (2026-12-01: closed at 15:01, still waiting when the user
+// stopped the environment at 15:38).
+const guestPressureMaxWait = 5 * time.Minute
 
 // Called with s.mu held. Reuse the ordinary network status text on every
 // platform; no independent timer or cached permission is introduced.
@@ -105,11 +113,18 @@ func (s *Server) recoverNetwork() {
 	resources, err := cage.ReadResourceStatus(s.instanceDir())
 	guestPressure := resources.Pressure && time.Since(resources.ObservedAt) <= 10*time.Second
 	hostPressure := resources.HostPressure && time.Since(resources.UpdatedAt) <= 10*time.Second
-	if err == nil && hostPressure && !guestPressure && !r.pressureSince.IsZero() && time.Since(r.pressureSince) >= hostPressureMaxWait {
-		// The guest, where the check runs, has room; staying offline longer
-		// protects nothing.
-		hostPressure = false
-		diagnostics.Log("info", "network", "automatic recheck no longer waiting for host memory pressure after "+hostPressureMaxWait.String())
+	if err == nil && !r.pressureSince.IsZero() {
+		waited := time.Since(r.pressureSince)
+		switch {
+		case guestPressure && waited >= guestPressureMaxWait:
+			guestPressure, hostPressure = false, false
+			diagnostics.Log("info", "network", "automatic recheck no longer waiting for memory pressure in the environment after "+guestPressureMaxWait.String())
+		case hostPressure && !guestPressure && waited >= hostPressureMaxWait:
+			// The guest, where the check runs, has room; staying offline
+			// longer protects nothing.
+			hostPressure = false
+			diagnostics.Log("info", "network", "automatic recheck no longer waiting for host memory pressure after "+hostPressureMaxWait.String())
+		}
 	}
 	if err == nil && (guestPressure || hostPressure) {
 		timing.result = "memory_pressure"
