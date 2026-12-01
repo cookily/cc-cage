@@ -641,9 +641,15 @@ func (s *Server) accountRoutes(p managedproxy.Store) ([]string, []managedproxy.A
 	return s.ferryRelaySources(p), vias
 }
 
-// ferryRelaySources is Ferry's source, when the store has it.
+// ferryRelaySources is Ferry's source, when the store has it. With its state
+// unreadable now, it is the one of the last apply: without it, Ferry's exits
+// would be dialed directly.
 func (s *Server) ferryRelaySources(p managedproxy.Store) []string {
-	if index := ferrySourceIndex(p, loadFerryState(s.profile)); index >= 0 {
+	state, err := readFerryState(s.profile)
+	if err != nil {
+		return p.ViaRelaySources
+	}
+	if index := ferrySourceIndex(p, state); index >= 0 {
 		return []string{p.Sources[index].ID}
 	}
 	return nil

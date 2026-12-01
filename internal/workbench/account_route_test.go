@@ -155,6 +155,45 @@ func TestAccountRoutesRestartTheCoreOnlyWhenMissing(t *testing.T) {
 	}
 }
 
+// Ferry's state that cannot be read now is not "no Ferry": its exits would be
+// dialed directly. Without the file there is no Ferry.
+func TestUnreadableFerryStateKeepsItsSource(t *testing.T) {
+	s, ids := accountRouteServer(t)
+	p, _ := managedproxy.Load(s.profile)
+	p.ViaRelaySources = []string{"ferry"}
+	path := filepath.Join(s.profile, "ferry.json")
+	for name, damage := range map[string]func() error{
+		"invalid":   func() error { return os.WriteFile(path, []byte("{"), 0o600) },
+		"too large": func() error { return os.WriteFile(path, make([]byte, 64<<10), 0o600) },
+		"not a file": func() error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0o700)
+		},
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if ferry, _ := s.accountRoutes(p); !slices.Equal(ferry, p.ViaRelaySources) {
+			t.Errorf("%s: %v", name, ferry)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveFerryState(s.profile, ferryState{Source: "ferry"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if ferry, _ := s.accountRoutes(p); len(ferry) != 0 {
+		t.Fatalf("signed out of Ferry: %v", ferry)
+	}
+	_ = ids
+}
+
 func TestFerryUpdateMovesBoundAccountsToTheNewExit(t *testing.T) {
 	s, ids := accountRouteServer(t)
 	list := claudeAccountList{Accounts: []claudeAccount{

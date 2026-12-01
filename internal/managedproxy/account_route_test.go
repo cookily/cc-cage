@@ -116,6 +116,24 @@ func TestFerryAccountExitsGoThroughTheEnvironmentRelay(t *testing.T) {
 	if p := proxyNamed(runtime, got); p == nil || p["dialer-proxy"] != relayGroupPrefix+"0" {
 		t.Fatalf("Ferry exit with an auto 前置: %s %v", got, p)
 	}
+	// Ferry's exit between two hops: through the hop before it, as the
+	// environment dials it (2026-12-01, it went out directly).
+	if err := store.SetRouteHops([]RouteHop{{NodeID: ids["hk"]}, {NodeID: ids["us"]}, {NodeID: ids["vps"]}}); err != nil {
+		t.Fatal(err)
+	}
+	runtime = renderRuntime(t, store, profile)
+	got = accountRule(t, store, runtime, ids["us"])
+	if p := proxyNamed(runtime, got); p == nil || p["dialer-proxy"] != ids["hk"] || p["server"] != "198.51.100.4" {
+		t.Fatalf("Ferry exit in the middle of the route: %s %v", got, p)
+	}
+	// First in the route, nothing is before it.
+	if err := store.SetRouteHops([]RouteHop{{NodeID: ids["us"]}, {NodeID: ids["vps"]}}); err != nil {
+		t.Fatal(err)
+	}
+	runtime = renderRuntime(t, store, profile)
+	if p := proxyNamed(runtime, accountRule(t, store, runtime, ids["us"])); p == nil || p["dialer-proxy"] != nil {
+		t.Fatalf("Ferry exit first in the route: %v", p)
+	}
 	// One node, no 前置: as imported.
 	store.RouteHops, store.Chain, store.Selected = nil, nil, ids["us"]
 	runtime = renderRuntime(t, store, profile)

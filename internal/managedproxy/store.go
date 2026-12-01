@@ -563,8 +563,12 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 			}
 			user := nodeUser(n.ID)
 			target := accountTarget(n.ID)
-			if relayed && envVia != "" && !inVia[n.ID] {
-				target = through(n.ID, envVia)
+			if relayed && envVia != "" {
+				if !inVia[n.ID] {
+					target = through(n.ID, envVia)
+				} else if dialers[n.ID] != "" {
+					target = n.ID // the environment dials it through the hop before it
+				}
 			}
 			auth = append(auth, user+":"+s.nodePassword(n.ID))
 			rules = append(rules, "IN-USER,"+user+","+target)

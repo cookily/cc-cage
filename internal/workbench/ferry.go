@@ -354,14 +354,28 @@ type ferryState struct {
 }
 
 func loadFerryState(profile string) ferryState {
+	state, _ := readFerryState(profile)
+	return state
+}
+
+// readFerryState also says when the state is there but cannot be read now,
+// which is not the same as no Ferry.
+func readFerryState(profile string) (ferryState, error) {
 	var state ferryState
 	if profile == "" {
-		return state
+		return state, nil
 	}
-	if raw, err := os.ReadFile(filepath.Join(profile, "ferry.json")); err == nil && len(raw) < 64<<10 {
-		_ = json.Unmarshal(raw, &state)
+	raw, err := os.ReadFile(filepath.Join(profile, "ferry.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return state, nil
 	}
-	return state
+	if err == nil && len(raw) >= 64<<10 {
+		err = errors.New("ferry.json is too large")
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &state)
+	}
+	return state, err
 }
 
 func saveFerryState(profile string, state ferryState) error {

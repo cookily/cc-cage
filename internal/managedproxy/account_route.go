@@ -13,7 +13,8 @@ import (
 // the environment's route. It used to be the node as imported, so a Ferry
 // exit chosen there was dialed directly, which does not work from China.
 //   - A node of a source in ViaRelaySources (Ferry's exits) goes through the
-//     environment's 前置, the hop before its exit, when the route has one.
+//     environment's 前置, the hop before its exit, when the route has one;
+//     one that is itself a hop of that route, through the hop before it.
 //   - Any other node goes out as imported, unless the account asked for a
 //     前置 (「需要前置」): that pair is an AccountVia, with a credential of
 //     its own, so two accounts can use one exit with and without a 前置.
