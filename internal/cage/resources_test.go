@@ -1,10 +1,12 @@
 package cage
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -174,6 +176,11 @@ func TestResourcesNameTheProgramsUsingMemory(t *testing.T) {
 	if line != "memory use (MiB) used=1953 swap=0 AnonPages=1024 Shmem=2; programs, with swap: chromium x14=2150 (swap 100, largest 900) node x3=300 (swap 0, largest 200)" {
 		t.Fatal(line)
 	}
+	s.programs = nil
+	line = (&memoryUseLog{boot: s.Boot, first: time.Now().Add(-time.Hour)}).line(time.Now(), s)
+	if line != "memory use (MiB) used=1953 swap=0 AnonPages=1024 Shmem=2; programs unknown" {
+		t.Fatal(line)
+	}
 }
 
 // Steady growth is logged each time it adds up to 256 MiB; a busy environment
@@ -209,29 +216,306 @@ func TestMemoryUseIsLoggedWhenItGrows(t *testing.T) {
 	}
 }
 
-// The probe repeats in one shell: the minute's values stay between their reads.
+// shellPath is path as a POSIX shell names it, also Git's on Windows.
+func shellPath(path string) string {
+	if runtime.GOOS != "windows" {
+		return path
+	}
+	path = filepath.ToSlash(path)
+	return "/" + strings.ToLower(path[:1]) + path[2:]
+}
+
+// probeShell runs script after setup as the hostagent does, quoted the same
+// way (resourceProbeLoop): in one shell, once for each request line, each
+// answer ended by a marker. It returns a function that asks and waits for an
+// answer. dash is the guest's sh.
+func probeShell(t *testing.T, setup, script string) func(limit time.Duration) (string, error) {
+	t.Helper()
+	shell := "dash"
+	sh, err := exec.LookPath(shell)
+	if err != nil {
+		shell = "sh"
+		if sh, err = exec.LookPath(shell); err != nil {
+			t.Skip("no POSIX shell")
+		}
+	}
+	file := filepath.Join(t.TempDir(), "probe.sh")
+	inner := "while IFS= read -r _; do\n" + script + "\nprintf '\\036\\n'\ndone"
+	loop := "exec " + shell + " -c '" + strings.ReplaceAll(inner, "'", `'\''`) + "'"
+	if err := os.WriteFile(file, []byte(setup+"\n"+loop+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(sh, shellPath(file))
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan string, 1)
+	go func() {
+		defer close(answers)
+		var answer strings.Builder
+		for output := bufio.NewReader(stdout); ; {
+			line, err := output.ReadString('\n')
+			if err != nil {
+				return
+			}
+			if line != "\x1e\n" {
+				answer.WriteString(line)
+				continue
+			}
+			answers <- answer.String()
+			answer.Reset()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	})
+	return func(limit time.Duration) (string, error) {
+		if _, err := io.WriteString(stdin, "\n"); err != nil {
+			return "", err
+		}
+		select {
+		case answer, ok := <-answers:
+			if !ok {
+				return "", errors.New("the shell ended")
+			}
+			return answer, nil
+		case <-time.After(limit):
+			return "", fmt.Errorf("no answer in %s", limit)
+		}
+	}
+}
+
+// standInGuest is a guest in a folder of its own: a /proc, and stand-ins for
+// programs, by name. It returns that folder, what a probe shell does first to
+// be in that guest, and script as it reads that /proc.
+func standInGuest(t *testing.T, script string, programs map[string]string) (dir, setup, standIn string) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("needs the programs of a Linux guest")
+	}
+	dir = t.TempDir()
+	write := func(name, text string, mode os.FileMode) {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("proc/meminfo", "MemTotal: 8000000 kB\nMemAvailable: 3000000 kB\nSwapTotal: 4000000 kB\nSwapFree: 3500000 kB\nAnonPages: 2000000 kB\n", 0o600)
+	write("proc/vmstat", "oom_kill 2\nballoon_inflate 0\nballoon_deflate 0\n", 0o600)
+	write("proc/pressure/memory", "some avg10=1.25 avg60=0.50 avg300=0.10 total=1000\n", 0o600)
+	write("proc/stat", "cpu  100 5 50 800 20 0 3 0 0 0\n", 0o600)
+	write("proc/sys/kernel/random/boot_id", "12345678-1234-1234-1234-123456789012\n", 0o600)
+	for pid, process := range map[string]struct {
+		name       string
+		anon, swap int
+	}{
+		"1": {"systemd", 5000, 100}, "20": {"chromium", 900000, 2000}, "21": {"chromium", 300000, 3000},
+		"30": {"node", 200000, 0}, "50": {"my prog;$(id)/etc", 70000, 0},
+	} {
+		write("proc/"+pid+"/status", fmt.Sprintf("Name:\t%s\nUmask:\t0022\nRssAnon:\t %d kB\nVmSwap:\t %d kB\n", process.name, process.anon, process.swap), 0o600)
+		write("proc/"+pid+"/cmdline", "/home/private/"+process.name+"\x00--token=private\x00", 0o600)
+	}
+	for name, body := range map[string]string{
+		"getconf": "echo 4096",
+		"df":      "printf 'Size Used Avail\\n100000 40000 55000\\n'",
+	} {
+		if _, ok := programs[name]; !ok {
+			write("bin/"+name, "#!/bin/sh\n"+body+"\n", 0o700)
+		}
+	}
+	for name, body := range programs {
+		write("bin/"+name, "#!/bin/sh\n"+body+"\n", 0o700)
+	}
+	setup = "cd '" + shellPath(dir) + "' || exit; PATH=\"$PWD/bin:/usr/bin:/bin\"; export PATH"
+	return dir, setup, strings.ReplaceAll(script, "/proc/", "proc/")
+}
+
+// replaceOnce changes the one place in script that reads from.
+func replaceOnce(t *testing.T, script, from, to string) string {
+	t.Helper()
+	if strings.Count(script, from) != 1 {
+		t.Fatalf("%q is not once in the probe", from)
+	}
+	return strings.Replace(script, from, to, 1)
+}
+
+// The probe repeats in one shell. What the scan finds comes with a later run.
 func TestResourceProbeRunsInOneShell(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("reads Linux /proc")
 	}
-	loop := "for run in 1 2; do\n" + resourceProbe + "\nprintf 'END\\n'\ndone"
-	out, err := exec.Command("/bin/sh", "-c", loop).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	runs := strings.Split(string(out), "END\n")
-	if len(runs) != 3 {
-		t.Fatalf("%q", out)
-	}
-	for i, data := range runs[:2] {
-		s, err := parseResources([]byte(data))
+	probe := probeShell(t, "", resourceProbe)
+	disk, programs := false, false
+	for run := 1; !disk || !programs; run++ {
+		data, err := probe(3 * time.Second)
 		if err != nil {
-			t.Fatalf("run %d: %v\n%s", i+1, err, data)
+			t.Fatalf("run %d: %v", run, err)
 		}
-		if s.DiskTotal == 0 || len(s.programs) == 0 || s.parts["AnonPages"] == 0 || s.cpuTotal == 0 {
-			t.Fatalf("run %d: %+v\n%s", i+1, s, data)
+		s, err := parseResources([]byte(data))
+		if err != nil || s.parts["AnonPages"] == 0 || s.cpuTotal == 0 {
+			t.Fatalf("run %d: %v %+v\n%s", run, err, s, data)
+		}
+		disk, programs = disk || s.DiskTotal > 0, programs || len(s.programs) > 0
+		if run == 200 {
+			t.Fatalf("after %d runs: disk %t, programs %t", run, disk, programs)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A scan slower than the manager waits (3 s) delays no answer, and is not
+// started again and again: its programs still come, without their arguments
+// and paths. The disk does not wait for them.
+func TestSlowResourceScanDelaysNoAnswer(t *testing.T) {
+	_, setup, script := standInGuest(t, resourceProbe, map[string]string{"sort": "sleep 4\nexec /usr/bin/sort \"$@\""})
+	probe := probeShell(t, setup, script)
+	started, diskRun := time.Now(), 0
+	for run := 1; ; run++ {
+		data, err := probe(3 * time.Second)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		s, err := parseResources([]byte(data))
+		if err != nil || s.Available != 3000000<<10 || s.OOMKills != 2 || s.Stall != 1.25 || s.cpuTotal == 0 {
+			t.Fatalf("run %d: %v %+v\n%s", run, err, s, data)
+		}
+		if strings.Contains(data, "private") || strings.Contains(data, "/etc") {
+			t.Fatalf("run %d holds arguments or a path:\n%s", run, data)
+		}
+		if diskRun == 0 && s.DiskTotal == 100000 && s.DiskUsed == 40000 && s.DiskAvail == 55000 {
+			diskRun = run
+		}
+		if len(s.programs) > 0 {
+			want := []memoryProgram{
+				{"chromium", 2, 1205000 << 10, 5000 << 10, 900000 << 10}, {"node", 1, 200000 << 10, 0, 200000 << 10},
+				{"my_prog___id__etc", 1, 70000 << 10, 0, 70000 << 10}, {"systemd", 1, 5100 << 10, 100 << 10, 5000 << 10},
+			}
+			if !slices.Equal(s.programs, want) {
+				t.Fatalf("%+v", s.programs)
+			}
+			if took := time.Since(started); took < 4*time.Second || diskRun == 0 || diskRun >= run {
+				t.Fatalf("programs after %s in run %d, the disk in run %d", took, run, diskRun)
+			}
+			return
+		}
+		if time.Since(started) > 15*time.Second {
+			t.Fatal("the programs never came")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// A scan that never ends is ended with the programs it started. No other
+// runs beside it, and the next one comes after it.
+func TestHungResourceScanIsEndedAndStaysAlone(t *testing.T) {
+	// The minute and the limit are shorter here.
+	script := replaceOnce(t, resourceProbe, "probes % 30", "probes % 5")
+	script = replaceOnce(t, script, "timeout -k 2 20 ", "timeout -k 2 2 ")
+	dir, setup, script := standInGuest(t, script, map[string]string{
+		"sort": "trap 'echo ended >> scans; exit 1' TERM\necho started >> scans\nsleep 30 &\nwait",
+	})
+	probe := probeShell(t, setup, script)
+	first := 0
+	for begun, run := time.Now(), 1; ; run++ {
+		data, err := probe(3 * time.Second)
+		if err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if s, err := parseResources([]byte(data)); err != nil || len(s.programs) != 0 {
+			t.Fatalf("run %d: %v %+v", run, err, s.programs)
+		}
+		log, _ := os.ReadFile(filepath.Join(dir, "scans"))
+		started, ended := strings.Count(string(log), "started"), strings.Count(string(log), "ended")
+		if started > ended+1 {
+			t.Fatalf("run %d: a scan began beside another:\n%s", run, log)
+		}
+		if first == 0 && started == 1 {
+			first = run
+		}
+		if started == 2 && first > 0 && run < first+10 {
+			t.Fatalf("no scan was due while the first ran: runs %d to %d", first, run)
+		}
+		// Nothing is left running for the cleanup.
+		if ended >= 2 {
+			return
+		}
+		if time.Since(begun) > 30*time.Second {
+			t.Fatalf("after %d runs:\n%s", run, log)
 		}
 	}
+}
+
+// The samples between two scans keep what the last one found, for this boot
+// and for a while.
+func TestResourceScansFillTheSamplesBetween(t *testing.T) {
+	start := time.Now()
+	program := []memoryProgram{{name: "chromium", count: 1, total: 1 << 30}}
+	other := []memoryProgram{{name: "node", count: 2, total: 2 << 30}}
+	var l resourceScans
+	for _, tc := range []struct {
+		name            string
+		after           time.Duration
+		boot            string
+		disk, wantDisk  uint64
+		found, programs []memoryProgram
+	}{
+		{"before any", 0, "a", 0, 0, nil, nil},
+		{"the disk first", 6 * time.Second, "a", 100, 100, nil, nil},
+		{"then the programs", 8 * time.Second, "a", 0, 100, program, program},
+		{"between scans", time.Minute, "a", 0, 100, nil, program},
+		{"the next scan", 2 * time.Minute, "a", 200, 200, other, other},
+		{"a scan that ended early", 4 * time.Minute, "a", 300, 300, nil, other},
+		{"no programs for too long", 5 * time.Minute, "a", 0, 300, nil, nil},
+		{"nothing for too long", 7 * time.Minute, "a", 0, 0, nil, nil},
+		{"again", 8 * time.Minute, "a", 400, 400, program, program},
+		{"another boot", 8*time.Minute + 2*time.Second, "b", 0, 0, nil, nil},
+	} {
+		s := ResourceSample{Boot: tc.boot, DiskTotal: tc.disk, DiskUsed: tc.disk / 2, DiskAvail: tc.disk / 4, programs: tc.found}
+		l.fill(start.Add(tc.after), &s)
+		if s.DiskTotal != tc.wantDisk || s.DiskUsed != tc.wantDisk/2 || s.DiskAvail != tc.wantDisk/4 || !slices.Equal(s.programs, tc.programs) {
+			t.Fatalf("%s: %+v", tc.name, s)
+		}
+	}
+}
+
+func TestResourceManagerKeepsTheLastScan(t *testing.T) {
+	dir, reads := t.TempDir(), 0
+	sample := "MemTotal: 4000000\nMemAvailable: 2000000\nSwapTotal: 0\nSwapFree: 0\noom_kill 0\ncpu 10 0 5 20 2 0 0 0 0 0\nboot 12345678-1234-1234-1234-123456789012\n"
+	stop := StartResourceManager(context.Background(), dir, 8<<30, 2, true, func(context.Context, string) ([]byte, error) {
+		if reads++; reads == 1 {
+			return []byte("disk_root 1000 400 500\n" + sample), nil
+		}
+		return []byte(sample), nil
+	}, func(context.Context, uint64) error { t.Error("memory target changed"); return nil })
+	defer stop()
+	var first time.Time
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		status, err := ReadResourceStatus(dir)
+		if err != nil || status.Guest == nil {
+			continue
+		}
+		if status.Guest.DiskTotal != 1000 || status.Guest.DiskUsed != 400 || status.Guest.DiskAvail != 500 {
+			t.Fatalf("%+v", status.Guest)
+		}
+		if first.IsZero() {
+			first = status.ObservedAt
+		} else if status.ObservedAt.After(first) {
+			return
+		}
+	}
+	t.Fatal("no second sample")
 }
 
 func TestResourceManagerCancellationAndFreshness(t *testing.T) {

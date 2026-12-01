@@ -50,10 +50,14 @@ func vmCPULimit(goos string, cpus int) int {
 }
 
 // resourceProbe runs every two seconds in one shell that stays open, so its
-// variables last. Each run starts a single program (it used to be eight); the
-// disk and the programs using most memory are read once a minute (30 runs).
-// A program is named by its comm only: arguments can hold private data.
-const resourceProbe = `LC_ALL=C; export LC_ALL
+// variables last. Each run starts a single program (it used to be eight) and
+// answers with the memory, pressure and CPU. Once a minute (30 runs) it also
+// starts resourceScan, which it does not wait for: what the scan finds comes
+// with the answer to a later run (resourceScans). timeout ends the scan with
+// every program it started, and no other starts while one still runs. A new
+// shell starts its first in the third run, so shells that fail at once do not
+// add up scans.
+var resourceProbe = `LC_ALL=C; export LC_ALL
 probes=$((${probes:-0} + 1))
 [ -n "${page_size:-}" ] || page_size=$(getconf PAGESIZE)
 awk '
@@ -65,17 +69,26 @@ if [ -r /proc/pressure/memory ]; then
   while IFS= read -r line; do printf '%s\n' "$line"; done < /proc/pressure/memory
 fi
 IFS= read -r line < /proc/stat; printf '%s\n' "$line"
-if [ "$((probes % 30))" -eq 1 ]; then
-  disk=$(df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}')
-  programs=$(cat /proc/[0-9]*/status 2>/dev/null | awk '
+IFS= read -r line < /proc/sys/kernel/random/boot_id; printf 'boot %s\n' "$line"
+if [ "$((probes % 30))" -eq 3 ]; then
+  if [ -z "${scan:-}" ] || ! kill -0 "$scan" 2>/dev/null; then
+    timeout -k 2 20 /bin/sh -c '` + strings.ReplaceAll(resourceScan, "'", `'\''`) + `' </dev/null 2>/dev/null &
+    scan=$!
+  fi
+fi`
+
+// resourceScan reads the disk, then the programs using most memory, which
+// takes longest. It writes each in one go and only once it is complete, so an
+// ended scan leaves nothing partial and never splits a line of an answer. A
+// program is named by its comm only: arguments can hold private data.
+const resourceScan = `df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}'
+programs=$(cat /proc/[0-9]*/status 2>/dev/null | awk '
 /^Name:/ { sub(/^Name:[ \t]*/, ""); gsub(/[^A-Za-z0-9_.:+-]/, "_"); name = $0; anon = 0 }
 /^RssAnon:/ { anon = $2; count[name]++; total[name] += anon; if (anon > most[name]) most[name] = anon }
 /^VmSwap:/ { total[name] += $2; swap[name] += $2 }
 END { for (name in count) print "program", total[name], name, count[name], swap[name] + 0, most[name] }
 ' | sort -k 2,2nr | head -n 6)
-fi
-printf '%s\n%s\n' "$disk" "$programs"
-IFS= read -r line < /proc/sys/kernel/random/boot_id; printf 'boot %s\n' "$line"`
+printf '%s\n' "$programs"`
 
 type ResourceSample struct {
 	Total             uint64  `json:"total_bytes"`
@@ -121,6 +134,34 @@ func parseMemoryProgram(f []string) (memoryProgram, bool) {
 	return memoryProgram{name: f[2], count: n[1], total: n[0] << 10, swap: n[2] << 10, most: n[3] << 10}, true
 }
 
+// resourceScans gives every sample what resourceScan last found in this boot.
+// What it has not found for resourceScanAge, as in a guest too slow for it, is
+// unknown rather than out of date.
+type resourceScans struct {
+	boot                           string
+	diskAt, programsAt             time.Time
+	diskTotal, diskUsed, diskAvail uint64
+	programs                       []memoryProgram
+}
+
+const resourceScanAge = 3 * time.Minute
+
+func (l *resourceScans) fill(now time.Time, s *ResourceSample) {
+	if l.boot != s.Boot {
+		*l = resourceScans{boot: s.Boot}
+	}
+	if s.DiskTotal > 0 {
+		l.diskAt, l.diskTotal, l.diskUsed, l.diskAvail = now, s.DiskTotal, s.DiskUsed, s.DiskAvail
+	} else if now.Sub(l.diskAt) < resourceScanAge {
+		s.DiskTotal, s.DiskUsed, s.DiskAvail = l.diskTotal, l.diskUsed, l.diskAvail
+	}
+	if len(s.programs) > 0 {
+		l.programsAt, l.programs = now, s.programs
+	} else if now.Sub(l.programsAt) < resourceScanAge {
+		s.programs = l.programs
+	}
+}
+
 // memoryUseLog writes what uses the environment's memory to the diagnostics
 // log: once it has settled after a start, and whenever it has grown. Logs of
 // one run whose memory reached its limit named no owner (2026-12-01).
@@ -159,6 +200,10 @@ func (l *memoryUseLog) line(now time.Time, s ResourceSample) string {
 		if value, ok := s.parts[name]; ok {
 			fmt.Fprintf(&b, " %s=%d", name, value>>20)
 		}
+	}
+	if len(s.programs) == 0 {
+		b.WriteString("; programs unknown")
+		return b.String()
 	}
 	b.WriteString("; programs, with swap:")
 	for _, p := range s.programs {
@@ -354,6 +399,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 			status.AutomaticAtStart = err == nil && allocation.Automatic
 		}
 		var previous ResourceSample
+		var scans resourceScans
 		var useLog memoryUseLog
 		var bootTotal uint64
 		var lastError string
@@ -413,6 +459,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 				}
 			} else {
 				status.Error = ""
+				scans.fill(now, &sample)
 				status.ObservedAt, status.Guest = now, &sample
 				status.Pressure = sample.Available < max(uint64(512<<20), sample.Total/8) || sample.Stall >= 1
 				if previous.Boot == sample.Boot && sample.cpuTotal > previous.cpuTotal && sample.cpuIdle >= previous.cpuIdle {
