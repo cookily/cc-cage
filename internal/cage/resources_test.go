@@ -22,6 +22,7 @@ func TestResourceLimitsUseExistingHostShare(t *testing.T) {
 		host.MemGiB = func() int { return tc.memory }
 		host.CPUs = func() int { return tc.cpu }
 		t.Setenv("AGENT_VM_HOST_SHARE", "2")
+		tc.wantMemory = max(tc.wantMemory, automaticFloorGiB(runtime.GOOS))
 		memory, cpus := ResourceLimits()
 		if memory != tc.wantMemory || cpus != tc.wantCPU {
 			t.Fatal(tc, memory, cpus)
@@ -62,7 +63,7 @@ func TestResourceFailuresKeepDiagnosticCausePrivate(t *testing.T) {
 	t.Cleanup(func() { diagnostics.SetDefault(previous) })
 	dir := t.TempDir()
 	var attempts int
-	stop := StartResourceManager(context.Background(), dir, 4<<30, 2, func(context.Context, string) ([]byte, error) {
+	stop := StartResourceManager(context.Background(), dir, 4<<30, 2, false, func(context.Context, string) ([]byte, error) {
 		attempts++
 		if attempts <= 2 {
 			return nil, errors.New("resource probe execution failed: exit status 255; stderr=getsockname failed: Not a socket; token=private-probe-token")
@@ -151,7 +152,7 @@ func TestResourcesRejectIncompleteOrImpossibleObservation(t *testing.T) {
 func TestResourceManagerCancellationAndFreshness(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stop := StartResourceManager(ctx, t.TempDir(), 4<<30, 2, func(context.Context, string) ([]byte, error) {
+	stop := StartResourceManager(ctx, t.TempDir(), 4<<30, 2, false, func(context.Context, string) ([]byte, error) {
 		t.Error("read after cancellation")
 		return nil, fmt.Errorf("unused")
 	}, func(context.Context, uint64) error { t.Error("change after cancellation"); return nil })
@@ -179,8 +180,11 @@ func TestAutomaticAllocationIsCappedButManualKeepsHostShare(t *testing.T) {
 	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
 	t.Setenv("AGENT_VM_HOST_SHARE", "2")
 	host.CPUs = func() int { return 10 }
-	for _, tc := range []struct{ host, automatic, share int }{{64, 8, 32}, {24, 8, 12}, {16, 8, 8}, {8, 4, 4}, {4, 2, 2}} {
+	for _, tc := range []struct{ host, automatic, share int }{{64, 8, 32}, {24, 8, 12}, {16, 8, 8}, {8, 4, 4}, {7, 3, 3}, {4, 2, 2}} {
 		host.MemGiB = func() int { return tc.host }
+		// On Windows the automatic minimum is 4 GiB, and it can be set by hand.
+		tc.automatic = max(tc.automatic, automaticFloorGiB(runtime.GOOS))
+		tc.share = max(tc.share, automaticFloorGiB(runtime.GOOS))
 		memory, _, err := ResourceAllocation{Automatic: true}.Limits(0)
 		if err != nil || memory != tc.automatic {
 			t.Fatalf("automatic on %d GiB host: %d %v", tc.host, memory, err)
@@ -211,6 +215,7 @@ func TestWindowsStartMemoryAt16VCPUs(t *testing.T) {
 		{10 << 30, 7}, {6042 << 20, 4}, {3 << 30, 2}, {0, 7},
 	} {
 		available = tc.available
+		tc.want = max(tc.want, automaticFloorGiB(runtime.GOOS))
 		if mem, cpu, err := auto.StartLimits(); err != nil || mem != tc.want || cpu != 16 {
 			t.Fatalf("available %d: got %d GiB / %d vCPU, %v", available, mem, cpu, err)
 		}
@@ -221,6 +226,81 @@ func TestWindowsStartMemoryAt16VCPUs(t *testing.T) {
 	}
 	if mem, cpu, err := (ResourceAllocation{MemoryGiB: 7, CPUs: 16}).StartLimits(); err != nil || mem != 7 || cpu != 16 {
 		t.Fatalf("manual allocation changed: %d GiB / %d vCPU, %v", mem, cpu, err)
+	}
+}
+
+func TestWindowsAutomaticMemoryIsAtLeast4GiB(t *testing.T) {
+	if automaticFloorGiB("windows") != 4 || automaticFloorGiB("darwin") != 0 || automaticFloorGiB("linux") != 0 {
+		t.Fatal("automatic memory floor")
+	}
+	if runtime.GOOS != "windows" {
+		return
+	}
+	// min(half the computer, 8 GiB, free - 1 GiB), at least 4 GiB.
+	for _, tc := range []struct {
+		share     int
+		available uint64
+		want      int
+	}{{15, 16 << 30, 8}, {15, 8<<30 + 1, 7}, {15, 5 << 30, 4}, {15, 3 << 30, 4}, {3, 0, 4}} {
+		if got := AutomaticMemoryGiB(tc.share, tc.available); got != tc.want {
+			t.Errorf("share %d, available %d: %d GiB, want %d", tc.share, tc.available, got, tc.want)
+		}
+	}
+}
+
+// 启动时分配全部内存 (user, 2026-12-01): a start that cannot take all of its
+// memory and leave the host its reserve does not happen.
+func TestPreallocatedStartNeedsAllItsMemoryFree(t *testing.T) {
+	oldMem, oldCPU, oldAvailable := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
+	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = oldMem, oldCPU, oldAvailable })
+	t.Setenv("AGENT_VM_HOST_SHARE", "2")
+	host.MemGiB = func() int { return 31 }
+	host.CPUs = func() int { return 8 }
+	var available uint64
+	host.WindowsAvailableMemory = func() uint64 { return available }
+	for _, tc := range []struct {
+		name       string
+		allocation ResourceAllocation
+		available  uint64
+		want       int
+		err        string
+	}{
+		{"fits", ResourceAllocation{MemoryGiB: 8, CPUs: 2, Preallocate: true}, 9 << 30, 8, ""},
+		{"short", ResourceAllocation{MemoryGiB: 8, CPUs: 2, Preallocate: true}, 9<<30 - 1, 0, "无法为启动环境预留足够的内存（需要 9 GiB，可用 8.9 GiB）"},
+		{"short, but taken as used", ResourceAllocation{MemoryGiB: 8, CPUs: 2}, 2 << 30, 8, ""},
+		{"automatic leaves the reserve", ResourceAllocation{Automatic: true, Preallocate: true}, 7 << 30, 6, ""},
+		{"too low for any start", ResourceAllocation{Automatic: true, Preallocate: true}, 3<<30 - 1, 0, WindowsStartupMemoryLow},
+		{"unknown free memory", ResourceAllocation{MemoryGiB: 8, CPUs: 2, Preallocate: true}, 0, 8, ""},
+	} {
+		available = tc.available
+		memory, _, err := tc.allocation.StartLimits()
+		if memory != tc.want || (tc.err == "") != (err == nil) || err != nil && err.Error() != tc.err {
+			t.Errorf("%s: %d GiB, %v", tc.name, memory, err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		// Between 3 and 5 GiB free, the 4 GiB minimum cannot be taken at once.
+		available = 4 << 30
+		if _, _, err := (ResourceAllocation{Automatic: true, Preallocate: true}).StartLimits(); err == nil || err.Error() != "无法为启动环境预留足够的内存（需要 5 GiB，可用 4.0 GiB）" {
+			t.Errorf("automatic minimum: %v", err)
+		}
+		if memory, _, err := (ResourceAllocation{Automatic: true}).StartLimits(); err != nil || memory != 4 {
+			t.Errorf("automatic minimum taken as used: %d %v", memory, err)
+		}
+	}
+}
+
+func TestPreallocatedMemoryIsNeverReclaimed(t *testing.T) {
+	now := time.Now()
+	gib := uint64(1 << 30)
+	p := memoryPolicy{maximum: 8 * gib, target: 8 * gib, keep: true}
+	idle := ResourceSample{Total: 8*gib - 128<<20, Available: 7 * gib}
+	for _, after := range []time.Duration{0, time.Minute, time.Hour} {
+		for _, pressure := range []bool{false, true} {
+			if got := p.next(now.Add(after), idle, pressure); got != p.maximum {
+				t.Fatalf("after %s: %d", after, got)
+			}
+		}
 	}
 }
 

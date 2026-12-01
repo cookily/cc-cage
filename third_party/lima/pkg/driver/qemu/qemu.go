@@ -28,6 +28,7 @@ import (
 	"github.com/mattn/go-shellwords"
 	"github.com/sirupsen/logrus"
 
+	"github.com/lima-vm/lima/v2/pkg/driver"
 	"github.com/lima-vm/lima/v2/pkg/fileutils"
 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"github.com/lima-vm/lima/v2/pkg/iso9660util"
@@ -535,6 +536,9 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
 	}
 	memBytes = adjustMemBytesDarwinARM64HVF(memBytes, accel)
 	args = appendArgsIfNoConflict(args, "-m", strconv.Itoa(int(memBytes>>20)))
+	if driver.PreallocateMemory {
+		args = append(args, "-mem-prealloc")
+	}
 	// A balloon returns guest pages to the host without restarting the VM.
 	if *y.OS == limatype.LINUX {
 		args = append(args, "-device", "virtio-balloon")

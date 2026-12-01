@@ -80,6 +80,9 @@ func (s *Server) restartPendingLocked(running bool, now appliedSettings) []strin
 				pending = append(pending, "cpus")
 			}
 		}
+		if cage.PreallocationSupported() && in.Resources.Preallocate != now.Resources.Preallocate {
+			pending = append(pending, "preallocate")
+		}
 	}
 	// The disk only grows, to a set size larger than it is now. Automatic,
 	// or the present size written by the form on another change, is none.

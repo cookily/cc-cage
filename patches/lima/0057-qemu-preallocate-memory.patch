@@ -1,0 +1,44 @@
+Optionally take all guest memory from the host at start.
+
+With PreallocateMemory set by the embedding application, QEMU gets
+-mem-prealloc and touches every guest page before the guest runs, instead
+of taking host memory as the guest first uses it.
+
+diff --git a/pkg/driver/memory.go b/pkg/driver/memory.go
+index 4fc8fbbc..dbaf099b 100644
+--- a/pkg/driver/memory.go
++++ b/pkg/driver/memory.go
+@@ -5,6 +5,11 @@ package driver
+ 
+ import "context"
+ 
++// PreallocateMemory has QEMU take all guest memory from the host at start
++// instead of as the guest first uses it. The embedding application sets it
++// before the VM starts.
++var PreallocateMemory bool
++
+ // MemoryBalloon adjusts guest memory within the configured boot capacity.
+ // Acceptance is asynchronous; callers must observe the guest before reclaiming more.
+ type MemoryBalloon interface {
+diff --git a/pkg/driver/qemu/qemu.go b/pkg/driver/qemu/qemu.go
+index 426ca04e..a0ffffe5 100644
+--- a/pkg/driver/qemu/qemu.go
++++ b/pkg/driver/qemu/qemu.go
+@@ -28,6 +28,7 @@ import (
+ 	"github.com/mattn/go-shellwords"
+ 	"github.com/sirupsen/logrus"
+ 
++	"github.com/lima-vm/lima/v2/pkg/driver"
+ 	"github.com/lima-vm/lima/v2/pkg/fileutils"
+ 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+ 	"github.com/lima-vm/lima/v2/pkg/iso9660util"
+@@ -535,6 +536,9 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
+ 	}
+ 	memBytes = adjustMemBytesDarwinARM64HVF(memBytes, accel)
+ 	args = appendArgsIfNoConflict(args, "-m", strconv.Itoa(int(memBytes>>20)))
++	if driver.PreallocateMemory {
++		args = append(args, "-mem-prealloc")
++	}
+ 	// A balloon returns guest pages to the host without restarting the VM.
+ 	if *y.OS == limatype.LINUX {
+ 		args = append(args, "-device", "virtio-balloon")

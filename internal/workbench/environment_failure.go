@@ -27,6 +27,8 @@ type failureFacts struct {
 	dir string
 	// memoryGiB is the environment's memory setting; 0 when unknown.
 	memoryGiB int
+	// preallocate is 启动时分配全部内存: the start takes it all at once.
+	preallocate bool
 	// orphaned reports a virtual machine left running without Lima (#508).
 	orphaned func() bool
 }
@@ -55,15 +57,18 @@ func environmentFailure(op, action string, cause error, output string, facts fai
 	fail := func(reason, next string, tools ...string) *usererror.Failure {
 		return usererror.Fail(action, reason, next, cause, tools...)
 	}
-	if f := qemuFailure(action, cause, output, facts.memoryGiB); f != nil {
+	if f := qemuFailure(action, cause, output, facts); f != nil {
 		return f
 	}
 	if f := limaStartFailure(action, cause, output); f != nil {
 		return f
 	}
 	switch {
-	// Automatic memory checked the computer before QEMU and found less than
-	// the smallest environment and the host reserve (#1115).
+	// 启动时分配全部内存 checked the computer before QEMU.
+	case strings.Contains(output, cage.StartupMemoryNotReserved):
+		return memoryNotReserved(action, cause, output)
+	// Automatic memory checked the computer before QEMU and found too little
+	// for any start (#1115).
 	case strings.Contains(output, cage.WindowsStartupMemoryLow):
 		return memoryFailure(action, cause, startupMemoryFloorGiB, hostFreeMemory())
 	case strings.Contains(lower, strings.ToLower(host.HypervisorPlatformMissing)), strings.Contains(lower, strings.ToLower(host.HypervisorNotReady)):
@@ -110,8 +115,8 @@ func environmentFailure(op, action string, cause error, output string, facts fai
 }
 
 // startupMemoryFloorGiB is the free memory a start with automatic memory
-// needs on Windows: 2 GiB for the environment and 1 GiB left to the host
-// (cage.ResourceAllocation.StartLimits).
+// needs on Windows (cage.ResourceAllocation.StartLimits). The environment's
+// ceiling may be larger: it is filled as used.
 const startupMemoryFloorGiB = 3
 
 // lowDiskGiB is the free space under which a failed start blames the disk.
@@ -127,6 +132,9 @@ func checkedFailure(action string, cause error, facts failureFacts) *usererror.F
 		}
 	}
 	if free := hostFreeMemory(); facts.memoryGiB > 0 && free > 0 && free < uint64(facts.memoryGiB)<<30 {
+		if facts.preallocate {
+			return memoryNotReserved(action, cause, "")
+		}
 		return memoryFailure(action, cause, facts.memoryGiB, free)
 	}
 	if facts.orphaned != nil && facts.orphaned() {
@@ -166,6 +174,21 @@ func memoryFailure(action string, cause error, needGiB int, free uint64) *userer
 		reason = fmt.Sprintf("原因是电脑可用内存不足（可用 %.1f GiB）", float64(free)/(1<<30))
 	}
 	return usererror.Fail(action, reason, "关闭其他程序，或在计算资源中调小内存", cause, usererror.ToolResources, usererror.ToolStart)
+}
+
+// notReservedNumbers are what the start needed and found free, in GiB
+// (cage.ResourceAllocation.StartLimits).
+var notReservedNumbers = regexp.MustCompile(regexp.QuoteMeta(cage.StartupMemoryNotReserved) + `（需要 (\d+) GiB，可用 ([\d.]+) GiB）`)
+
+// memoryNotReserved: 启动时分配全部内存 is on and the computer cannot give it
+// all (user, 2026-12-01). The numbers come from the start's own message: free
+// memory read again now may read as enough.
+func memoryNotReserved(action string, cause error, output string) *usererror.Failure {
+	reason := "原因是无法为启动环境预留足够的内存"
+	if m := notReservedNumbers.FindStringSubmatch(output); m != nil {
+		reason = fmt.Sprintf("原因是无法为启动环境预留足够的内存（需要 %s GiB，可用 %s GiB）", m[1], m[2])
+	}
+	return usererror.Fail(action, reason, "关闭「启动时分配全部内存」，或关闭其他程序减少内存占用", cause, usererror.ToolResources, usererror.ToolStart)
 }
 
 // deniedFailure tells a refused QEMU from an environment folder that cannot
@@ -210,7 +233,7 @@ func spaceFailure(action string, cause error, dir string) *usererror.Failure {
 
 // qemuFailure reads QEMU's own words, which runtime and vm pass on as
 // 「QEMU 启动失败：…」.
-func qemuFailure(action string, cause error, output string, memoryGiB int) *usererror.Failure {
+func qemuFailure(action string, cause error, output string, facts failureFacts) *usererror.Failure {
 	var message string
 	for _, line := range strings.Split(output, "\n") {
 		if _, rest, ok := strings.Cut(line, "QEMU 启动失败："); ok {
@@ -228,7 +251,10 @@ func qemuFailure(action string, cause error, output string, memoryGiB int) *user
 	case containsAny(lower, `failed to get "write" lock`, "is another process using the image"):
 		return fail("原因是环境磁盘正被另一个进程使用", "重启环境", usererror.ToolRestart, usererror.ToolDiagnostics)
 	case containsAny(lower, "cannot set up guest memory", "cannot allocate memory"):
-		return memoryFailure(action, cause, memoryGiB, hostFreeMemory())
+		if facts.preallocate {
+			return memoryNotReserved(action, cause, "")
+		}
+		return memoryFailure(action, cause, facts.memoryGiB, hostFreeMemory())
 	case containsAny(lower, "could not access kvm kernel module", "failed to initialize kvm"):
 		return fail("原因是 KVM 不可用", "确认已开启 CPU 虚拟化，并允许当前用户使用 KVM", usererror.ToolStart)
 	case containsAny(lower, "hv_error", "hvf error"):
@@ -394,6 +420,7 @@ func (s *Server) failureFacts() failureFacts {
 		if memoryGiB, _, err := a.Limits(host.WindowsAvailableMemory()); err == nil {
 			facts.memoryGiB = memoryGiB
 		}
+		facts.preallocate = a.Preallocate && cage.PreallocationSupported()
 	}
 	return facts
 }

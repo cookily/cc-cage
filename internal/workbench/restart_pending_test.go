@@ -71,6 +71,16 @@ func TestRestartPendingNamesSettingsSavedWhileRunning(t *testing.T) {
 	if got := pending(true); len(got) != 0 {
 		t.Fatalf("pending after a start: %v", got)
 	}
+	// 启动时分配全部内存 applies at the next start, where it is offered.
+	if err := writePrivate(cage.ResourceAllocationPath(s.configPath), cage.ResourceAllocation{MemoryGiB: 2, CPUs: 1, DiskGiB: 40, Preallocate: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pending(true); cage.PreallocationSupported() != (len(got) == 1 && got[0] == "preallocate") || !cage.PreallocationSupported() && len(got) != 0 {
+		t.Fatalf("preallocate pending: %v", got)
+	}
+	if err := writePrivate(cage.ResourceAllocationPath(s.configPath), cage.ResourceAllocation{MemoryGiB: 2, CPUs: 1, DiskGiB: 40}); err != nil {
+		t.Fatal(err)
+	}
 	// Stopping forgets; the status reports the list.
 	pending(false)
 	if s.applied != nil {

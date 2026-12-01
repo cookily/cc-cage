@@ -29,7 +29,9 @@ func ResourceLimits() (memoryGiB, cpus int) {
 	if cpus <= 0 {
 		cpus = 2
 	}
-	return host.Cap("memory", memoryGiB, io.Discard), vmCPULimit(runtime.GOOS, host.Cap("cpus", cpus, io.Discard))
+	// The automatic minimum stays within what can be set by hand.
+	memoryGiB = max(host.Cap("memory", memoryGiB, io.Discard), automaticFloorGiB(runtime.GOOS))
+	return memoryGiB, vmCPULimit(runtime.GOOS, host.Cap("cpus", cpus, io.Discard))
 }
 
 // WindowsMaxCPUs bounds every VM on a Windows host, manual allocations
@@ -168,17 +170,24 @@ type ResourceStatus struct {
 	Guest            *ResourceSample `json:"guest,omitempty"`
 	Pressure         bool            `json:"pressure"`
 	HostPressure     bool            `json:"host_pressure"`
-	Error            string          `json:"error,omitempty"`
+	// Preallocated: this start took the whole memory and keeps it.
+	Preallocated bool   `json:"preallocated,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // memoryTarget grows immediately and reclaims only after sustained headroom.
 // The requested target is not a measurement of the guest or host's resident RAM.
 type memoryPolicy struct {
 	maximum, target uint64
-	idleSince       time.Time
+	// keep: the whole memory was taken at start (启动时分配全部内存).
+	keep      bool
+	idleSince time.Time
 }
 
 func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
+	if p.keep {
+		return p.maximum
+	}
 	const mib = uint64(1 << 20)
 	used := s.Total - s.Available + s.SwapTotal - s.SwapFree
 	reserve := max(uint64(1<<30), used/4)
@@ -226,13 +235,14 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 
 // StartResourceManager belongs to the VM hostagent, so closing a window cannot
 // strand a small balloon target. stop joins the loop before the driver stops.
-func StartResourceManager(parent context.Context, dir string, maximum uint64, cpus int, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
+// preallocated: QEMU took the whole memory at start, and it is never reclaimed.
+func StartResourceManager(parent context.Context, dir string, maximum uint64, cpus int, preallocated bool, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		p := memoryPolicy{maximum: maximum, target: maximum}
-		status := ResourceStatus{Version: 1, PID: os.Getpid(), Maximum: maximum, Target: maximum, CPUs: cpus}
+		p := memoryPolicy{maximum: maximum, target: maximum, keep: preallocated}
+		status := ResourceStatus{Version: 1, PID: os.Getpid(), Maximum: maximum, Target: maximum, CPUs: cpus, Preallocated: preallocated}
 		if configPath := os.Getenv(ConfigEnv); runtime.GOOS == "windows" && configPath != "" {
 			allocation, err := LoadResourceAllocation(configPath)
 			status.AutomaticAtStart = err == nil && allocation.Automatic
@@ -285,6 +295,9 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 					cause = "环境未能返回完整有效的内存与 CPU 数据"
 				}
 				status.Error = "读取资源用量失败：" + cause + "。自动回收内存已暂停；若持续出现，请在设置中导出诊断包。"
+				if preallocated {
+					status.Error = "读取资源用量失败：" + cause + "。若持续出现，请在设置中导出诊断包。"
+				}
 				detail = fmt.Sprintf("%s: %v", status.Error, err)
 				// A stalled guest may itself be out of memory. Restore its budget
 				// without relying on a command that needs guest RAM to execute.

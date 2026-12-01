@@ -5,6 +5,7 @@ export const restartSettingNames = {
   balanced_display: "优先流畅",
   project_file_cache: "项目文件缓存",
   memory: "内存上限",
+  preallocate: "启动时分配全部内存",
   cpus: "CPU 上限",
   disk: "硬盘上限",
 };

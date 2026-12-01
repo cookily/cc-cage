@@ -561,6 +561,16 @@
   transform: translateX(16px);
 }
 
+/* 启动时分配全部内存, under the sizes it applies to. */
+.settings-page .settings-content .toggle-row.resource-preallocate {
+  margin: 20px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--s-sm);
+}
+.settings-page .resource-preallocate input { margin: 0; }
+
 /* Inline notes under an automatic setting. */
 .settings-page .settings-content .inline-info {
   align-items: center;

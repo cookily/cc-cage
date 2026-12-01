@@ -45,6 +45,7 @@ try {
   await page.getByRole("button", { name: "保存资源配置", exact: true }).click();
   await page.locator(".resource-save-note").getByText("已保存", { exact: true }).waitFor();
   assert.deepEqual(allocation, { automatic: false, memory_gib: 4, cpus: 2, disk_gib: 24 });
+  assert.equal(await page.getByRole("switch", { name: "启动时分配全部内存" }).count(), 0, "offered only where it applies");
   await page.reload();
   await open();
   assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4");

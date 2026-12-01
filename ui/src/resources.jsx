@@ -10,6 +10,8 @@ const allocationFrom = (data) => ({
   memory_gib: data.memory_gib,
   cpus: data.cpus,
   disk_gib: data.disk_gib,
+  // 启动时分配全部内存: undefined until switched here, so the saved value shows.
+  preallocate: undefined,
 });
 
 export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
@@ -23,7 +25,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const [saved, setSaved] = useState(false);
   useEffect(() => {
     if (data && data.runtime !== "container") {
-      setDraft((current) => !current || (current.automatic && data.automatic) ? allocationFrom(data) : current);
+      setDraft((current) => !current || (current.automatic && data.automatic) ? { ...allocationFrom(data), preallocate: current?.preallocate } : current);
     }
   }, [data]);
   const save = async (event) => {
@@ -80,7 +82,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const resourceError = error || readError || data?.resource_error;
   const resourcesVerified = data?.resources_verified === true && !resourceError;
   const busy = starting || status.job?.running;
-  const dirty = draft && data && (draft.automatic !== data.automatic || (!draft.automatic && (draft.memory_gib !== data.memory_gib || draft.cpus !== data.cpus || draft.disk_gib !== data.disk_gib)));
+  const preallocate = Boolean(draft?.preallocate ?? data?.preallocate);
+  const dirty = draft && data && (preallocate !== Boolean(data.preallocate) || draft.automatic !== data.automatic || (!draft.automatic && (draft.memory_gib !== data.memory_gib || draft.cpus !== data.cpus || draft.disk_gib !== data.disk_gib)));
   useEffect(() => {
     onDirtyChange?.(Boolean(dirty));
     return () => onDirtyChange?.(false);
@@ -90,6 +93,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     draft.memory_gib * 1073741824 === data.recommended_memory_bytes &&
     draft.cpus === data.recommended_cpus &&
     draft.disk_gib * 1073741824 === (data.recommended_disk_bytes || 24 * 1073741824));
+  const defaults = !preallocate && Boolean(draft?.automatic || atDefaults);
   const edit = (key, value) => {
     setDraft((current) => ({ ...current, automatic: false, [key]: value === "" ? "" : Number(value) }));
     setSaved(false);
@@ -103,6 +107,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       memory_gib: data.recommended_memory_bytes / 1073741824,
       cpus: data.recommended_cpus,
       disk_gib: defaultDisk,
+      preallocate: false,
     });
     setSaved(false);
     setError("");
@@ -134,9 +139,14 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
           <small id="resource-disk-help">{tr("默认") + " "}{gib(data.recommended_disk_bytes || 24 * 1073741824)}{" " + tr("· 可调") + " "}{data.min_disk_gib || 16}–{data.max_disk_gib || 256} GiB</small>
         </label>
       </fieldset>
+      {data.preallocate_available && <label className="toggle-row resource-preallocate">
+        <span>{tr("启动时分配全部内存")}{status.restart_pending?.includes("preallocate") && <span className="restart-tag">{tr("待重启")}</span>}</span>
+        <input type="checkbox" role="switch" checked={preallocate} disabled={busy}
+          onChange={(e) => { setDraft((current) => ({ ...current, preallocate: e.target.checked })); setSaved(false); }} />
+      </label>}
       <div className="resource-actions">
-        <span className="resource-mode">{draft.automatic || atDefaults ? tr("默认配置") : tr("自定义配置")}{dirty ? " " + tr("· 未保存") : ""}</span>
-        <button className="text-button" type="button" disabled={busy || draft.automatic} onClick={reset}>{tr("恢复默认资源")}</button>
+        <span className="resource-mode">{defaults ? tr("默认配置") : tr("自定义配置")}{dirty ? " " + tr("· 未保存") : ""}</span>
+        <button className="text-button" type="button" disabled={busy || (draft.automatic && !preallocate)} onClick={reset}>{tr("恢复默认资源")}</button>
         <button type="submit" disabled={busy || !dirty}>{starting ? tr("正在保存…") : tr("保存资源配置")}</button>
       </div>
       {saved && <p role="status" className="field-help resource-save-note">{tr("已保存")}</p>}
@@ -159,7 +169,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       {data.configured_disk_bytes > 0 && <div className="setting-summary-row"><span>{tr("环境硬盘用量")}</span><strong>{fresh && guest?.disk_total_bytes ? `${gib(guest.disk_used_bytes)} / ${gib(guest.disk_total_bytes)}` : tr("等待采样")}</strong></div>}
       {data.host_disk_allocated_bytes > 0 && <div className="setting-summary-row"><span>{tr("主机硬盘实际占用")}</span><strong>{gib(data.host_disk_allocated_bytes)}</strong></div>}
       {fresh && guest?.oom_kills > 0 && <p className="field-help" role="status">{tr("本次环境启动后，系统因内存不足终止过") + " "}{guest.oom_kills}{" " + tr("个进程。请降低重任务的并行数量，或使用内存更多的主机。")}</p>}
-      {(observation?.pressure || observation?.host_pressure) && <p className="field-help" role="status">{observation.host_pressure ? tr("主机内存紧张，暂缓扩大分配。") : tr("环境内存紧张，正在上限内增加可用内存。达到上限后请减少同时运行的任务。")}</p>}
+      {observation?.preallocated && observation.pressure && <p className="field-help" role="status">{tr("环境内存紧张")}</p>}
+      {!observation?.preallocated && (observation?.pressure || observation?.host_pressure) && <p className="field-help" role="status">{observation.host_pressure ? tr("主机内存紧张，暂缓扩大分配。") : tr("环境内存紧张，正在上限内增加可用内存。达到上限后请减少同时运行的任务。")}</p>}
     </div>}
     {(resourceError || observation?.error) && <p role="alert" className="error-message"><SafetyMessage message={resourceError || observation.error} /></p>}
     {data?.running && <details className="resource-observation-note"><summary>{tr("资源统计说明")}</summary></details>}

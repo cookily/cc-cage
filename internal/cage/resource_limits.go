@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
@@ -17,7 +19,15 @@ type ResourceAllocation struct {
 	MemoryGiB int  `json:"memory_gib"`
 	CPUs      int  `json:"cpus"`
 	DiskGiB   int  `json:"disk_gib,omitempty"`
+	// Preallocate (启动时分配全部内存) takes the whole memory from the
+	// computer at start and keeps it until the environment stops, instead of
+	// as it is used. Only where PreallocationSupported.
+	Preallocate bool `json:"preallocate,omitempty"`
 }
+
+// PreallocationSupported reports whether 启动时分配全部内存 applies here: it
+// needs QEMU and the computer's free memory, which only Windows reports.
+func PreallocationSupported() bool { return runtime.GOOS == "windows" }
 
 const (
 	DefaultDiskGiB          = 24
@@ -36,33 +46,63 @@ func ResourceAllocationPath(configPath string) string {
 // a 32 GiB budget the guest rarely needs.
 const AutomaticMemoryCapGiB = 8
 
+// WindowsMinAutomaticGiB is the least memory an automatic allocation gives
+// on Windows (user, 2026-12-01), also over the host share: an 8 GiB PC
+// reports 7 GiB, whose half is 3. It is a ceiling filled as the environment
+// uses it, unless Preallocate takes it all at start.
+const WindowsMinAutomaticGiB = 4
+
+func automaticFloorGiB(goos string) int {
+	if goos == "windows" {
+		return WindowsMinAutomaticGiB
+	}
+	return 0
+}
+
+// hostReserveGiB is the free memory a start leaves to the host and QEMU.
+const hostReserveGiB = 1
+
 // AutomaticMemoryGiB is the memory ceiling of an automatic allocation on a
 // host whose share is shareGiB.
 func AutomaticMemoryGiB(shareGiB int, availableBytes uint64) int {
 	ceiling := min(shareGiB, AutomaticMemoryCapGiB)
-	if availableBytes == 0 {
-		return ceiling
+	if availableBytes > 0 {
+		ceiling = min(ceiling, max(2, int(availableBytes>>30)-hostReserveGiB))
 	}
-	// Leave one GiB for the host and QEMU, subject to the two-GiB guest minimum.
-	return min(ceiling, max(2, int(availableBytes>>30)-1))
+	return max(ceiling, automaticFloorGiB(runtime.GOOS))
 }
 
 // QEMUGuestMemoryFailure identifies the QEMU error when guest RAM cannot be allocated.
 const QEMUGuestMemoryFailure = "cannot set up guest memory"
 
-// WindowsStartupMemoryLow is returned before starting QEMU when even the
-// minimum guest allocation would consume the host reserve.
+// WindowsStartupMemoryLow is returned before starting QEMU when the computer
+// has too little free memory for a start, even one that takes it as used.
 const WindowsStartupMemoryLow = "Windows 可用物理内存不足 3 GiB"
 
+// StartupMemoryNotReserved is returned before starting QEMU when Preallocate
+// is on and the computer cannot give the whole memory and keep its reserve.
+// Windows would otherwise move other programs' memory to the page file.
+const StartupMemoryNotReserved = "无法为启动环境预留足够的内存"
+
 func (a ResourceAllocation) StartLimits() (int, int, error) {
-	var available uint64
+	available := host.WindowsAvailableMemory()
+	var sizing uint64
 	if a.Automatic {
-		available = host.WindowsAvailableMemory()
 		if available > 0 && available < 3<<30 {
 			return 0, 0, errors.New(WindowsStartupMemoryLow)
 		}
+		sizing = available
 	}
-	return a.Limits(available)
+	memory, cpus, err := a.Limits(sizing)
+	if err != nil {
+		return 0, 0, err
+	}
+	if need := memory + hostReserveGiB; a.Preallocate && available > 0 && available < uint64(need)<<30 {
+		// Rounded down: free memory just short of the need must not read as it.
+		free := math.Floor(float64(available)/(1<<30)*10) / 10
+		return 0, 0, fmt.Errorf("无法为启动环境预留足够的内存（需要 %d GiB，可用 %.1f GiB）", need, free)
+	}
+	return memory, cpus, nil
 }
 
 func (a ResourceAllocation) Limits(availableBytes uint64) (memory, cpus int, err error) {

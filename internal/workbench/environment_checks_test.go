@@ -140,6 +140,30 @@ func TestLowMemoryBeforeQEMUSaysWhatIsNeeded(t *testing.T) {
 	}
 }
 
+// 启动时分配全部内存: a start refused for memory says what it needs, however
+// it was refused, and offers the switch and the start.
+func TestMemoryNotReservedNamesTheSwitch(t *testing.T) {
+	healthyHost(t)
+	tools := []string{"settings:resources", "start"}
+	for _, tc := range []struct{ name, output, reason string }{
+		{"before QEMU", "Error: " + cage.StartupMemoryNotReserved + "（需要 9 GiB，可用 8.9 GiB）", "原因是无法为启动环境预留足够的内存（需要 9 GiB，可用 8.9 GiB）"},
+		{"by QEMU", "QEMU 启动失败：cannot set up guest memory 'pc.ram': no space", "原因是无法为启动环境预留足够的内存"},
+	} {
+		f := environmentFailure("up", "启动环境", errors.New("exit status 1"), tc.output, failureFacts{memoryGiB: 8, preallocate: true})
+		if f == nil || f.Reason != tc.reason || !reflect.DeepEqual(f.Tools, tools) {
+			t.Fatalf("%s: %+v", tc.name, f)
+		}
+		if f.Error() != "启动环境失败，"+tc.reason+"。解决建议：关闭「启动时分配全部内存」，或关闭其他程序减少内存占用。" {
+			t.Fatalf("%s: %q", tc.name, f.Error())
+		}
+	}
+	hostFreeMemory = func() uint64 { return 2 << 30 }
+	f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "starting\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true})
+	if f == nil || f.Reason != "原因是无法为启动环境预留足够的内存" {
+		t.Fatalf("unexplained start: %+v", f)
+	}
+}
+
 // A browser that never answers after the start says where and how long (A17).
 func TestBrowserNotReadySaysWhereAndHowLong(t *testing.T) {
 	f := browserNotReady(9 * time.Second)

@@ -124,6 +124,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"memory_gib": memory, "cpus": cpus, "disk_gib": diskGiB,
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
+		"preallocate": a.Preallocate, "preallocate_available": cage.PreallocationSupported(),
 		"resource_error":           allocationError,
 		"recommended_memory_bytes": uint64(recommendedMemory) << 30, "recommended_cpus": maxCPUs,
 		"recommended_disk_bytes":  uint64(cage.DefaultDiskGiB) << 30,
@@ -131,14 +132,19 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"configured_disk_bytes":     configuredDiskBytes,
 		"host_disk_allocated_bytes": hostDiskAllocated,
 		"disk_change_pending":       diskChanged,
-		"restart_required":          running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil),
-		"observation":               observation,
+		"restart_required": running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil ||
+			observation.Preallocated != (a.Preallocate && cage.PreallocationSupported())),
+		"observation": observation,
 	})
 }
 
 func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Allocation *cage.ResourceAllocation `json:"allocation"`
+		Allocation *struct {
+			cage.ResourceAllocation
+			// Left out: 启动时分配全部内存 stays as it is.
+			Preallocate *bool `json:"preallocate"`
+		} `json:"allocation"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -181,7 +187,14 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
 			return
 		}
-		err := writePrivate(cage.ResourceAllocationPath(s.configPath), input.Allocation)
+		allocation := input.Allocation.ResourceAllocation
+		saved, err := cage.LoadResourceAllocation(s.configPath)
+		allocation.Preallocate = err == nil && saved.Preallocate
+		if input.Allocation.Preallocate != nil {
+			allocation.Preallocate = *input.Allocation.Preallocate
+		}
+		allocation.Preallocate = allocation.Preallocate && cage.PreallocationSupported()
+		err = writePrivate(cage.ResourceAllocationPath(s.configPath), allocation)
 		s.op.Unlock()
 		if err != nil {
 			requestError(w, err)

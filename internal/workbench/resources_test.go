@@ -84,6 +84,38 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	check(8, 5)
 }
 
+// 启动时分配全部内存 is saved with the sizes, and kept by a save that leaves
+// it out (an agent's, say).
+func TestPreallocateIsSavedAndKept(t *testing.T) {
+	s := testServer(t)
+	supported := cage.PreallocationSupported()
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0}}`, false},
+		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0,"preallocate":true}}`, supported},
+		{`{"allocation":{"automatic":false,"memory_gib":2,"cpus":1}}`, supported},
+		{`{"allocation":{"automatic":true,"memory_gib":0,"cpus":0,"preallocate":false}}`, false},
+	} {
+		if w := request(s, "POST", "/api/environment/resources", s.origin, tc.body, true); w.Code != 200 {
+			t.Fatal(tc.body, w.Code, w.Body.String())
+		}
+		a, err := cage.LoadResourceAllocation(s.configPath)
+		if err != nil || a.Preallocate != tc.want {
+			t.Fatalf("%s: %+v %v", tc.body, a, err)
+		}
+		var data struct {
+			Preallocate bool `json:"preallocate"`
+			Available   bool `json:"preallocate_available"`
+		}
+		w := request(s, "GET", "/api/environment/resources", "", "", true)
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Preallocate != tc.want || data.Available != supported {
+			t.Fatalf("%s: %s (%v)", tc.body, w.Body, err)
+		}
+	}
+}
+
 func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
 	oldMem, oldCPU, oldAvailable := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
 	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = oldMem, oldCPU, oldAvailable })

@@ -49,12 +49,17 @@ func Run(args []string) bool {
 	}
 	var diagnosticStream *diagnostics.Stream
 	if path := os.Getenv(cage.ConfigEnv); path != "" {
+		// The start checked that the computer has the memory
+		// (cage.ResourceAllocation.StartLimits).
+		if allocation, err := cage.LoadResourceAllocation(path); err == nil {
+			driver.PreallocateMemory = allocation.Preallocate && cage.PreallocationSupported()
+		}
 		hostagent.ManageResources = func(ctx context.Context, dir string, cfg *limatype.LimaYAML, balloon driver.MemoryBalloon, read func(context.Context, string) ([]byte, error)) func() {
 			maximum, err := units.RAMInBytes(*cfg.Memory)
 			if err != nil || *cfg.OS != limatype.LINUX {
 				return func() {}
 			}
-			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, read, balloon.SetMemoryTarget)
+			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, driver.PreallocateMemory, read, balloon.SetMemoryTarget)
 		}
 		store := diagnostics.New(filepath.Dir(path))
 		diagnosticStream = hostagentDiagnostics(store, os.Stderr)
