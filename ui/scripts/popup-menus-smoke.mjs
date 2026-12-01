@@ -180,6 +180,25 @@ await run("a right click on a project leaves only the project menu", {}, async (
   assert.equal(await menus(), 1);
 });
 
+// Its items once counted as one line, and the menu was as wide as all of them
+// together (349 px).
+await run("the project menu is as wide as its widest item needs", {}, async ({ page }) => {
+  await page.locator(".sidebar-project").first().click({ button: "right" });
+  const menu = page.locator("#project-action-menu");
+  await menu.waitFor();
+  const { width, widest, least } = await menu.evaluate((element) => {
+    const rows = [...element.querySelectorAll("button")].map((row) => {
+      const kept = row.style.cssText;
+      row.style.width = "max-content";
+      const needed = row.getBoundingClientRect().width;
+      row.style.cssText = kept;
+      return needed;
+    });
+    return { width: element.getBoundingClientRect().width, widest: Math.max(...rows), least: parseFloat(getComputedStyle(element).minWidth) };
+  });
+  assert.ok(width <= Math.max(least, widest + 14) + 1, `the menu is ${width} px wide, its widest item ${widest} px`);
+});
+
 await run("Ctrl+W closes the menu, and only then the page under it", {}, async ({ page, menus, openAccounts, openScheduling }) => {
   const accountsPage = page.locator(".management-page");
   await openAccounts();

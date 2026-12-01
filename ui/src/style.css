@@ -464,7 +464,10 @@ button.large {
   color: var(--ink);
   animation: popover-in 140ms var(--ease-out);
 }
+/* One per line: as inline boxes, all of them together, as if on one line,
+   would set the menu's width. */
 .menu button {
+  display: flex;
   border: 0;
   background: none;
   width: 100%;
