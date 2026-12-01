@@ -176,6 +176,15 @@ type conversationView struct {
 
 const conversationViewLimit = 32
 
+// cliChannelEnvironment tells the helper where account exits don't exist: it
+// then need not keep account checks off the network (claude_agents).
+func (s *Server) cliChannelEnvironment() string {
+	if s.accountDesktopsSupported() {
+		return ""
+	}
+	return "env ACCOUNT_EXITS=none "
+}
+
 func cliChannelCommand(mode, argument string) string {
 	// Versioned helpers let an open terminal keep its original protocol while a
 	// rebuilt host begins new sessions. No account configuration is overwritten.
@@ -204,7 +213,7 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 		return err
 	}
 	// Profile output goes to stderr; the login shell keeps the user's PATH.
-	script := "exec 3>&1 1>&2; exec /bin/bash -lc " + shellescape.Quote("exec 1>&3 3>&-; exec "+cliChannelCommand(mode, "-"))
+	script := "exec 3>&1 1>&2; exec /bin/bash -lc " + shellescape.Quote("exec 1>&3 3>&-; exec "+s.cliChannelEnvironment()+cliChannelCommand(mode, "-"))
 	var result bytes.Buffer
 	var stderr fileControlStderr
 	exit := -1
@@ -760,7 +769,7 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	data, _ := json.Marshal(payload)
 	record.CanSend = new(bool)
 	record.ConnectionNotice = ""
-	body := "exec " + cliChannelCommand("terminal", string(data))
+	body := "exec " + s.cliChannelEnvironment() + cliChannelCommand("terminal", string(data))
 	directory := record.GuestWorkspace
 	if directory == "" {
 		directory = guestPath(workspace)

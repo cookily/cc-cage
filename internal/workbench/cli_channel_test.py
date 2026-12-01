@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import select
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -373,7 +374,7 @@ class ChannelTests(unittest.TestCase):
             completed.stdout = "[]"
             registration.unlink()
             self.assertFalse(any(item["running"] for item in channel.discover(request)))
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1, "nothing is registered, so the CLI need not start")
 
     def test_discovery_identifies_desktop_from_live_registration_only(self):
         self.history(self.session, self.project, [{"type":"user", "entrypoint":"claude-desktop", "message":{"content":"hello"}}])
@@ -586,6 +587,60 @@ class ChannelTests(unittest.TestCase):
             self.assertTrue(detail["external_running"])
             self.assertFalse(detail["paused"])
             self.assertFalse(detail["channel_ready"])
+
+    def test_the_session_listing_runs_without_network(self):
+        # With a login, `claude agents` contacts Anthropic: in the
+        # environment's network that left by the wrong exit for an account
+        # with its own.
+        config = "/home/cage/profiles/it's one"
+        completed = subprocess.CompletedProcess([], 0, "[]", "")
+        environment = {"PATH": "/usr/local/bin:/usr/bin", "HOME": "/home/cage"}
+        with patch.object(channel.sys, "platform", "linux"), patch.dict(channel.os.environ, environment, clear=True), \
+                patch.object(channel.subprocess, "run", return_value=completed) as run:
+            self.assertEqual(channel.running_sessions(config), [])
+            command, env = run.call_args.args[0], run.call_args.kwargs["env"]
+            self.assertEqual(command, ["/bin/bash", "--noprofile", "--norc", "-c", channel.OFFLINE])
+            payload = env["ROUTE_COMMAND"]
+            self.assertTrue(payload.endswith("; exec timeout -k 1 8 claude agents --json"), payload)
+            self.assertIn("export CLAUDE_CONFIG_DIR=" + shlex.quote(config) + "; ", payload)
+            self.assertIn("export PATH=/usr/local/bin:/usr/bin; ", payload)
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], config)
+            # Isolation that cannot be made is a failure, never a listing.
+            run.return_value = subprocess.CompletedProcess([], 1, "", "unshare failed: Operation not permitted")
+            with self.assertRaises(ValueError):
+                channel.running_sessions(config)
+            self.assertEqual(run.call_count, 2)
+            # Containers have no account exits.
+            run.return_value = completed
+            with patch.dict(channel.os.environ, {"ACCOUNT_EXITS": "none"}):
+                channel.running_sessions(config)
+            self.assertEqual(run.call_args.args[0], ["claude", "agents", "--json"])
+
+    def test_polls_start_the_cli_only_for_a_registration_that_may_run(self):
+        config = self.home / ".claude"
+        sessions = config / "sessions"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        rows = [{"sessionId": self.session, "pid": child.pid, "status": "idle"}]
+        with patch.object(channel, "running_sessions", side_effect=lambda config="": [dict(row) for row in rows]) as calls:
+            self.assertEqual(channel.running_sessions_cached(str(config)), [])
+            self.assertEqual(calls.call_count, 0, "nothing is registered")
+            registration = sessions / (str(child.pid) + ".json")
+            channel.save(registration, rows[0])
+            self.assertEqual(len(channel.running_sessions_cached(str(config))), 1)
+            self.assertEqual(calls.call_count, 1)
+            child.kill(); child.wait()
+            channel.save(registration, {**rows[0], "status": "busy"})
+            self.assertEqual(channel.running_sessions_cached(str(config)), [])
+            self.assertEqual(calls.call_count, 1, "the registered process has ended")
+            # Checks that need certainty still ask the CLI.
+            channel.running_sessions_cached(str(config), fresh=True)
+            self.assertEqual(calls.call_count, 2)
+            # So does a registration that names no process.
+            registration.unlink()
+            channel.save(sessions / "background.json", {"sessionId": self.session})
+            channel.running_sessions_cached(str(config))
+            self.assertEqual(calls.call_count, 3)
 
     def test_discovery_fresh_request_bypasses_guest_listing_cache(self):
         # A forced refresh from the workbench ("fresh") must rerun the process

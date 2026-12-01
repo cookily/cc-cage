@@ -554,11 +554,16 @@ func wrapAccountNamespace(namespace, setup, command string) string {
 // where `unshare -nm` returns EPERM (#814). It never falls back to running
 // unisolated.
 func wrapOfflineAccountNamespace(command string) string {
+	return "ROUTE_COMMAND=" + shellescape.Quote(command) + "; export ROUTE_COMMAND\n" + offlineNamespaceScript()
+}
+
+// offlineNamespaceScript runs $ROUTE_COMMAND as wrapOfflineAccountNamespace
+// says. cli_channel.py has the same text (OFFLINE), for the session list.
+func offlineNamespaceScript() string {
 	enterPrivileged := accountNamespaceMaskSockets + "\n" + `exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups /bin/bash -c '` + accountNamespaceRunPayload + `'`
 	enterDirect := accountNamespaceMaskSockets + "\n" + accountNamespaceRunPayload
 	probePrivileged := `set -eu; mount --make-rprivate /; exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups true`
-	return "ROUTE_COMMAND=" + shellescape.Quote(command) + "; export ROUTE_COMMAND\n" +
-		"if [ \"$(id -u)\" -eq 0 ] && unshare -nm /bin/bash -c 'set -eu; mount --make-rprivate /' 2>/dev/null; then\n" +
+	return "if [ \"$(id -u)\" -eq 0 ] && unshare -nm /bin/bash -c 'set -eu; mount --make-rprivate /' 2>/dev/null; then\n" +
 		"  exec unshare -nm /bin/bash -c " + shellescape.Quote(enterDirect) + "\n" +
 		"fi\n" +
 		"if command -v sudo >/dev/null 2>&1 && sudo -n --preserve-env=ROUTE_COMMAND,HOME,USER,LOGNAME,TERM unshare -nm /bin/bash -c " + shellescape.Quote(probePrivileged) + " 2>/dev/null; then\n" +

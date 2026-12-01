@@ -523,12 +523,24 @@ def read_cache(path):
 AGENTS_REFRESH = 30
 
 
+def may_be_running(registration):
+    """Whether the session of this registration (<pid>.json) may still run."""
+    pid = registration[:-len(".json")]
+    return not pid.isascii() or not pid.isdigit() or live(int(pid))
+
+
 def running_sessions_cached(config, fresh=False):
+    """For the session list and views, which ask every few seconds; fresh
+    asks the CLI itself. Checks that decide something (handoff, an account
+    switch, a purge) call running_sessions."""
     try:
         with os.scandir(Path(config) / "sessions") as entries:
             sig = sorted([e.name, *stamp(e.stat())] for e in entries if e.name.endswith(".json"))
     except FileNotFoundError:
         sig = []
+    # Nothing registered still runs: the CLI need not start to say so.
+    if not fresh and not any(may_be_running(entry[0]) for entry in sig):
+        return []
     path = cache_path("agents", config)
     cached = {} if fresh else read_cache(path)
     rows, at = cached.get("rows"), cached.get("at")
@@ -761,11 +773,60 @@ def active_sessions(session_id, config=""):
     return [row for row in running_sessions(config) if row.get("sessionId") == session_id]
 
 
-def running_sessions(config=""):
-    env = dict(os.environ)
+# Runs $ROUTE_COMMAND with no network at all: an empty network namespace, and
+# no way to the resolver or the bus over their sockets. It never runs it any
+# other way. The same text as offlineNamespaceScript in account_network.go (a
+# test compares them).
+OFFLINE = r"""if [ "$(id -u)" -eq 0 ] && unshare -nm /bin/bash -c 'set -eu; mount --make-rprivate /' 2>/dev/null; then
+  exec unshare -nm /bin/bash -c 'set -eu
+mount --make-rprivate /
+for endpoint in /run/systemd/resolve/io.systemd.Resolve /run/nscd/socket /run/dbus/system_bus_socket; do
+  if [ -S "$endpoint" ]; then mount --bind /dev/null "$endpoint"; fi
+done
+script=$ROUTE_COMMAND; unset ROUTE_COMMAND SUDO_COMMAND SUDO_UID SUDO_GID SUDO_USER; exec /bin/bash -c "$script"'
+fi
+if command -v sudo >/dev/null 2>&1 && sudo -n --preserve-env=ROUTE_COMMAND,HOME,USER,LOGNAME,TERM unshare -nm /bin/bash -c 'set -eu; mount --make-rprivate /; exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups true' 2>/dev/null; then
+  exec sudo -n --preserve-env=ROUTE_COMMAND,HOME,USER,LOGNAME,TERM unshare -nm /bin/bash -c 'set -eu
+mount --make-rprivate /
+for endpoint in /run/systemd/resolve/io.systemd.Resolve /run/nscd/socket /run/dbus/system_bus_socket; do
+  if [ -S "$endpoint" ]; then mount --bind /dev/null "$endpoint"; fi
+done
+exec setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --init-groups /bin/bash -c '"'"'script=$ROUTE_COMMAND; unset ROUTE_COMMAND SUDO_COMMAND SUDO_UID SUDO_GID SUDO_USER; exec /bin/bash -c "$script"'"'"''
+fi
+exec unshare -Urnm /bin/bash -c 'set -eu
+mount --make-rprivate /
+for endpoint in /run/systemd/resolve/io.systemd.Resolve /run/nscd/socket /run/dbus/system_bus_socket; do
+  if [ -S "$endpoint" ]; then mount --bind /dev/null "$endpoint"; fi
+done
+script=$ROUTE_COMMAND; unset ROUTE_COMMAND SUDO_COMMAND SUDO_UID SUDO_GID SUDO_USER; exec /bin/bash -c "$script"'"""
+
+
+def claude_agents(config=""):
+    """`claude agents --json`, the CLI's list of sessions on this machine.
+
+    With a login in the config the CLI also contacts Anthropic, and tries to
+    refresh an expired login, whatever the variables that turn traffic off say
+    (2.1.333, 2026-12-01). This helper runs in the environment's network, so
+    an account with its own exit would be seen at the environment's. The list
+    is local, so it gets no network. Containers (ACCOUNT_EXITS=none) have no
+    account exits and may not be able to make a network namespace.
+    """
+    env = {**os.environ, "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
     if config:
-        env["CLAUDE_CONFIG_DIR"] = config
-    listing = subprocess.run(["claude", "agents", "--json"], env=env, capture_output=True, text=True, timeout=10)
+        env["CLAUDE_CONFIG_DIR"] = str(config)
+    command = ["claude", "agents", "--json"]
+    if sys.platform.startswith("linux") and env.get("ACCOUNT_EXITS") != "none":
+        # sudo keeps little of the environment. The inner limit ends the CLI
+        # as its own user; this process may not be allowed to stop sudo.
+        kept = ("PATH", "LANG", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+        exports = "".join("export %s=%s; " % (name, shlex.quote(env[name])) for name in kept if name in env)
+        env["ROUTE_COMMAND"] = exports + "exec timeout -k 1 8 " + " ".join(command)
+        command = ["/bin/bash", "--noprofile", "--norc", "-c", OFFLINE]
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+
+
+def running_sessions(config=""):
+    listing = claude_agents(config)
     if listing.returncode != 0:
         raise ValueError("无法检查原会话是否仍在运行")
     return [row for row in json.loads(listing.stdout) if live(row.get("pid"))]
@@ -890,7 +951,7 @@ def prepare_account_switch(request):
             save(ROOT / connection / "state.json", state)
     # Any other live worker in this account can represent a background
     # child of the source. The registry does not expose a complete ancestry.
-    listing = subprocess.run(["claude", "agents", "--json"], env={**os.environ, "CLAUDE_CONFIG_DIR": str(config)}, capture_output=True, text=True, timeout=10)
+    listing = claude_agents(config)
     if listing.returncode != 0:
         raise ValueError("无法确认后台任务，未切换账号")
     agents = json.loads(listing.stdout)

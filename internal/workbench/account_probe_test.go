@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 func writeFakeTool(t *testing.T, dir, name, body string) {
@@ -37,6 +39,22 @@ func runOfflineNamespaceWrapper(t *testing.T, binDir, payload string) (stdout, s
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
 	return outBuf.String(), errBuf.String(), err
+}
+
+// The session list runs the CLI offline with the same script; a changed copy
+// would send an account's traffic out of the wrong exit, or nowhere.
+func TestCLIChannelUsesTheSameOfflineScript(t *testing.T) {
+	helper := strings.ReplaceAll(cliChannelHelper, "\r\n", "\n")
+	if !strings.Contains(helper, "\nOFFLINE = r\"\"\""+offlineNamespaceScript()+"\"\"\"\n") {
+		t.Fatal("cli_channel.py's OFFLINE differs from offlineNamespaceScript")
+	}
+	if strings.Count(helper, `"agents", "--json"`) != 1 {
+		t.Fatal("claude agents is started outside claude_agents")
+	}
+	command := wrapOfflineAccountNamespace("echo 'hi'")
+	if want := "ROUTE_COMMAND=" + shellescape.Quote("echo 'hi'") + "; export ROUTE_COMMAND\n" + offlineNamespaceScript(); command != want {
+		t.Fatal(command)
+	}
 }
 
 func TestWrapOfflineAccountNamespacePaths(t *testing.T) {
