@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { ArrowUp } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
-import { MenuGroup, PopupMenu, RadioItem } from "./popup-menu";
+import { MenuGroup, PopupMenu, RadioItem, SwitchItem } from "./popup-menu";
 import { SWITCH_POLICIES } from "./session-account";
+import { ferryNode, viaChoices, viaUsable } from "./account-exit.mjs";
 
 // 账号列表 toolbar menus: 均衡分配 and 添加账号. One is open at a time.
 export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, onChange }) {
@@ -38,23 +39,43 @@ export function SchedulingMenu({ anchor, onClose, scheduling, accounts, busy, on
   </PopupMenu>;
 }
 
-export function AddAccountMenu({ anchor, onClose, proxySources, node, onNode, disabled, onStart }) {
+// via is null while 「需要前置」 is off, "" while it is on with no node chosen.
+export function AddAccountMenu({ anchor, onClose, proxySources, ferryVia, node, onNode, via, onVia, disabled, onStart }) {
   const tr = useTranslation();
   const available = !node || proxySources.some((source) => source.nodes.some((n) => n.id === node && !n.blocked_reason));
+  const ferry = ferryNode(proxySources, node);
+  const switchable = Boolean(node) && !ferry;
+  const choices = switchable && via !== null ? viaChoices(proxySources, node) : [];
+  const ready = available && (!switchable || via === null || viaUsable(proxySources, node, via));
+  // The exits list gets shorter when the 前置 list opens: keep the exit in view.
+  const exits = useRef(null);
+  const viaShown = via !== null;
+  useLayoutEffect(() => {
+    exits.current?.querySelector('[aria-checked="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [viaShown]);
   return <PopupMenu anchor={anchor} onClose={onClose} label={tr("添加账号")} className="claude-add-menu">
-    <div className="popup-menu-scroll">
+    <div ref={exits} className="popup-menu-scroll claude-add-exits">
       <MenuGroup label={tr("账号出口")}>
         <RadioItem checked={!node} onSelect={() => onNode("")}>{tr("跟随环境出口")}</RadioItem>
       </MenuGroup>
       {proxySources.map((source) => <MenuGroup key={source.id} label={source.name} title={source.name}>
         {source.nodes.map((n) => <RadioItem key={n.id} checked={node === n.id} disabled={Boolean(n.blocked_reason)}
-          title={n.name} onSelect={() => onNode(n.id)}>
+          title={n.name} hint={source.ferry && ferryVia ? tr("经 {0}", ferryVia) : ""} onSelect={() => onNode(n.id)}>
           {n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}
         </RadioItem>)}
       </MenuGroup>)}
     </div>
+    {switchable && <>
+      <div className="popup-menu-separator" role="separator" />
+      <SwitchItem label={tr("需要前置")} checked={via !== null} disabled={disabled} onChange={(on) => onVia(on ? "" : null)} />
+      {via !== null && <div className="popup-menu-scroll claude-add-vias" role="group" aria-label={tr("前置")}>
+        {choices.map((source) => <MenuGroup key={source.id} label={source.name} title={source.name}>
+          {source.nodes.map((n) => <RadioItem key={n.id} checked={via === n.id} title={n.name} onSelect={() => onVia(n.id)}>{n.name}</RadioItem>)}
+        </MenuGroup>)}
+      </div>}
+    </>}
     <div className="popup-menu-footer">
-      <button type="button" role="menuitem" className="primary" disabled={disabled || !available} onClick={onStart}>{tr("开始授权")}</button>
+      <button type="button" role="menuitem" className="primary" disabled={disabled || !ready} onClick={onStart}>{tr("开始授权")}</button>
     </div>
   </PopupMenu>;
 }

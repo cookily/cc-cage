@@ -79,11 +79,12 @@ export function PopupMenu({ anchor, label, onClose, className = "", children }) 
   );
 }
 
-// Arrow keys, Home and End move between the enabled buttons of a popup.
+// Arrow keys, Home and End move between the enabled items of a popup: its
+// buttons and its switches (Space toggles one).
 export function moveFocus(element, event) {
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
   event.preventDefault();
-  const items = [...element.querySelectorAll("button:not(:disabled)")];
+  const items = [...element.querySelectorAll('button:not(:disabled), input[role="switch"]:not(:disabled)')];
   if (!items.length) return;
   const index = items.indexOf(document.activeElement);
   const next = event.key === "Home" ? 0
@@ -103,13 +104,22 @@ export function focusChecked(element) {
 // The leading circle is the StatusIcon language used across the app (the
 // settings node list too): empty ring = not chosen, blue dot = chosen.
 // waiting: no choice for now (a save), but unlike disabled it keeps the focus,
-// so the arrow keys still work.
-export function RadioItem({ checked, disabled, waiting, title, value, role = "menuitemradio", onSelect, children }) {
+// so the arrow keys still work. hint: a short state after the name.
+export function RadioItem({ checked, disabled, waiting, title, value, hint, role = "menuitemradio", onSelect, children }) {
   return <button type="button" role={role} aria-checked={checked} className="popup-menu-item popup-menu-radio"
     data-value={value} disabled={disabled} aria-disabled={waiting || undefined} title={title} onClick={() => { if (!checked && !waiting) onSelect(); }}>
     <StatusIcon state={checked ? "selected" : "idle"} size={15} className="popup-menu-radio-mark" />
     <span>{children}</span>
+    {hint && <small className="popup-menu-hint">{hint}</small>}
   </button>;
+}
+
+// A switch row inside a popup (添加账号 → 需要前置).
+export function SwitchItem({ checked, disabled, label, onChange }) {
+  return <label className="popup-menu-switch">
+    <span>{label}</span>
+    <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+  </label>;
 }
 
 export function MenuGroup({ label, role = "group", title, children }) {

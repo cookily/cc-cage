@@ -65,7 +65,7 @@ try{
   await add.getByRole("menuitem",{name:"开始授权",exact:true}).click();
   await page.getByText("正在等待 Claude 授权…").waitFor();
   assert.equal(await page.getByRole("menu").count(),0);
-  assert.deepEqual(starts,[{kind:"claude-login",background_login:true,login_proxy_node:"fixture-node"}]);
+  assert.deepEqual(starts,[{kind:"claude-login",background_login:true,login_proxy_node:"fixture-node",login_proxy_via:""}]); // "" is off: left out, the draft would keep its 前置
   await page.getByRole("button",{name:"顺序优先",exact:true}).click();
   await menu.waitFor();
   await page.keyboard.press("Escape");

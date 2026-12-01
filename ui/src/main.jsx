@@ -57,7 +57,8 @@ import { ProjectRecovery } from "./project-recovery";
 import { DesktopPanes, useAccountDesktops } from "./account-desktops";
 import { desktopLabel, desktopTitle, fallbackDesktopInstance } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
-import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
+import { ClaudeAccountsPanel, accountRouteDialog, useClaudeAccounts } from "./claude-accounts";
+import { startLoginOnRoute } from "./account-exit.mjs";
 import { AccountProvider, AccountGate, useAccount } from "./account";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
 import { useDownloadNotifications, useDesktopFiles } from "./browser-downloads";
@@ -88,7 +89,7 @@ import { needsProxySetup } from "./onboarding-state.mjs";
 import { statusExitText } from "./status-exit.mjs";
 import { StatusActivity, StatusBarHost, operationLogOpen } from "./status-activity";
 import { FailureCard } from "./failure-card";
-import { TOOL_CANCELED, desktopFlow, enableClientHelloSplit, enableInstallTLS12, openSettingsSection, reapplyNode, recheckNetwork, refreshSource, restoreFerry } from "./failure-flows.mjs";
+import { TOOL_CANCELED, desktopFlow, enableClientHelloSplit, enableInstallTLS12, openSettingsSection, reapplyNode, recheckNetwork, refreshSource, restoreFerry, waitForJob } from "./failure-flows.mjs";
 import { accountName, setPrivacyMasked, usePrivacyMask } from "./privacy-mask.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -793,12 +794,19 @@ function App() {
       claudeProfiles.load();
     }
   };
-  const authorizeAccount = async (id, proxyNode) => {
+  const authorizeAccount = async (id, proxyNode, proxyVia) => {
     browserDismissed.current = false;
-    const result = await api("/terminals", {
+    const start = () => api("/terminals", {
       kind: "claude-login", background_login: true,
-      ...(id ? { claude_account_id: id } : { login_proxy_node: proxyNode || "" }),
+      ...(id ? { claude_account_id: id } : { login_proxy_node: proxyNode || "", ...(proxyNode ? { login_proxy_via: proxyVia || "" } : {}) }),
     });
+    const result = id ? await start() : await startLoginOnRoute({
+      start,
+      send: (input) => api("/claude-accounts", { action: "login_exit", proxy_node_id: proxyNode, proxy_via_id: proxyVia || "", ...input }),
+      confirm: () => confirm(accountRouteDialog()),
+      waitJob: (job) => waitForJob(api, job),
+    });
+    if (!result) return null;
     accountLogin.current = result.id;
     setEnrollmentID(result.id);
     const tab = browserSnapshot.current?.tabs?.find(t => t.id === browserSnapshot.current.active && t.login);
@@ -2197,7 +2205,7 @@ function App() {
                   }}
                   onConfirm={confirm} onInstall={async () => {
                     await action("/tailscale/install", {});
-                  }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} desktopNetwork={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
+                  }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} ferryVia={proxy?.account_via_auto ? tr("自动前置") : proxy?.account_via || ""} desktopNetwork={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
                   running={status.vm_running} environmentBusy={busy || storageRecovery}
                   login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={() => api("/terminals/"+enrollmentID, undefined, "DELETE")} />}
               </div>

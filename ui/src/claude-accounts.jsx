@@ -1,8 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Globe2, Layers, Pencil, Plus, RefreshCw, SlidersHorizontal, TerminalSquare, Timer, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
 import { AddAccountMenu, SchedulingMenu } from "./account-menus";
+import { changeAccountRoute, ferryNode, nodeName, viaChoices, viaForExit, viaUsable } from "./account-exit.mjs";
+import { waitForJob } from "./failure-flows.mjs";
 import crabIcon from "./claude-account-crab.svg";
 import "./claude-accounts.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
@@ -27,9 +29,10 @@ export function useClaudeAccounts() {
         setRegistry(value);
         setError("");
       }
-      return value.accounts;
+      return value;
     } catch (e) {
-      if (generation.current === request) setError(e.message);
+      // A change the user is asked about first is not an error (changeAccountRoute).
+      if (generation.current === request && e.recovery !== "account-route-confirm") setError(e.message);
       if (change) throw e;
     } finally {
       if (change) pendingMutation.current--;
@@ -273,6 +276,13 @@ function accountCaption(profile, masked) {
   return profile.number ? `${accountNumber(profile.number)} ${label}` : label;
 }
 
+// Asked before the core restarts for an account's route.
+export const accountRouteDialog = () => ({
+  title: translate("应用账号线路？"),
+  body: translate("代理核心会重启，所有连接会断开。"),
+  confirm: translate("应用"),
+});
+
 function AccountNameForm({ profile, busy, perform, change }) {
   const tr = useTranslation();
   const [draft, setDraft] = useState(null);
@@ -281,7 +291,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   return <form className="claude-account-setting-form" onSubmit={event => {
     event.preventDefault();
     if (!busy && value.trim() && value !== saved) perform(async () => {
-      const accounts = await change({ action: "update", id: profile.id, name: value });
+      const accounts = (await change({ action: "update", id: profile.id, name: value }))?.accounts;
       if (!accounts?.some(account => account.id === profile.id && account.name === value)) {
         throw new Error(tr("当前后台没有提供所需功能。请确认应用与后台已完成更新。"));
       }
@@ -297,7 +307,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ proxySources, desktopNetwork, profile, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount }) {
+function ProfileCard({ proxySources, ferryVia, desktopNetwork, profile, environment, usageEnvironment, busy, active, defaultActive, perform, change, changeRoute, login, cancelDraft, removeAccount }) {
   const tr = useTranslation();
   const masked = usePrivacyMask();
   const [renaming, setRenaming] = useState(false);
@@ -313,14 +323,46 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
   const codeStatusTitle = profile.code_unlinked ? tr("Code 待授权") : "Code · " + (statusLabels[profile.status] ? tr(statusLabels[profile.status]) : tr("状态未知"));
   const desktopStatusTitle = profile.desktop_status === "ready" ? tr("Desktop 已授权") : profile.desktop_instance_id ? tr("Desktop 待登录") : tr("Desktop 首次使用时授权");
+  const boundNode = nodeName(proxySources, profile.proxy_node_id) ? profile.proxy_node_id : "";
+  const boundFerry = ferryNode(proxySources, boundNode);
+  const savedVia = profile.proxy_via_id || "";
+  const viaName = viaUsable(proxySources, profile.proxy_node_id, savedVia) ? nodeName(proxySources, savedVia) : "";
+  const viaSwitch = useId();
+  // The exit a 前置 is being chosen for, not saved yet; null when none is.
+  const [choosing, setChoosing] = useState(null);
+  const [applying, setApplying] = useState(false);
+  useEffect(() => { setChoosing(null); }, [profile.proxy_via_id, profile.proxy_node_id]);
+  const exit = choosing ?? boundNode;
+  const setRoute = (route) => perform(async () => {
+    setApplying(true);
+    try { await changeRoute({ action: "update", id: profile.id, ...route }); }
+    finally { setApplying(false); }
+  });
+  const chooseExit = (node) => {
+    const ferry = !node || ferryNode(proxySources, node);
+    // The 前置 stays with the new exit; one that cannot is chosen again
+    // before anything is saved.
+    if (!ferry && (choosing !== null || savedVia && !viaUsable(proxySources, node, savedVia))) setChoosing(node);
+    else setRoute({ proxy_node_id: node });
+  };
+  // On only once the route is in use: until then the account does not go
+  // through the 前置.
+  const viaOn = Boolean(savedVia) && choosing === null && !profile.route_pending && !applying;
+  const switchVia = () => {
+    if (choosing !== null) setChoosing(null);
+    else if (viaOn) setRoute({ proxy_node_id: boundNode, proxy_via_id: "" });
+    else if (savedVia) setRoute({ proxy_node_id: boundNode, proxy_via_id: savedVia });
+    else setChoosing(boundNode);
+  };
+  // The chip names the whole account route: 「香港 01 → VPS 日本」.
   const boundNodeName = useMemo(() => {
     if (!profile.proxy_node_id) return profile.desktop_dedicated_network ? tr("已有手动网络") : "";
-    for (const source of proxySources) {
-      const found = source.nodes.find(node => node.id === profile.proxy_node_id);
-      if (found) return found.name;
-    }
-    return tr("已绑定节点不可用");
-  }, [profile.proxy_node_id, profile.desktop_dedicated_network, proxySources, tr]);
+    const exit = nodeName(proxySources, profile.proxy_node_id);
+    if (!exit) return tr("已绑定节点不可用");
+    const via = boundFerry ? ferryVia : savedVia ? viaName || tr("前置节点不可用") : "";
+    const route = via ? `${via} → ${exit}` : exit;
+    return profile.route_pending ? tr("{0}（未应用）", route) : route;
+  }, [profile.proxy_node_id, savedVia, profile.desktop_dedicated_network, profile.route_pending, proxySources, boundFerry, ferryVia, viaName, tr]);
   const hasRoutingConfig = Boolean((desktopNetwork && boundNodeName) || profile.handoff_group);
   return <article className="claude-profile" aria-label={caption} data-enabled={profile.enabled}>
     <div className="claude-profile-heading">
@@ -393,19 +435,43 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
         )}
         </div>
         <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />
-        {desktopNetwork && <label className="claude-config-field"><span>{tr("账号出口")}</span>
-          <InlineSelect aria-label={displayName + " " + tr("的代理节点")}
-            value={profile.proxy_node_id || (profile.desktop_dedicated_network ? "legacy" : "")} disabled={busy}
-            onValueChange={node => perform(() => change({ action: "update", id: profile.id, proxy_node_id: node }))}>
-            <option value="">{tr("跟随环境出口")}</option>
-            {profile.desktop_dedicated_network && <option value="legacy" disabled>{tr("已有手动网络")}</option>}
-            {profile.proxy_node_id && !proxySources.some(source => source.nodes.some(node => node.id === profile.proxy_node_id)) &&
-              <option value={profile.proxy_node_id} disabled>{tr("已绑定节点不可用")}</option>}
-            {proxySources.map(source => <optgroup label={source.name} key={source.id}>
-              {source.nodes.map(node => <option value={node.id} key={node.id} disabled={Boolean(node.blocked_reason)}>{node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}</option>)}
-            </optgroup>)}
-          </InlineSelect>
-        </label>}
+        {desktopNetwork && <div className="claude-config-route">
+          <label className="claude-config-field"><span>{tr("账号出口")}</span>
+            <InlineSelect aria-label={displayName + " " + tr("的代理节点")}
+              value={choosing ?? (profile.proxy_node_id || (profile.desktop_dedicated_network ? "legacy" : ""))} disabled={busy}
+              onValueChange={chooseExit}>
+              <option value="">{tr("跟随环境出口")}</option>
+              {profile.desktop_dedicated_network && <option value="legacy" disabled>{tr("已有手动网络")}</option>}
+              {Boolean(profile.proxy_node_id) && !boundNode &&
+                <option value={profile.proxy_node_id} disabled>{tr("已绑定节点不可用")}</option>}
+              {proxySources.map(source => <optgroup label={source.name} key={source.id}>
+                {source.nodes.map(node => <option value={node.id} key={node.id} disabled={Boolean(node.blocked_reason)}>{node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}</option>)}
+              </optgroup>)}
+            </InlineSelect>
+            {boundFerry && choosing === null && ferryVia && <small>{tr("经 {0}", ferryVia)}</small>}
+          </label>
+          {/* One control: the switch sits in the select, which stays (disabled)
+              while it is off, so the card keeps its height. */}
+          {exit && !ferryNode(proxySources, exit) && <div className="claude-config-field"><label htmlFor={viaSwitch}>{tr("需要前置")}</label>
+            <div className="claude-config-via">
+              <InlineSelect aria-label={displayName + " " + tr("的前置")} value={choosing === null ? savedVia : ""}
+                disabled={busy || choosing === null && !savedVia}
+                onValueChange={via => setRoute({ proxy_node_id: exit, proxy_via_id: via })}>
+                {(choosing !== null || !savedVia) && <option value="" disabled>{tr("未选择")}</option>}
+                {choosing === null && Boolean(savedVia) && !viaName && <option value={savedVia} disabled>{tr("前置节点不可用")}</option>}
+                {viaChoices(proxySources, exit).map(source => <optgroup label={source.name} key={source.id}>
+                  {source.nodes.map(node => <option value={node.id} key={node.id}>{node.name}</option>)}
+                </optgroup>)}
+              </InlineSelect>
+              <input id={viaSwitch} type="checkbox" role="switch" checked={viaOn} disabled={busy} onChange={switchVia} />
+            </div>
+          </div>}
+          {applying ? <div className="claude-config-pending" role="status"><span>{tr("正在应用…")}</span></div>
+            : profile.route_pending && choosing === null && <div className="claude-config-pending">
+              <span role="status">{tr("线路未应用")}</span>
+              <button type="button" disabled={busy} onClick={() => setRoute({ proxy_node_id: profile.proxy_node_id, proxy_via_id: savedVia })}>{tr("应用")}</button>
+            </div>}
+        </div>}
         <form className="claude-account-setting-form" onSubmit={event => { event.preventDefault(); perform(() => change({action:"update",id:profile.id,handoff_group:group})); }}>
           <label><span>{tr("接续分组")}</span><input aria-label={tr("{0} 的接续分组", (displayName))} value={group} maxLength={32} placeholder={tr("未分组，不跨账号接续")} onChange={event => setGroup(event.target.value)} /></label>
           <button disabled={busy || group === (profile.handoff_group || "")}>{tr("保存")}</button>
@@ -451,7 +517,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
   </article>;
 }
 
-export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, onConfirm }) {
+export function ClaudeAccountsPanel({ proxySources, ferryVia = "", desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, onConfirm }) {
   const tr = useTranslation();
   const masked = usePrivacyMask();
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
@@ -459,6 +525,8 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
   // One toolbar menu at a time: { kind: "scheduling" | "add", anchor }.
   const [menu, setMenu] = useState(null);
   const [node, setNode] = useState("");
+  // null: 「需要前置」 off; "": on, nothing chosen yet.
+  const [via, setVia] = useState(null);
   const exitChoice = Boolean(desktopNetwork && proxySources.length);
   const [requestingUsage, setRequestingUsage] = useState(false);
   const [actionError, setActionError] = useState("");
@@ -516,9 +584,20 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
     setMenu(current => current?.kind === kind ? null : { kind, anchor });
   };
   const closeMenu = useCallback(() => setMenu(null), []);
+  const changeRoute = async (input) => {
+    try {
+      await changeAccountRoute({
+        send: load,
+        confirm: () => onConfirm(accountRouteDialog()),
+        waitJob: (id) => waitForJob(api, id),
+      }, input);
+    } finally {
+      await load(); // Shows whether the route is in.
+    }
+  };
   const startLogin = () => {
     setMenu(null);
-    perform(() => login(undefined, exitChoice ? node : ""));
+    perform(() => login(undefined, exitChoice ? node : "", exitChoice && node && !ferryNode(proxySources, node) ? via || "" : ""));
   };
   const cancelDraft = async (profile) => {
     const last = accounts.length === 1;
@@ -582,7 +661,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
       accounts={(accounts || []).map(profile => ({ id: profile.id, caption: accountCaption(profile, masked) }))}
       onChange={(scheduling, order) => perform(() => load({ action: "scheduling", scheduling, ...(order ? { order } : {}) }))} />}
     {menu?.kind === "add" && !addDisabled && <AddAccountMenu anchor={menu.anchor} onClose={closeMenu} proxySources={proxySources}
-      node={node} onNode={setNode} disabled={busy} onStart={startLogin} />}
+      ferryVia={ferryVia} node={node} onNode={(id) => { setNode(id); setVia(viaForExit(proxySources, id, via)); }} via={via} onVia={setVia} disabled={busy} onStart={startLogin} />}
     {enrollmentID && <div className="claude-add-profile"><span role="status">{tr("正在等待 Claude 授权…")}</span><button onClick={() => perform(cancelLogin)}>{tr("取消授权")}</button></div>}
     {(actionError || error) && <p className="account-error" role="alert">{actionError || error}</p>}
     {loginNotice && <p className="claude-profile-note" role="status">{loginNotice}</p>}
@@ -600,8 +679,8 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
         {detected && <DetectedProfile key={detected.identity} profile={detected} usageEnvironment={usageEnvironment} busy={busy || environmentBusy || !!environment}
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
-        {accounts?.map((profile) => <ProfileCard proxySources={proxySources} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} environment={environment} usageEnvironment={usageEnvironment}
-          busy={busy || environmentBusy} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount}
+        {accounts?.map((profile) => <ProfileCard proxySources={proxySources} ferryVia={ferryVia} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} environment={environment} usageEnvironment={usageEnvironment}
+          busy={busy || environmentBusy} perform={perform} change={load} changeRoute={changeRoute} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>
     </div>

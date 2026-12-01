@@ -107,6 +107,63 @@
 .popup-menu-check > input { flex: none; inline-size: 15px; block-size: 15px; margin: 0; accent-color: var(--accent); }
 .popup-menu-check:hover:has(> input:not(:disabled)) { background: var(--hover); color: var(--strong); }
 .popup-menu-note { margin: 0; padding: 0 10px 4px 33px; color: var(--muted); font-size: 0.7857rem; line-height: 1.45; }
+/* A short state after a row's name (添加账号: 「经 香港 01」). */
+.popup-menu-item > .popup-menu-hint {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.7857rem;
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* A switch row inside a popup (添加账号 → 需要前置); the account card's
+   需要前置 uses the same switch. */
+.popup-menu-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: var(--ink);
+  font-size: 0.9286rem;
+}
+.popup-menu-switch:hover:has(> input:not(:disabled)) { background: var(--hover); color: var(--strong); }
+.popup-menu-switch > input,
+.claude-config-via > input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--line));
+  transition: background-color 160ms var(--ease-out);
+}
+.popup-menu-switch > input::after,
+.claude-config-via > input::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--paper);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.22);
+  transition: transform 160ms var(--ease-out);
+}
+.popup-menu-switch > input:checked,
+.claude-config-via > input:checked { background: var(--accent); }
+.popup-menu-switch > input:checked::after,
+.claude-config-via > input:checked::after { background: var(--accent-ink, var(--paper)); transform: translateX(12px); }
+.popup-menu-switch > input:focus-visible,
+.claude-config-via > input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .popup-menu { animation: none; }
 }

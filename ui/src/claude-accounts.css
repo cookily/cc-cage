@@ -514,3 +514,29 @@
 .claude-menu-order-up[aria-disabled="true"] { opacity: 0.3; cursor: default; }
 .claude-menu-order-up[aria-disabled="true"]:is(:hover, :active) { background: none; transform: none; }
 .claude-menu-order-up:focus-visible { outline: none; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+/* 添加账号: with 「需要前置」 on, the exits and the 前置 share the height. */
+.claude-add-menu .claude-add-vias { max-height: min(13rem, 30vh); }
+.claude-add-menu:has(.claude-add-vias) .claude-add-exits { max-height: min(13rem, 30vh); }
+/* 账号出口 and 需要前置 in the card, level with the two fields beside them. */
+.claude-config-route { display: grid; align-content: start; gap: 12px; min-width: 0; grid-column: 2; grid-row: 2 / span 2; }
+@container (max-width: 520px) {
+  .claude-config-route { grid-column: auto; grid-row: auto; }
+}
+.claude-config-route .claude-config-field small { font-weight: 400; color: var(--muted); }
+.claude-config-route .claude-config-field > label { justify-self: start; }
+/* The select with its switch inside, at the right end. */
+.claude-config-via { display: grid; position: relative; min-width: 0; }
+.claude-config-via .inline-select-trigger { padding-inline-end: 62px; }
+.claude-config-via::after {
+  content: "";
+  position: absolute;
+  inset-block: 9px;
+  inset-inline-end: 52px;
+  border-inline-start: 1px solid var(--line);
+}
+.claude-config-route .claude-config-via > input { position: absolute; inset-block-start: 8px; inset-inline-end: 12px; }
+/* At the right end of the 账号出口 label, so the fields keep their places. */
+.claude-config-route { position: relative; }
+.claude-config-pending { position: absolute; inset-block-start: 0; inset-inline-end: 0; display: flex; align-items: center; gap: 8px; height: 1.25rem; color: var(--muted); font-size: 0.8571rem; }
+.claude-config-pending button { min-height: 0; height: 1.25rem; padding: 0 8px; font-size: 0.8571rem; }
+.claude-profile-config > .claude-account-setting-form { align-self: start; }
