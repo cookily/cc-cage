@@ -115,6 +115,9 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [toolsOpen]);
   const menuKey = event => {
+    // React also sends the menu the keys of a panel opened from it, which is
+    // elsewhere in the document and handles its own.
+    if (!toolsMenu.current?.contains(event.target)) return;
     if (event.key === "Tab") {
       setTimeout(() => {
         if (!toolsMenu.current?.contains(document.activeElement) && document.activeElement !== toolsTrigger.current) setToolsOpen(false);

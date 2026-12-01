@@ -78,8 +78,11 @@ export function Modal({ title, icon, children, onClose, wide = false, footer, an
       if (e.key === "Escape") {
         if (e.target.closest('[role="combobox"][aria-expanded="true"]')) return;
         e.preventDefault();
-        e.stopPropagation();
+        // Closing this one can make the next dialog the last one before its
+        // listener runs: one Escape closes one dialog.
+        e.stopImmediatePropagation();
         closeRef.current?.();
+        return;
       }
       if (e.key === "Tab") {
         const nodes = [
