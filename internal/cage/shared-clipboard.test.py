@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import importlib.util
 import io
 import json
@@ -5,10 +7,13 @@ import multiprocessing
 import os
 from pathlib import Path
 import queue
+import signal
+import sys
 import tarfile
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -465,8 +470,9 @@ class BridgeEventLoopTests(unittest.TestCase):
 class BridgeProtocolTests(unittest.TestCase):
     """Drives bridge() with two displays that the tests play themselves."""
 
-    def start(self, shown=(':77', ':78')):
+    def start(self, shown=(':77', ':78'), earlier=None):
         self.ends, self.alive, self.shown = {}, {}, set(shown)
+        self.events = []
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         stdin_r, self.stdin_w = os.pipe()
@@ -487,6 +493,7 @@ class BridgeProtocolTests(unittest.TestCase):
                 pass
             def terminate(self):
                 test.alive[self.name] = False
+                test.events.append('end ' + self.name)
 
         def spawn(name, _user):
             parent, self.ends[name] = multiprocessing.Pipe()
@@ -496,21 +503,30 @@ class BridgeProtocolTests(unittest.TestCase):
         self.retired = []
         retire = registry.retire
         registry.retire = lambda paths: (self.retired.extend(paths), retire(paths))
+        collect = registry.collect
+        registry.collect = lambda *arguments: (self.events.append('clean up'), collect(*arguments))[1]
         thread = threading.Thread(target=clipboard.bridge, daemon=True, kwargs={
             'stdin_fd': stdin_r, 'stdout': output, 'registry': registry, 'spawn_worker': spawn,
             'display_exists': lambda name: name in self.shown,
             'materialize': lambda paths, _user, _session: paths,
+            **({'earlier': earlier} if earlier else {}),
         })
         thread.start()
+        self.thread = thread
 
         def stop():
-            os.close(self.stdin_w)
-            thread.join(timeout=3)
-            self.assertFalse(thread.is_alive())
+            self.hang_up()
             os.close(stdin_r)
             output.close()
         self.addCleanup(stop)
         return self.output()['hello']
+
+    def hang_up(self):
+        if self.stdin_w is not None:
+            os.close(self.stdin_w)
+            self.stdin_w = None
+        self.thread.join(timeout=3)
+        self.assertFalse(self.thread.is_alive())
 
     def host(self, **message):
         os.write(self.stdin_w, (json.dumps(message) + '\n').encode())
@@ -659,6 +675,39 @@ class BridgeProtocolTests(unittest.TestCase):
             self.ends[name].send({'ack': 1})
         self.assertEqual(self.output(), {'ack': 1})
 
+    def test_sharing_begins_only_once_earlier_helpers_have_gone(self):
+        class Earlier:
+            done = False
+            def gone(self):
+                return self.done
+        earlier = Earlier()
+        self.assertFalse(self.start(earlier=earlier)['available'])
+        self.assertEqual(sorted(self.ends), [':77', ':78'], 'the displays are already watched')
+        self.quiet()
+        earlier.done = True
+        self.assertTrue(self.output()['hello']['available'])
+
+    def test_a_connection_that_ends_while_waiting_for_an_earlier_helper_ends_at_once(self):
+        class Earlier:
+            done = False
+            def gone(self):
+                return False
+        self.start(earlier=Earlier())
+        started = time.monotonic()
+        self.hang_up()
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_display_processes_end_before_files_are_cleaned_up(self):
+        self.start()
+        for name in (':77', ':78'):
+            self.ends[name].send({'clipboard_files': []})
+        deadline = time.monotonic() + 3
+        while 'clean up' not in self.events and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.events.clear()
+        self.hang_up()
+        self.assertEqual(self.events, ['end :77', 'end :78', 'clean up'])
+
     def test_a_display_that_starts_after_resuming_does_not_get_compared_content(self):
         self.start(shown=(':77',))
         for serial, message in enumerate(({}, {'text': 'shared'}), start=1):
@@ -672,6 +721,342 @@ class BridgeProtocolTests(unittest.TestCase):
         while ':78' not in self.ends and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertEqual({key: value for key, value in self.given(':78').items() if key != 'serial'}, {'resume': True})
+
+
+BOOTSTRAP = "import base64,sys,zlib; exec(compile(zlib.decompress(...), '<clipboard-bridge>', 'exec'))"
+
+
+class EarlierHelperTests(unittest.TestCase):
+    """Finds and ends helpers with a stand-in for /proc. No process is ended."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.proc = Path(temporary.name)
+        self.time = 100.0
+        self.ended = []
+        self.process('self', 500, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        self.process(900, 500, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+
+    def process(self, pid, start, *command, name='python3'):
+        directory = self.proc / str(pid)
+        directory.mkdir(exist_ok=True)
+        (directory / 'cmdline').write_bytes(b''.join(part.encode() + b'\0' for part in command))
+        fields = ['S', '1', '10', '10'] + ['0'] * 15 + [str(start)] + ['0'] * 30
+        (directory / 'stat').write_text('%s (%s) %s\n' % (pid, name, ' '.join(fields)))
+
+    def remove(self, pid):
+        directory = self.proc / str(pid)
+        for path in directory.iterdir():
+            path.unlink()
+        directory.rmdir()
+
+    def previous(self):
+        end = lambda pid, _helper, number: self.ended.append((pid, int(number)))
+        return clipboard.EarlierHelpers(self.proc, end, lambda: self.time)
+
+    def test_only_older_helpers_for_the_same_displays_count(self):
+        # A helper of any version, and one of its display processes.
+        self.process(41, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'older payload', name='python) 3 (x')
+        self.process(42, 301, '/usr/bin/python3', '-c', BOOTSTRAP, 'older payload')
+        self.process(43, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload', '--desktop', 'a' * 24)
+        self.process(44, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload', '--import', '--session', 'x')
+        self.process(45, 300, 'sudo', '-n', '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        self.process(46, 300, '/usr/bin/python3', '-c', 'print(1)', 'payload')
+        self.process(47, 300, 'grep', "'<clipboard-bridge>'")
+        self.process(48, 300)  # A process that has ended has no command.
+        self.process(49, 501, '/usr/bin/python3', '-c', BOOTSTRAP, 'newer')
+        (self.proc / '50').mkdir()
+        (self.proc / 'uptime').write_text('1')
+        self.assertEqual([pid for _, pid in self.previous().running()], [41, 42])
+        self.process('self', 500, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload', '--desktop', 'a' * 24)
+        self.assertEqual([pid for _, pid in self.previous().running()], [43])
+
+    def test_nothing_waits_without_an_earlier_helper(self):
+        previous = self.previous()
+        self.assertTrue(previous.gone())
+        # Outside a guest the helper does not know its own process.
+        self.remove('self')
+        self.process(41, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        self.assertTrue(self.previous().gone())
+        self.assertEqual(self.ended, [])
+
+    def test_a_helper_that_ends_by_itself_is_left_alone(self):
+        self.process(41, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        previous = self.previous()
+        self.assertFalse(previous.gone())
+        self.time += 2.9
+        self.assertFalse(previous.gone())
+        # Another program gets its number.
+        self.process(41, 600, '/usr/bin/vim')
+        self.assertTrue(previous.gone())
+        self.assertEqual(self.ended, [])
+
+    def test_a_helper_that_takes_too_long_is_ended_first_the_one_that_starts_others(self):
+        self.process(52, 302, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        self.process(51, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        previous = self.previous()
+        self.time += 3
+        self.assertFalse(previous.gone())
+        self.assertFalse(previous.gone())
+        self.assertEqual(self.ended, [(51, signal.SIGTERM), (52, signal.SIGTERM)])
+        self.remove(51)
+        self.time += 1
+        self.assertFalse(previous.gone())
+        self.assertEqual(self.ended[2:], [(52, signal.SIGKILL)])
+        self.remove(52)
+        self.assertTrue(previous.gone())
+
+    def test_waiting_has_a_limit(self):
+        self.process(41, 300, '/usr/bin/python3', '-c', BOOTSTRAP, 'payload')
+        previous = self.previous()
+        previous.end = lambda *_arguments: (_ for _ in ()).throw(PermissionError())
+        self.time += 9.9
+        for _ in range(3):
+            self.assertFalse(previous.gone())
+        self.time += 0.1
+        self.assertTrue(previous.gone())
+
+    def test_a_number_that_belongs_to_another_process_by_now_is_not_ended(self):
+        helper = (300, [])
+        sent = []
+        for now, expected in ((helper, [('descriptor 41', signal.SIGTERM)]), ((301, []), []), (None, [])):
+            sent.clear()
+            with patch.object(clipboard.os, 'pidfd_open', lambda pid: 'descriptor %d' % pid, create=True), \
+                 patch.object(clipboard.os, 'close'), \
+                 patch.object(clipboard.signal, 'pidfd_send_signal', lambda *arguments: sent.append(arguments), create=True), \
+                 patch.object(clipboard, 'helper_process', return_value=now):
+                clipboard.end_helper(41, helper, signal.SIGTERM)
+            self.assertEqual(sent, expected)
+
+
+class FakeDisplay:
+    """A stand-in for an X server's clipboard, and for GTK and its main loop.
+
+    clipboard_worker() runs on it unchanged. Requests are answered later and
+    in order, as over an X connection. GTK itself is not tested here.
+    """
+    NEW_OWNER, DESTROY, CLOSE = 'new owner', 'destroy', 'close'
+
+    def __init__(self):
+        self.owner, self.content = None, None
+        self.calls, self.held_back, self.handler = queue.Queue(), None, None
+        display = self
+
+        class Error(Exception):
+            pass
+
+        class Image:
+            def __init__(self, label):
+                self.label, self.pixels = label, hashlib.sha256(label).digest()[:12]
+            get_width = get_height = lambda self: 2
+            get_rowstride = lambda self: 6
+            get_n_channels = lambda self: 3
+            get_pixels = lambda self: self.pixels
+            def save_to_bufferv(self, *_arguments):
+                # Encoded again, the same picture has other bytes.
+                return True, b'encoded by GTK ' + self.label
+
+        class Loader:
+            @staticmethod
+            def new_with_type(_kind):
+                return Loader()
+            def write(self, data):
+                self.data = data
+            def close(self):
+                if self.data.startswith(b'damaged'):
+                    raise Error()
+            def get_pixbuf(self):
+                return Image(self.data.rpartition(b' ')[2])
+
+        class Clipboard:
+            def connect(self, _signal, handler, *data):
+                display.handler = lambda event: handler(self, event, *data)
+            def get_display(self):
+                return display
+            def set_text(self, text, _length):
+                display.set('worker', {'text': text})
+            def set_image(self, image):
+                display.set('worker', {'image': image})
+            def request(self, reply, *data):
+                display.later(lambda: reply(self, *data, None))
+            def request_uris(self, reply, _data):
+                display.later(lambda: reply(self, (display.content or {}).get('uris'), None))
+            def request_contents(self, _atom, reply, _data):
+                display.later(lambda: reply(self, types.SimpleNamespace(get_data=lambda: None), None))
+            def request_targets(self, reply, _data):
+                def answer():
+                    names = (display.content or {}).get('targets', ['any'] if display.content else [])
+                    targets = [types.SimpleNamespace(name=lambda name=name: name) for name in names]
+                    reply(self, targets, len(targets) or -1, None)
+                display.later(answer)
+            def request_image(self, reply, _data):
+                display.later(lambda: reply(self, (display.content or {}).get('image'), None))
+            def request_text(self, reply, _data):
+                display.later(lambda: reply(self, (display.content or {}).get('text'), None))
+
+        self.Image = Image
+        shared = Clipboard()
+        self.gi = types.ModuleType('gi')
+        self.gi.require_version = lambda *_arguments: None
+        repository = self.gi.repository = types.ModuleType('gi.repository')
+        repository.Gdk = types.SimpleNamespace(
+            Display=types.SimpleNamespace(get_default=lambda: self), SELECTION_CLIPBOARD='CLIPBOARD',
+            Atom=types.SimpleNamespace(intern=lambda name, _only: name),
+            OwnerChange=types.SimpleNamespace(NEW_OWNER=self.NEW_OWNER))
+        repository.GdkPixbuf = types.SimpleNamespace(PixbufLoader=Loader)
+        repository.GLib = types.SimpleNamespace(
+            Error=Error, idle_add=lambda action: self.calls.put(action), timeout_add_seconds=self.timeout)
+        repository.Gtk = types.SimpleNamespace(
+            init_check=lambda _arguments: None, main=self.main, main_quit=lambda: self.calls.put(None),
+            Clipboard=types.SimpleNamespace(get=lambda _selection: shared))
+        self.timeouts = []
+
+    def timeout(self, _seconds, action):
+        self.timeouts.append(action)
+
+    def later(self, action):
+        self.calls.put(action)
+
+    def main(self):
+        while (action := self.calls.get()) is not None:
+            action()
+
+    def notify(self, reason):
+        if self.handler:
+            event = types.SimpleNamespace(owner=self.owner, reason=reason)
+            self.calls.put(lambda: self.handler(event))
+
+    def set(self, owner, content):
+        self.owner, self.content = owner, content
+        self.notify(self.NEW_OWNER)
+
+    def clear(self):
+        """A program clears the clipboard on purpose."""
+        self.owner, self.content = None, None
+        self.notify(self.NEW_OWNER)
+
+    def owner_closes(self, reason=CLOSE):
+        self.owner, self.content = None, None
+        self.notify(reason)
+
+
+class WorkerTests(unittest.TestCase):
+    """Runs clipboard_worker() on FakeDisplay. GTK itself is not tested."""
+
+    def start(self, content=None):
+        self.display = FakeDisplay()
+        if content:
+            self.display.owner, self.display.content = 'program', content
+        sent, received = self.sent, self.received = queue.Queue(), queue.Queue()
+
+        class Connection:
+            def recv(self):
+                message = received.get()
+                if message is None:
+                    raise EOFError
+                return message
+            def send(self, message):
+                sent.put(message)
+
+        class Library:
+            def __getattr__(self, name):
+                return lambda *_arguments: 1
+        patches = [
+            patch.dict(sys.modules, {'gi': self.display.gi, 'gi.repository': self.display.gi.repository}),
+            patch.dict(os.environ),
+            patch('ctypes.CDLL', lambda _name: Library()),
+        ]
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        thread = threading.Thread(target=clipboard.clipboard_worker, args=(':78', Connection()), daemon=True)
+        thread.start()
+
+        def stop():
+            received.put(None)
+            thread.join(timeout=3)
+            self.assertFalse(thread.is_alive())
+        self.addCleanup(stop)
+        self.assertEqual(self.output(), {'clipboard_files': []})
+
+    def output(self):
+        return self.sent.get(timeout=3)
+
+    def settled(self):
+        """Everything the worker sends until it has nothing left to do."""
+        messages = []
+        while True:
+            done = threading.Event()
+            self.display.later(done.set)
+            self.assertTrue(done.wait(3))
+            time.sleep(0.02)
+            if self.display.calls.empty() and self.sent.empty():
+                return messages
+            while not self.sent.empty():
+                message = self.sent.get()
+                if 'clipboard_files' not in message:
+                    messages.append(message)
+
+    def tell(self, **message):
+        self.received.put(message)
+        time.sleep(0.02)
+        return self.settled()
+
+    def image(self, label):
+        return base64.b64encode(b'host bytes ' + label).decode()
+
+    def test_resuming_fills_only_an_empty_clipboard(self):
+        self.start()
+        self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'ack': 1}])
+        self.assertEqual((self.display.owner, self.display.content), ('worker', {'text': 'shared'}))
+
+    def test_resuming_keeps_what_a_program_holds(self):
+        content = {'text': 'shared', 'targets': ['text/html', 'UTF8_STRING']}
+        self.start(content)
+        self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'ack': 1}])
+        self.assertEqual((self.display.owner, self.display.content), ('program', content))
+
+    def test_resuming_reports_a_newer_copy_and_does_not_replace_it(self):
+        self.start({'text': 'newer'})
+        self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'text': 'newer'}, {'ack': 1}])
+        self.assertEqual(self.display.owner, 'program')
+
+    def test_resuming_knows_the_same_picture_in_another_encoding(self):
+        self.start({'image': None})
+        self.display.content = {'image': self.display.Image(b'photo')}
+        self.assertEqual(self.tell(png=self.image(b'photo'), resume=True, fill=True, serial=1), [{'ack': 1}])
+        self.assertEqual(self.display.owner, 'program')
+
+    def test_resuming_does_not_put_back_what_a_program_cleared(self):
+        # While sharing waits for an earlier helper, the display is watched.
+        self.start({'text': 'password'})
+        self.display.clear()
+        self.assertEqual(self.settled(), [])
+        self.assertEqual(self.tell(text='password', resume=True, fill=True, serial=1), [{'ack': 1}])
+        self.assertIsNone(self.display.content)
+
+    def test_resuming_fills_after_the_owner_went_away(self):
+        for reason in (FakeDisplay.CLOSE, FakeDisplay.DESTROY):
+            with self.subTest(reason=reason):
+                self.start({'text': 'shared'})
+                self.display.owner_closes(reason)
+                self.assertEqual(self.settled(), [])
+                self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'ack': 1}])
+                self.assertEqual(self.display.content, {'text': 'shared'})
+
+    def test_content_that_names_no_targets_is_not_taken_for_an_empty_clipboard(self):
+        self.start({'text': 'newer', 'targets': []})
+        self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'text': 'newer'}, {'ack': 1}])
+        self.assertEqual(self.display.owner, 'program')
+
+    def test_host_content_replaces_what_is_there_and_is_not_reported(self):
+        self.start({'text': 'older'})
+        self.assertEqual(self.tell(text='host', serial=1), [{'ack': 1}])
+        self.assertEqual(self.tell(png=self.image(b'photo'), serial=2), [{'ack': 2}])
+        self.assertEqual(self.display.owner, 'worker')
+        self.display.set('program', {'text': 'guest'})
+        self.assertEqual(self.settled(), [{'text': 'guest'}])
 
 
 if __name__ == '__main__':

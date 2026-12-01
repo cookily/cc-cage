@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import queue
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -415,6 +416,8 @@ def clipboard_worker(name, connection, authority=None):
     # What both sides held before the connection was lost, until this
     # display's clipboard has been read: (payload, serial, fill).
     offered = None
+    # A program cleared the clipboard. Its owner did not just go away.
+    cleared = False
     def signature(image):
         return pixel_signature(image.get_width(), image.get_height(), image.get_rowstride(), image.get_n_channels(), image.get_pixels())
     def picture(payload):
@@ -511,12 +514,15 @@ def clipboard_worker(name, connection, authority=None):
             if read and not fill and last is payload:
                 # It was only compared. Copying it again is a new copy.
                 last = None
-            if empty and fill and any(payload.values()):
+            if empty and fill and not cleared and any(payload.values()):
                 answer(serial, lambda: write(clipboard, payload))
             else:
                 answer(serial)
 
-    def changed(clipboard, _event, name):
+    def changed(clipboard, event, name):
+        nonlocal cleared
+        if event:
+            cleared = event.owner is None and event.reason == Gdk.OwnerChange.NEW_OWNER
         # Read the actual OS CLIPBOARD, never X11's drag-selection PRIMARY.
         # Requests stay asynchronous: reading one X server must not block this
         # process from answering selection requests on the other X server.
@@ -524,6 +530,7 @@ def clipboard_worker(name, connection, authority=None):
         sequence = changes[name]
         # What was there before the first host message is no new copy.
         new = initialized
+        no_targets = False
         def valid():
             return sequence == changes.get(name)
         def share(payload):
@@ -541,7 +548,7 @@ def clipboard_worker(name, connection, authority=None):
             if not valid():
                 return
             if text is None:
-                restored()
+                restored(empty=no_targets)
             elif len(text.encode()) > TEXT_LIMIT:
                 failure('文本不能超过 2 MB')
             else:
@@ -578,11 +585,11 @@ def clipboard_worker(name, connection, authority=None):
             else:
                 clipboard.request_image(image_ready, None)
         def targets_ready(_clipboard, targets, _count, _data=None):
+            nonlocal no_targets
             if not valid():
                 return
-            if offered and not targets:
-                restored(empty=True)
-            elif copies_rich_text(target.name() for target in targets or []):
+            no_targets = not targets
+            if copies_rich_text(target.name() for target in targets or []):
                 clipboard.request_text(rich_text_ready, None)
             else:
                 clipboard.request_image(image_ready, None)
@@ -679,6 +686,74 @@ def clipboard_worker(name, connection, authority=None):
     Gtk.main()
 
 
+def helper_process(pid, proc=Path('/proc')):
+    """Start time and arguments of a clipboard helper, None for anything else."""
+    try:
+        command = (proc / str(pid) / 'cmdline').read_bytes().split(b'\0')[:-1]
+        # The program name in the second field can hold spaces and brackets.
+        fields = (proc / str(pid) / 'stat').read_bytes().rpartition(b')')[2].split()
+        if command[1] == b'-c' and b"'<clipboard-bridge>'" in command[2]:
+            return int(fields[19]), command[4:]
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def end_helper(pid, helper, number):
+    descriptor = os.pidfd_open(pid)
+    try:
+        # The number may belong to another process by now. The descriptor
+        # stays with the process it was opened for.
+        if helper_process(pid) == helper:
+            signal.pidfd_send_signal(descriptor, number)
+    finally:
+        os.close(descriptor)
+
+
+class EarlierHelpers:
+    """Helpers of earlier connections to the same displays.
+
+    What they put on a display goes away when they end, and until then they
+    can write to it. Only after that does a display show what it really
+    holds. They end within a second as a rule, but reading or deleting files
+    can take them much longer. Their connection is gone, so nothing is lost
+    when they are ended. Helpers of any version since 0.2.2 are recognised,
+    and nothing depends on what they do.
+    """
+    def __init__(self, proc=Path('/proc'), end=end_helper, now=time.monotonic):
+        self.proc, self.end, self.now = proc, end, now
+        self.own = helper_process('self', proc)
+        self.started = now()
+        self.signals = [(3.0, signal.SIGTERM), (4.0, signal.SIGKILL)]
+        self.done = self.own is None
+
+    def running(self):
+        helpers = []
+        for path in self.proc.iterdir():
+            helper = helper_process(path.name, self.proc) if path.name.isdigit() else None
+            # Transfers and helpers for other displays have other arguments.
+            if helper and helper[0] < self.own[0] and helper[1] == self.own[1]:
+                helpers.append((helper, int(path.name)))
+        # The oldest is the one that starts the others, and would replace them.
+        return sorted(helpers)
+
+    def gone(self):
+        if self.done:
+            return True
+        helpers, waited = self.running(), self.now() - self.started
+        if helpers and self.signals and waited >= self.signals[0][0]:
+            number = self.signals.pop(0)[1]
+            for helper, pid in helpers:
+                try:
+                    self.end(pid, helper, number)
+                except (AttributeError, OSError):
+                    # It has just ended, or cannot be ended safely.
+                    pass
+        elif not helpers or waited >= 10:
+            self.done = True
+        return self.done
+
+
 def bridge_wait_timeout(worker_count, total_displays, cleanup_ready, cache_retry, next_cache_check, now):
     if cleanup_ready:
         return 0.0
@@ -690,7 +765,7 @@ def bridge_wait_timeout(worker_count, total_displays, cleanup_ready, cache_retry
 
 def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, stdout=None,
            registry=None, spawn_worker=None, display_exists=None, materialize=materialize_guest_files,
-           authorities=None, namespace_fds=()):
+           authorities=None, namespace_fds=(), earlier=None):
     # GTK's providers use a default display. Keep one small worker per X11
     # session, under that application's UID, and merge only clipboard events.
     import multiprocessing
@@ -710,6 +785,7 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
     numbered = False
     session = str(uuid.uuid4())
     announced = None
+    earlier = earlier or EarlierHelpers()
     registry = registry or CacheRegistry()
     registry.begin_session(session)
     stdin_fd = sys.stdin.fileno() if stdin_fd is None else stdin_fd
@@ -810,7 +886,9 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                 if initialized:
                     internal_serial -= 1
                     give(internal_serial, last, [name], resume=None if last else {'resume': True})
-        available = bool(workers)
+        # The display processes are already watching: they need to know if a
+        # program clears a clipboard while an earlier helper is still there.
+        available = bool(workers) and earlier.gone()
         if available != announced:
             # refusals: an error names the host content it is about; one
             # without a serial is about a copy made here.
@@ -830,6 +908,8 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
             sync_workers()
             cleanup_ready = cleanup_needed and bool(workers) and all(name in current_files for name in workers)
             timeout = bridge_wait_timeout(len(workers), len(displays), cleanup_ready, cache_retry, next_cache_check, time.monotonic())
+            if not earlier.done:
+                timeout = min(timeout, 0.1)
             for key, _ in selector.select(timeout=timeout):
                 if key.data[0] == 'stdin':
                     chunk = os.read(stdin_fd, 65536)
@@ -940,19 +1020,28 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
     finally:
         try:
             registry.end_session(session)
-            for record in registry.records():
-                if record['session'] == session:
-                    registry.retire(record['paths'])
-            if workers and all(name in current_files for name in workers):
-                registry.collect(referenced_files(), session)
         except (ValueError, OSError):
-            print('Clipboard cache cleanup failed; creation records retained.', file=sys.stderr)
-        selector.close()
-        for process, connection in workers.values():
-            connection.close()
-            process.terminate(); process.join(timeout=2)
-            if process.is_alive():
-                process.kill(); process.join()
+            print('Clipboard session record retained.', file=sys.stderr)
+        # First the display processes. Cleaning up can take long, and what
+        # they hold would go away in the middle of the next connection.
+        try:
+            selector.close()
+            for process, connection in workers.values():
+                connection.close()
+                process.terminate()
+            for process, _ in workers.values():
+                process.join(timeout=2)
+                if process.is_alive():
+                    process.kill(); process.join()
+        finally:
+            try:
+                for record in registry.records():
+                    if record['session'] == session:
+                        registry.retire(record['paths'])
+                if workers and all(name in current_files for name in workers):
+                    registry.collect(referenced_files(), session)
+            except (ValueError, OSError):
+                print('Clipboard cache cleanup failed; creation records retained.', file=sys.stderr)
 
 
 def main(argv=None):
