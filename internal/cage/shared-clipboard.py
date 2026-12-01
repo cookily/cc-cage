@@ -511,7 +511,7 @@ def clipboard_worker(name, connection, authority=None):
         if offered:
             payload, serial, fill = offered
             offered = None
-            if read and not fill and last is payload:
+            if read and not fill and last == payload:
                 # It was only compared. Copying it again is a new copy.
                 last = None
             if empty and fill and not cleared and any(payload.values()):
@@ -548,6 +548,10 @@ def clipboard_worker(name, connection, authority=None):
             if not valid():
                 return
             if text is None:
+                # What was shared is no longer on this display, and is not
+                # put back by itself.
+                if new and no_targets and (cleared or not offered or not offered[2]):
+                    connection.send({'emptied': True})
                 restored(empty=no_targets)
             elif len(text.encode()) > TEXT_LIMIT:
                 failure('文本不能超过 2 MB')
@@ -628,6 +632,8 @@ def clipboard_worker(name, connection, authority=None):
 
     def take(payload, resume):
         nonlocal last, initialized, written
+        # Copies are reported from now on, even if this cannot be used.
+        initialized = True
         if 'text' in payload and isinstance(payload['text'], str) and len(payload['text'].encode()) <= TEXT_LIMIT:
             pass
         elif 'png' in payload and len(base64.b64decode(payload['png'], validate=True)) <= IMAGE_LIMIT:
@@ -636,11 +642,10 @@ def clipboard_worker(name, connection, authority=None):
             payload = {'files': file_paths([Path(path).as_uri() for path in payload['files']])}
         elif payload or not resume:
             raise ValueError('Invalid clipboard payload')
+        last = payload
         if resume and 'png' in payload:
             # Recognize the picture if an application still holds it.
             written = signature(picture(payload))
-        last = payload
-        initialized = True
         if not resume:
             for _, clipboard in displays.values():
                 write(clipboard, payload)
@@ -783,6 +788,11 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
     # and not if host content replaced it meanwhile.
     copies = 0
     numbered = False
+    # A display process can start again while its display goes on, or with
+    # it. What each display holds, as far as known ({} for a copy that cannot
+    # be shared), which ones hold nothing any more, and which ones will
+    # report the same copy that cannot be shared again.
+    contents, emptied, private = {}, set(), set()
     session = str(uuid.uuid4())
     announced = None
     earlier = earlier or EarlierHelpers()
@@ -841,11 +851,33 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
         pending[serial] = {'targets': set(names), 'payload': payload, 'held': held,
                            'acknowledge': serial >= 0, 'replaces': not resume}
         for name in list(names):
+            if resume:
+                contents.pop(name, None)
             try:
                 workers[name][1].send({**payload, **(resume or {}), 'serial': serial})
             except OSError:
                 remove_worker(name)
         settle(serial)
+    def restore(name):
+        # A copy made before the new display process was ready is newer than
+        # what is shared. It is reported, and not replaced.
+        nonlocal internal_serial
+        internal_serial -= 1
+        known = contents.get(name)
+        if last and known is not None and known != last:
+            # This display had not taken the shared content yet. What it
+            # holds is older.
+            give(internal_serial, last, [name])
+        elif last:
+            # It does not get back what it no longer held.
+            give(internal_serial, last, [name], {'resume': True, **({} if name in emptied else {'fill': True})})
+        elif known is None:
+            give(internal_serial, {}, [name], {'resume': True})
+        else:
+            # The newest copy cannot be shared. Every display keeps its own.
+            if not known:
+                private.add(name)
+            give(internal_serial, known or {'text': ''}, [name], {'resume': True})
     def unshareable(reason):
         # The host needs to know that what it holds is the older copy.
         nonlocal last, copies
@@ -872,8 +904,11 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
             pending[serial]['targets'].discard(name)
             settle(serial)
     def sync_workers():
-        nonlocal announced, internal_serial
+        nonlocal announced
         for name, user in displays:
+            if not display_exists(name):
+                # Nothing on a display outlives it.
+                contents.pop(name, None); emptied.discard(name); private.discard(name)
             previous = workers.get(name)
             if previous and (not previous[0].is_alive() or not display_exists(name)):
                 if previous[0].is_alive():
@@ -884,8 +919,7 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                 workers[name] = (process, parent)
                 selector.register(parent.fileno(), selectors.EVENT_READ, ('worker', name))
                 if initialized:
-                    internal_serial -= 1
-                    give(internal_serial, last, [name], resume=None if last else {'resume': True})
+                    restore(name)
         # The display processes are already watching: they need to know if a
         # program clears a clipboard while an earlier helper is still there.
         available = bool(workers) and earlier.gone()
@@ -967,6 +1001,9 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                         current_files[name] = message['clipboard_files']
                         cleanup_needed = True
                         continue
+                    if 'emptied' in message:
+                        emptied.add(name)
+                        continue
                     serial = message.get('ack', message.get('serial'))
                     if serial is not None:
                         entry = pending.get(serial)
@@ -978,6 +1015,13 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                             if 'error' in message and entry['acknowledge']:
                                 entry['acknowledge'] = False
                                 emit(message)
+                            if 'ack' in message and entry['replaces']:
+                                contents[name] = entry['payload']
+                                emptied.discard(name)
+                            elif 'ack' in message and entry['payload']:
+                                # It reported nothing else before this answer.
+                                contents.setdefault(name, entry['payload'])
+                            private.discard(name)
                             entry['targets'].discard(name)
                             settle(serial)
                         continue
@@ -985,11 +1029,16 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                     # after making this copy. So it gets the copy back, and a
                     # copy that cannot be shared is gone.
                     behind = any(entry['replaces'] and name in entry['targets'] for entry in pending.values())
+                    payload = {key: value for key, value in message.items() if key in ('text', 'png', 'files')}
+                    contents[name] = payload
+                    emptied.discard(name)
                     if message.get('error'):
-                        if initialized and not behind:
+                        if name in private:
+                            private.discard(name)
+                        elif initialized and not behind:
                             unshareable(message['error'])
                         continue
-                    payload = {key: value for key, value in message.items() if key in ('text', 'png', 'files')}
+                    private.discard(name)
                     if not initialized or payload == last:
                         continue
                     if 'files' in payload:

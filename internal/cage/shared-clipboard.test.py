@@ -555,6 +555,23 @@ class BridgeProtocolTests(unittest.TestCase):
         self.alive[name] = False
         self.ends[name].close()
 
+    def restart(self, name, display=False):
+        """What a display process is given when it starts again. Its display
+        goes on, or starts again as well."""
+        end = self.ends[name]
+        if display:
+            self.stop_display(name)
+            time.sleep(0.2)
+            self.shown.add(name)
+        else:
+            self.alive[name] = False
+            end.close()
+        deadline = time.monotonic() + 3
+        while self.ends[name] is end and time.monotonic() < deadline:
+            time.sleep(0.02)
+        given = self.given(name)
+        return given.pop('serial'), given
+
     def test_the_hello_names_the_features(self):
         self.assertEqual(self.start()['features'], ['refusals', 'copies', 'resume'])
 
@@ -674,6 +691,77 @@ class BridgeProtocolTests(unittest.TestCase):
         for name in (':77', ':78'):
             self.ends[name].send({'ack': 1})
         self.assertEqual(self.output(), {'ack': 1})
+
+    def test_a_display_process_that_starts_again_does_not_replace_a_newer_copy(self):
+        for display in (False, True):
+            with self.subTest(display=display):
+                self.start()
+                self.share(1, text='shared', seen=0)
+                serial, given = self.restart(':78', display)
+                self.assertEqual(given, {'text': 'shared', 'resume': True, 'fill': True})
+                # A copy made before the process was ready.
+                self.ends[':78'].send({'text': 'newer'})
+                self.ends[':78'].send({'ack': serial})
+                self.assertEqual(self.output(), {'text': 'newer', 'copy': 1})
+                self.assertEqual(self.given(':77')['text'], 'newer')
+                self.hang_up()
+
+    def test_a_display_process_that_starts_again_goes_on_from_a_guest_copy(self):
+        self.start()
+        self.share(1, text='shared', seen=0)
+        self.ends[':77'].send({'text': 'guest copy'})
+        self.assertEqual(self.output(), {'text': 'guest copy', 'copy': 1})
+        given = self.given(':78')
+        self.ends[':78'].send({'ack': given['serial']})
+        self.assertEqual(self.restart(':77')[1], {'text': 'guest copy', 'resume': True, 'fill': True})
+        self.assertEqual(self.restart(':78')[1], {'text': 'guest copy', 'resume': True, 'fill': True})
+
+    def test_a_display_that_was_emptied_is_not_filled_when_its_process_starts_again(self):
+        self.start()
+        self.share(1, text='password', seen=0)
+        self.ends[':78'].send({'emptied': True})
+        time.sleep(0.2)
+        serial, given = self.restart(':78')
+        self.assertEqual(given, {'text': 'password', 'resume': True})
+        self.ends[':78'].send({'emptied': True})
+        self.ends[':78'].send({'ack': serial})
+        self.assertEqual(self.restart(':78')[1], {'text': 'password', 'resume': True})
+        # Newer content belongs on every display again.
+        self.host(text='newer', serial=2, seen=0)
+        for name in (':77', ':78'):
+            self.assertEqual(self.given(name)['text'], 'newer')
+            self.ends[name].send({'ack': 2})
+        self.assertEqual(self.output(), {'ack': 2})
+        self.assertEqual(self.restart(':78')[1], {'text': 'newer', 'resume': True, 'fill': True})
+
+    def test_a_display_that_had_not_taken_the_newest_content_gets_it(self):
+        self.start()
+        self.share(1, text='older', seen=0)
+        self.host(text='newer', serial=2, seen=0)
+        self.given(':77'), self.given(':78')
+        self.ends[':77'].send({'ack': 2})
+        # What :78 holds is the older content, and not a newer copy.
+        self.assertEqual(self.restart(':78')[1], {'text': 'newer'})
+
+    def test_copies_are_still_reported_after_one_that_cannot_be_shared_and_a_restart(self):
+        self.start()
+        self.share(1, text='shared', seen=0)
+        self.ends[':77'].send({'error': 'too large'})
+        self.assertEqual(self.output(), {'error': 'too large', 'copy': 1})
+        # The other display keeps what it holds, and it is no new copy.
+        self.assertEqual(self.restart(':78')[1], {'text': 'shared', 'resume': True})
+        # This one reports the same copy again, which is not named again.
+        serial, given = self.restart(':77')
+        self.assertEqual(given, {'text': '', 'resume': True})
+        self.ends[':77'].send({'error': 'too large'})
+        self.ends[':77'].send({'ack': serial})
+        self.quiet()
+        self.restart(':77')
+        self.ends[':77'].send({'text': 'newer'})
+        self.assertEqual(self.output(), {'text': 'newer', 'copy': 2})
+        # Another copy that cannot be shared is a new one.
+        self.ends[':77'].send({'error': 'too large'})
+        self.assertEqual(self.output(), {'error': 'too large', 'copy': 3})
 
     def test_sharing_begins_only_once_earlier_helpers_have_gone(self):
         class Earlier:
@@ -1033,7 +1121,7 @@ class WorkerTests(unittest.TestCase):
         self.start({'text': 'password'})
         self.display.clear()
         self.assertEqual(self.settled(), [])
-        self.assertEqual(self.tell(text='password', resume=True, fill=True, serial=1), [{'ack': 1}])
+        self.assertIn({'ack': 1}, self.tell(text='password', resume=True, fill=True, serial=1))
         self.assertIsNone(self.display.content)
 
     def test_resuming_fills_after_the_owner_went_away(self):
@@ -1049,6 +1137,40 @@ class WorkerTests(unittest.TestCase):
         self.start({'text': 'newer', 'targets': []})
         self.assertEqual(self.tell(text='shared', resume=True, fill=True, serial=1), [{'text': 'newer'}, {'ack': 1}])
         self.assertEqual(self.display.owner, 'program')
+
+    def test_the_helper_is_told_when_a_display_holds_nothing_any_more(self):
+        self.start()
+        # The same before anything is shared says nothing.
+        self.display.clear()
+        self.assertEqual(self.settled(), [])
+        self.assertEqual(self.tell(text='shared', serial=1), [{'ack': 1}])
+        self.display.clear()
+        self.assertEqual(self.settled(), [{'emptied': True}])
+        self.display.set('program', {'text': 'guest'})
+        self.assertEqual(self.settled(), [{'text': 'guest'}])
+        self.display.owner_closes()
+        self.assertEqual(self.settled(), [{'emptied': True}])
+        # Content that is neither text nor an image is not nothing.
+        self.display.set('program', {'targets': ['application/x-other']})
+        self.assertEqual(self.settled(), [])
+
+    def test_only_a_display_that_is_filled_is_not_empty_after_resuming(self):
+        for message, expected in (({'fill': True}, []), ({}, [{'emptied': True}])):
+            with self.subTest(message=message):
+                self.start()
+                self.assertEqual(self.tell(text='shared', resume=True, **message, serial=1), [*expected, {'ack': 1}])
+        self.start({'text': 'password'})
+        self.display.clear()
+        self.assertEqual(self.tell(text='password', resume=True, fill=True, serial=1), [{'emptied': True}, {'ack': 1}])
+
+    def test_copies_are_reported_after_content_that_cannot_be_used(self):
+        for message in ({'png': base64.b64encode(b'damaged').decode()}, {'files': ['/not/there']}):
+            for resume in ({}, {'resume': True, 'fill': True}):
+                with self.subTest(message=message, resume=resume):
+                    self.start()
+                    self.assertEqual([list(answer) for answer in self.tell(**message, **resume, serial=1)], [['error', 'serial']])
+                    self.display.set('program', {'text': 'guest'})
+                    self.assertEqual(self.settled(), [{'text': 'guest'}])
 
     def test_host_content_replaces_what_is_there_and_is_not_reported(self):
         self.start({'text': 'older'})
