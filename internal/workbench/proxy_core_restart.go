@@ -77,6 +77,16 @@ func (s *Server) proxyCoreAnswered() {
 	s.mu.Unlock()
 }
 
+// proxyCoreWanted says a core that stopped may be started again without the
+// user asking: the environment runs, and neither the user's stop nor a pause
+// keeps the network closed.
+func (s *Server) proxyCoreWanted() bool {
+	s.mu.Lock()
+	unwanted := s.coreRestart.stopped || s.networkPaused || s.closing
+	s.mu.Unlock()
+	return !unwanted && s.vmRunning()
+}
+
 // restartProxyCore re-applies the applied node. applyProxy closes networking
 // first and reopens it only through the full check.
 func (s *Server) restartProxyCore() error {
@@ -91,10 +101,7 @@ func (s *Server) restartProxyCore() error {
 	ctx, cancel := context.WithTimeout(s.operationContext(), 2*time.Second)
 	running := managedproxy.Running(ctx, s.profile, p)
 	cancel()
-	s.mu.Lock()
-	skip := running || s.coreRestart.stopped || s.networkPaused || s.closing
-	s.mu.Unlock()
-	if skip || !s.vmRunning() {
+	if running || !s.proxyCoreWanted() {
 		return nil
 	}
 	return s.applyProxy(p, cfg, nil, false)

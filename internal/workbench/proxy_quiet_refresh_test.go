@@ -28,10 +28,11 @@ func quietRefreshServer(t *testing.T, subscription string) (*Server, *cage.Egres
 	if err := p.Save(s.profile); err != nil {
 		t.Fatal(err)
 	}
-	validate, start, fetch, carries := validateProxyCore, startProxyCore, fetchProxySource, proxyCarriesConnections
+	validate, start, fetch, carries, running := validateProxyCore, startProxyCore, fetchProxySource, proxyCarriesConnections, proxyCoreRunning
 	t.Cleanup(func() {
-		validateProxyCore, startProxyCore, fetchProxySource, proxyCarriesConnections = validate, start, fetch, carries
+		validateProxyCore, startProxyCore, fetchProxySource, proxyCarriesConnections, proxyCoreRunning = validate, start, fetch, carries, running
 	})
+	proxyCoreRunning = func(context.Context, string, managedproxy.Store) bool { return true }
 	validateProxyCore = func(_ context.Context, profile string, candidate managedproxy.Store) error {
 		_, err := candidate.Runtime(profile)
 		return err

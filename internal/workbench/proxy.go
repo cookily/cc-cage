@@ -180,6 +180,98 @@ func (s *Server) runtimeUnchanged(p managedproxy.Store) bool {
 	return err == nil && bytes.Equal(before, after)
 }
 
+// How long the core may take to answer before an update takes it for stopped.
+// A busy computer can miss the first limit, so a check that only ran out of
+// time gets the second one. Tests replace them.
+var proxyCoreAnswerLimits = []time.Duration{2 * time.Second, 10 * time.Second}
+
+// proxyCoreRuns says the core runs p's route, so an update that changes
+// nothing in it has nothing to apply. A core that carries connections of the
+// open network runs, however slowly it answers: it is never restarted for
+// such an update.
+func (s *Server) proxyCoreRuns(ctx context.Context, p managedproxy.Store) bool {
+	for _, limit := range proxyCoreAnswerLimits {
+		check, cancel := context.WithTimeout(ctx, limit)
+		running := proxyCoreRunning(check, s.profile, p)
+		timedOut := errors.Is(check.Err(), context.DeadlineExceeded)
+		cancel()
+		if running {
+			return true
+		}
+		if !timedOut {
+			break
+		}
+	}
+	return s.proxyInUse()
+}
+
+// safetyCheckAfterUpdate is the full check. Tests replace it.
+var safetyCheckAfterUpdate = (*Server).runSafetyCheck
+
+// recheckClosedNetwork is the rest of an update the user started when the core
+// runs and its nodes did not change: if the network is closed, it runs the
+// full check, the only thing that opens it again. The core and the open
+// network stay as they are, and so does a pause, whenever the user made it. A
+// lost uplink has its own recovery, which binds the core to the new one first.
+func (s *Server) recheckClosedNetwork(cfg cage.Config) error {
+	s.mu.Lock()
+	skip := s.networkPaused || s.closing || s.proxyNetworkLost
+	s.mu.Unlock()
+	if skip || !s.vmRunning() {
+		return nil
+	}
+	client, err := s.gateClient()
+	if err != nil {
+		return networkNotRestored(err)
+	}
+	ctx, cancel := context.WithTimeout(s.operationContext(), 5*time.Second)
+	defer cancel()
+	state, err := client.Status(ctx)
+	if err == nil && state.Mode != cage.GateOpen && state.Configuration != cfg.Fingerprint() {
+		// An earlier apply saved its node but could not tell the gate, which
+		// then refuses every check.
+		state, err = client.SyncProxyRevision(ctx)
+	}
+	if err != nil {
+		return networkNotRestored(err)
+	}
+	s.publishGate(state)
+	if state.Mode == cage.GateOpen {
+		return nil
+	}
+	s.mu.Lock()
+	pending := s.recovery
+	s.mu.Unlock()
+	scheduled := s.keepRecovery(pending, state, cfg.Fingerprint())
+	s.jobs.execution().settingsSaved()
+	s.setMessage("正在重新检查环境与出口，通过后自动恢复联网…")
+	err = safetyCheckAfterUpdate(s)
+	if scheduled {
+		// This was the scheduled recheck's attempt too: when it failed, the
+		// next one is still due.
+		err = s.finishNetworkRecovery(pending, err)
+	}
+	s.mu.Lock()
+	paused := s.networkPaused
+	s.mu.Unlock()
+	if paused && s.operationContext().Err() == nil {
+		return nil // Paused meanwhile: the update is saved, and the pause stays.
+	}
+	err = usererror.Own(err)
+	if f, ok := err.(*usererror.Failure); ok && f.Lead == "" {
+		f.Lead = "联网检查未通过" // not the update
+	}
+	return networkNotRestored(err)
+}
+
+// networkNotRestored adds to a failed check that the change itself is saved.
+func networkNotRestored(err error) error {
+	if _, structured := usererror.AsFailure(err); err == nil || structured || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", err, "请重新检测；仍失败时导出诊断包。"))
+}
+
 // Keep only the last manually requested conflicting refresh in memory. Its
 // subscription can contain node credentials and must not be sent to the UI.
 type pendingProxyRefresh struct {
@@ -811,13 +903,26 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			return p.Save(s.profile)
 		}
 		if action == "refresh" && in.ConfirmRefresh == "" {
-			// An update that changes nothing the core runs keeps the core,
-			// and every connection through it, as they are.
 			if s.runtimeUnchanged(p) {
+				running := s.proxyCoreRuns(ctx, p)
+				if err = ctx.Err(); err != nil {
+					return err
+				}
 				if err = p.Save(s.profile); err != nil {
 					return err
 				}
 				s.setMessage("订阅已更新，节点没有变化")
+				userStarted := resumeVersion != nil
+				switch {
+				case !running && (userStarted || s.proxyCoreWanted()):
+					// Nothing to cut off: start the core that stopped. Cage's
+					// own updates leave one stopped on purpose as it is.
+					return s.applyProxy(p, cfg, nil, false)
+				case userStarted:
+					return s.recheckClosedNetwork(cfg)
+				}
+				// An update that changes nothing the core runs keeps the core,
+				// and every connection through it, as they are.
 				return nil
 			}
 			if in.scheduled && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
@@ -835,6 +940,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				diagnostics.Log("info", "proxy", "subscription update deferred until the core is idle")
 				return nil
 			}
+		}
+		if action == "refresh" {
+			// Updating a subscription never ends a pause, however early it
+			// was made. Without one, the full check below still follows.
+			resumeVersion = nil
 		}
 		if err = s.applyProxy(p, cfg, resumeVersion, false); err != nil {
 			return err
@@ -917,8 +1027,8 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		if returned != nil && !committed {
 			_ = previous.Save(s.profile)
 			_ = writePrivate(s.configPath, old)
-		} else if _, structured := usererror.AsFailure(returned); returned != nil && !errors.Is(returned, context.Canceled) && !structured {
-			returned = fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", returned, "请重新检测；仍失败时导出诊断包。"))
+		} else {
+			returned = networkNotRestored(returned)
 		}
 	}()
 	p.Revision = managedproxy.Token()
