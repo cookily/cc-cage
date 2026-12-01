@@ -17,7 +17,7 @@ import { AccountIconNumber } from "./agent-icon";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
-import { shareClipboard } from "./shared-clipboard.mjs";
+import { clipboardMemory, shareClipboard } from "./shared-clipboard.mjs";
 import { commitDesktopText } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
@@ -626,6 +626,7 @@ function DesktopPane({
       native,
       onStatus: (text) => current.current.onStatus?.(text),
       setActive: (active) => { clipboardReady.current = Boolean(active); },
+      memory: clipboardMemory(runtimeSocketURL(entry(account.id) + "/clipboard")),
       isVisible: () => clipboardVisibleRef.current,
     });
     clipboardRef.current = clipboard;

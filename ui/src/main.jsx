@@ -30,7 +30,7 @@ import {
 import { api, normalizeURL, native, nativeAvailable } from "./api";
 import { isWindows } from "./platform.mjs";
 import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
-import { shareClipboard } from "./shared-clipboard.mjs";
+import { clipboardMemory, shareClipboard } from "./shared-clipboard.mjs";
 import { ProductName } from "./product-name.jsx";
 import { RemoteView, TerminalView, Modal, terminalAccountRequest } from "./views";
 import { usePasswordVault } from "./password-vault";
@@ -567,6 +567,7 @@ function App() {
       connect: () => new WebSocket(runtimeSocketURL("/clipboard")), native,
       onStatus: setToast,
       setActive: active => { window.cageSharedClipboardActive = active; },
+      memory: clipboardMemory(runtimeSocketURL("/clipboard")),
       isVisible: () => windowVisibleRef.current,
     });
     clipboardRef.current = clipboard;

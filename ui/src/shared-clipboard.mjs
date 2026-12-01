@@ -22,6 +22,10 @@ export const clipboardContentDelay = attempts => Math.min(300 * 2 ** attempts, 3
 // One copied item cannot be shared; the connection itself is fine.
 class ClipboardContentError extends Error {}
 
+// Stands for a guest copy that cannot be shared.
+const privateCopy = "private";
+const isFiles = encoded => Boolean(encoded?.startsWith('{"files"'));
+
 // The guest's own limits. Larger content is not sent: the guest would refuse
 // it, and the relay closes the connection for a message over 30 MiB, which
 // would then be sent again after every reconnect.
@@ -32,16 +36,26 @@ function sizeError({ text, png }) {
   return "";
 }
 
+// What was shared with each recent desktop when its connection ended. Showing
+// another desktop and coming back makes a new connection.
+const memories = new Map();
+export function clipboardMemory(target) {
+  const memory = memories.get(target) || {};
+  memories.delete(target); memories.set(target, memory);
+  if (memories.size > 8) memories.delete(memories.keys().next().value);
+  return memory;
+}
+
 // One connection owns clipboard synchronization for the workbench window,
 // including while its remote canvas is hidden or the window is unfocused.
-export function shareClipboard({ connect, native, onStatus, setActive, interval = 300, schedule = setTimeout, isVisible = () => true, now = Date.now, report = message => reportDiagnostic("frontend", message) }) {
+export function shareClipboard({ connect, native, onStatus, setActive, memory = {}, interval = 300, schedule = setTimeout, isVisible = () => true, now = Date.now, report = message => reportDiagnostic("frontend", message) }) {
   let socket, timer, retry, disposed = false, revision, generation = 0, guestReady = false, guestSession, failures = 0;
   let visible = Boolean(isVisible());
   let polling, writes = Promise.resolve(), serial = 0, errorShown = false, acknowledgedRevision;
-  // The host content last read, and what both sides last held. guestChanged:
-  // the guest may hold something else by now. guestNewer: it does, and that
-  // is newer than what the host holds at `revision`.
-  let hostContent, sharedContent, guestChanged = true, guestNewer = false;
+  // The host content last read, what the guest last held, and what both
+  // sides last held. guestUnsure: the guest may hold something else by now.
+  // guestNewer: what it holds is newer than the host's content at `revision`.
+  let hostContent, guestContent, sharedContent, guestUnsure = true, guestNewer = false;
   // The guest has answered on this connection, so it reports its own copies.
   let started = false;
   // The newest guest copy, until the host holds it or a newer copy on either
@@ -58,6 +72,11 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   // Closing the connection for it would stop copies both ways, for as long
   // as it stays on the clipboard (16 hours on one PC, 2026-11-29).
   let unshareable;
+  // Host content whose acknowledgement may still come after it was postponed.
+  let late;
+  // shared-clipboard.py explains the features. Older guests have none.
+  let features = [], seen = 0;
+  const supports = feature => features.includes(feature);
   let sessionGeneration = 0, deferredFiles;
   let sessionController = new AbortController();
   const acknowledgements = new Map();
@@ -81,15 +100,27 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
     // A write in progress still reads the files, and releases them itself.
     if (previous && !previous.writing) previous.release();
   };
+  // Content is slow when the connection ended twice in a row before the guest
+  // acknowledged it. Once could be the connection's fault.
+  const lose = encoded => {
+    if (encoded) memory.slow = { encoded, losses: memory.slow?.encoded === encoded ? memory.slow.losses + 1 : 1 };
+  };
+  const slow = encoded => Boolean(encoded) && memory.slow?.encoded === encoded && memory.slow.losses >= 2;
   const invalidateSession = () => {
     generation++; sessionGeneration++;
     sessionController.abort(); sessionController = new AbortController();
+    // Host content from before this moment is older than what is copied in
+    // the guest until the next connection.
+    if (started) Object.assign(memory, {
+      lost: native("clipboardRevision").catch(() => undefined),
+      revision, acknowledgedRevision, deferredFiles, hostContent, guestContent, sharedContent, guestNewer, unshareable,
+    });
     guestReady = false; started = false; revision = undefined; acknowledgedRevision = undefined; deferredFiles = undefined;
-    hostContent = undefined; sharedContent = undefined; guestChanged = true; guestNewer = false;
-    unshareable = undefined;
+    hostContent = undefined; guestContent = undefined; sharedContent = undefined; guestUnsure = true; guestNewer = false;
+    unshareable = undefined; late = undefined;
     replaceGuestCopy(); hostWrite = undefined;
     polling = undefined; writes = Promise.resolve();
-    for (const pending of acknowledgements.values()) pending.reject();
+    for (const pending of acknowledgements.values()) { lose(pending.encoded); pending.reject(); }
     acknowledgements.clear();
     setActive(false);
     void native("clipboardSyncCancel").catch(() => {});
@@ -104,20 +135,29 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
     else signal.addEventListener("abort", abort, { once: true });
   });
   const warn = () => { if (!disposed && !errorShown) { errorShown = true; onStatus("剪贴板共享暂未完成。请检查文件和大小；若格式无法安全清理，可在设置→通用中明确允许原样传递，元数据可能保留。"); } };
-  const send = (connection, content) => new Promise((resolve, reject) => {
+  // `encoded` names the content, to notice when it is slow.
+  const send = (connection, content, encoded) => new Promise((resolve, reject) => {
     const id = ++serial;
     const timeout = setTimeout(() => {
       acknowledgements.delete(id);
       report("clipboard: the guest did not acknowledge host content within 8 seconds");
+      // The guest has answered something else on this connection, so only
+      // this content is slow. It may still arrive.
+      if (started && slow(encoded)) {
+        reject(Object.assign(new ClipboardContentError("剪贴板尚未同步，请重新复制后重试"), { late: id }));
+        return;
+      }
+      lose(encoded);
       reject(new Error("Clipboard acknowledgement timed out"));
     }, 8000);
     const settle = (done, result) => { clearTimeout(timeout); done(result); };
     acknowledgements.set(id, {
+      encoded, files: content.files !== undefined,
       resolve: () => settle(resolve),
       reject: () => settle(reject, new Error("Clipboard disconnected")),
       refuse: () => settle(reject, new ClipboardContentError("剪贴板尚未同步，请重新复制后重试")),
     });
-    try { connection.send(JSON.stringify({ ...content, serial: id })); }
+    try { connection.send(JSON.stringify({ ...content, ...(supports("copies") ? { seen } : {}), serial: id })); }
     catch { acknowledgements.get(id)?.reject(); acknowledgements.delete(id); }
   });
   const payload = value => typeof value.text === "string" ? { text: value.text }
@@ -130,11 +170,45 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   const begin = () => { started = true; setActive(true); };
   // Something was copied in the guest. Older host content that could not be
   // shared is not tried again: it would replace this copy.
-  const guestCopied = () => {
-    guestChanged = true;
-    if (unshareable) revision = unshareable.revision;
-    unshareable = undefined;
+  // What the guest already held before reconnecting says nothing about it.
+  const guestCopied = (content, again) => {
+    guestContent = content; guestUnsure = false;
+    if (unshareable && !again) { revision = unshareable.revision; unshareable = undefined; }
     guestNewer = revision !== undefined;
+  };
+  // Begins sharing without replacing anything in the guest. A display that
+  // holds something other than what both sides last held reports it. If the
+  // host still holds that content, it also goes back where nothing is copied:
+  // what the host had put there went away with the connection.
+  const resume = async (current, connection, left) => {
+    const lost = await memory.lost;
+    if (left()) return;
+    let offer = {}, encoded, fill = false;
+    if (memory.guestContent !== undefined) {
+      ({ revision, acknowledgedRevision, deferredFiles, hostContent, guestContent, sharedContent, unshareable } = memory);
+      // A copy made in the guest since then is newer than what the host held.
+      if (typeof lost === "number") revision = lost;
+      if (unshareable?.revision !== revision) unshareable = undefined;
+      // A file reference ends with its connection.
+      if (isFiles(hostContent)) hostContent = undefined;
+      if (isFiles(guestContent)) guestContent = memory.guestContent = "";
+      if (isFiles(sharedContent)) sharedContent = undefined;
+      fill = Boolean(sharedContent) && sharedContent === hostContent && current === acknowledgedRevision && !slow(sharedContent);
+      // Only to compare, it is not sent after any loss. Otherwise this and
+      // slow host content could end the connection in turns.
+      if (fill || sharedContent && !memory.slow) { offer = JSON.parse(sharedContent); encoded = sharedContent; }
+      else offer = { text: "" };
+    } else revision = current;
+    guestUnsure = !fill;
+    if (fill) guestContent = sharedContent;
+    else acknowledgedRevision = undefined;
+    undelivered = true;
+    try { await send(connection, { ...offer, resume: true, ...(fill ? { fill } : {}) }, encoded); }
+    catch (error) {
+      if (left() || !(error instanceof ClipboardContentError)) throw error;
+      guestUnsure = true; acknowledgedRevision = undefined;
+      await send(connection, { text: "", resume: true }).catch(() => { throw new Error("The guest cannot resume sharing"); });
+    }
   };
   // Returns false when the connection failed instead. An explicit paste tries
   // at once and reports its own failure, so it does not lengthen the pause.
@@ -154,16 +228,26 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   // the native shell to report a file selection without opening its files.
   const readHost = async (initial = false, explicit = false) => {
     if (disposed || !guestReady || socket?.readyState !== 1) return;
-    const currentSocket = socket, currentGeneration = generation, session = sessionGeneration;
+    const currentSocket = socket, session = sessionGeneration;
+    let currentGeneration = generation;
     const left = () => disposed || socket !== currentSocket || session !== sessionGeneration;
     const replaced = () => disposed || !guestReady || socket !== currentSocket || currentGeneration !== generation;
     let releaseFiles = () => {}, current;
+    // While the guest holds the newer copy, a paste needs nothing from the
+    // host either.
+    const settled = () => !initial && current === revision &&
+      (guestNewer || current === acknowledgedRevision || !explicit && current === deferredFiles);
     try {
       current = await native("clipboardRevision");
       if (typeof current !== "number") throw new Error("Clipboard revision unavailable");
-      // While the guest holds the newer copy, a paste needs nothing from the
-      // host either.
-      if (!initial && current === revision && (guestNewer || current === acknowledgedRevision || !explicit && current === deferredFiles)) return;
+      if (!started && supports("resume")) {
+        await resume(current, currentSocket, left);
+        if (left()) return;
+        // Copies reported so far are compared with the host below.
+        currentGeneration = generation; initial = false;
+        current = await native("clipboardRevision");
+      }
+      if (settled()) return;
       if (!initial && !explicit && unshareable?.revision === current && now() < unshareable.next) return;
       const whole = initial || undelivered || !started;
       let value;
@@ -192,6 +276,8 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       const finalRevision = await native("clipboardRevision");
       if (replaced() || value.revision !== finalRevision) { undelivered = true; return; }
       current = value.revision;
+      // It may be a guest copy that was written to the host during the read.
+      if (settled()) return;
       if (!content) throw new ClipboardContentError("剪贴板尚未同步，请重新复制后重试");
       // Another program may rewrite the same content, as clipboard managers
       // and remote desktops do: the revision changes, but nobody copied
@@ -219,15 +305,26 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
         return;
       }
       if (oversized) throw new ClipboardContentError(oversized);
-      if (guestChanged || encoded !== sharedContent) {
-        await send(currentSocket, content);
+      if (guestUnsure || encoded !== guestContent) {
+        // Slow content waits like content that cannot be shared, and is never
+        // the first message: without an answer to that, the connection ends.
+        if (slow(encoded) && (!started || !explicit && unshareable?.revision !== current)) {
+          throw new ClipboardContentError("剪贴板尚未同步，请重新复制后重试");
+        }
+        try { await send(currentSocket, content, encoded); }
+        catch (error) {
+          if (error.late) guestUnsure = true;
+          if (error.late && !files) late = { serial: error.late, revision: current, encoded };
+          throw error;
+        }
+        memory.slow = undefined;
         failures = 0;
       }
       if (replaced()) return;
       unshareable = undefined;
       if (deferred) deferredFiles = current;
       else acknowledgedRevision = current;
-      sharedContent = encoded; guestChanged = false;
+      guestContent = sharedContent = encoded; guestUnsure = false;
       undelivered = false;
       errorShown = false;
       failures = 0;
@@ -243,7 +340,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       }
       warn();
       setActive(false);
-      revision = undefined; undelivered = true;
+      undelivered = true;
       currentSocket.close();
       throw new Error("Clipboard synchronization failed");
     } finally { releaseFiles(); }
@@ -255,6 +352,15 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
     }
     return polling;
   };
+  // After reconnecting, the guest reports again what it already held. That
+  // is no new copy: it is newer than the host's content only if it was then,
+  // and never when both sides held it.
+  const heldBefore = content => {
+    if (started || content !== memory.guestContent && content !== sharedContent) return "";
+    if (content !== memory.guestContent || !memory.guestNewer) return "older";
+    revision = memory.revision;
+    return "newer";
+  };
   const receive = (value) => {
     if (value.hello) {
       const hello = value.hello;
@@ -264,6 +370,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       const previouslyReady = guestReady;
       if (previouslyReady && (guestSession !== hello.session || !supported || !hello.available)) invalidateSession();
       guestSession = hello.session;
+      features = Array.isArray(hello.features) ? hello.features : [];
       guestReady = supported && hello.available === true;
       if (!guestReady) setActive(false);
       if (guestReady && (!previouslyReady || revision === undefined)) void poll(true).catch(warn);
@@ -273,34 +380,59 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       const pending = acknowledgements.get(value.ack);
       acknowledgements.delete(value.ack);
       if (pending) { begin(); pending.resolve(); }
+      if (late && value.ack === late.serial) {
+        if (revision === late.revision && !guestNewer) {
+          acknowledgedRevision = revision;
+          guestContent = sharedContent = late.encoded; guestUnsure = false;
+          unshareable = undefined; memory.slow = undefined;
+          undelivered = false;
+        }
+        late = undefined;
+      }
       return;
     }
+    if (value.copy > seen) seen = value.copy;
     if (value.error) {
       // With a serial, the guest could not take that host content. Without
       // one, it could not share a copy of its own; an older guest names no
       // serial for either. The connection works in all three cases.
-      const refused = value.serial ? [value.serial] : [...acknowledgements.keys()];
-      report(`clipboard: the guest could not ${value.serial || refused.length ? "take host content" : "share a copy"}`);
+      const refused = value.serial ? [value.serial] : supports("refusals") ? [] : [...acknowledgements.keys()];
+      const files = refused.some(id => acknowledgements.get(id)?.files);
+      report(`clipboard: the guest could not ${refused.length ? "take host content" : "share a copy"}`);
       for (const id of refused) {
         acknowledgements.get(id)?.refuse(); acknowledgements.delete(id);
       }
-      // One display may have taken the content that another refused.
-      if (refused.length) { guestChanged = true; return; }
-      guestCopied();
+      if (refused.length) {
+        // One display may have taken the content that another refused.
+        guestUnsure = true;
+        // An older guest keeps files it refused until the connection ends.
+        // The paste reports its failure first.
+        const connection = socket;
+        if (files && !supports("refusals")) setTimeout(() => { if (socket === connection) connection.close(); }, 0);
+        return;
+      }
+      const again = heldBefore(privateCopy);
+      if (again === "older") return;
+      // The guest does not use host content that is still on its way.
+      if (acknowledgements.size) generation++;
+      guestCopied(privateCopy, again);
       replaceGuestCopy();
-      errorShown = false; warn();
+      if (!again) { errorShown = false; warn(); }
       return;
     }
     const content = payload(value);
     if (!content) return;
     const release = retainFiles(content);
     if (!guestReady) { release(); return; }
-    generation++;
+    const encoded = JSON.stringify(content), again = heldBefore(encoded);
     begin();
-    guestCopied();
-    // The guest takes host content that is still on its way after making
-    // this copy. The copy wins on both sides, so the guest gets it back.
-    const copy = { content, encoded: JSON.stringify(content), attempts: 0, release, crossed: acknowledgements.size > 0 };
+    if (again === "older") { guestContent = encoded; guestUnsure = false; release(); return; }
+    generation++;
+    guestCopied(encoded, again);
+    // This copy crossed host content that is still on its way. It wins on
+    // both sides: the guest does not use that content. An older guest does,
+    // after making this copy, so it gets the copy back.
+    const copy = { content, encoded, attempts: 0, release, crossed: acknowledgements.size > 0 && !supports("copies") };
     replaceGuestCopy(copy);
     writeGuestCopy(copy);
   };
@@ -338,13 +470,14 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
         errorShown = false;
         failures = 0;
         if (copy.crossed) {
+          guestUnsure = true;
           acknowledgedRevision = undefined;
           undelivered = true;
           void Promise.resolve(polling).catch(() => {}).then(() => poll()).catch(warn);
           return;
         }
         acknowledgedRevision = revision;
-        sharedContent = copy.encoded; guestChanged = false;
+        sharedContent = copy.encoded;
         undelivered = false;
         return;
       }
@@ -368,6 +501,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   };
   const open = () => {
     if (disposed) return;
+    features = []; seen = 0;
     socket = connect();
     const connection = socket;
     socket.onopen = () => {

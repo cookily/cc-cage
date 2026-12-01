@@ -2,12 +2,16 @@ package workbench
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,6 +60,124 @@ func TestLinuxClipboardCommandFitsWindowsProcessLimit(t *testing.T) {
 	if string(script) != cage.SharedClipboardHelper {
 		t.Fatal("剪贴板脚本在压缩传输中发生变化")
 	}
+}
+
+// clipboardRelay connects a WebSocket to the relay. The test plays the
+// guest's helper: it writes to guestOut and reads what arrives from guestIn.
+func clipboardRelay(t *testing.T) (ws *websocket.Conn, guestOut io.Writer, guestIn *bufio.Reader) {
+	t.Helper()
+	s := testServer(t)
+	outR, outW := io.Pipe()
+	inR, inW := io.Pipe()
+	finished := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		s.streamClipboard(w, r.WithContext(ctx), "", "cage", outR, inW, cancel)
+	}))
+	s.origin = server.URL
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), http.Header{"Origin": {server.URL}})
+	if err != nil {
+		server.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ws.Close()
+		outW.Close()
+		inR.Close()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Error("the relay did not end")
+		}
+		server.Close()
+	})
+	_ = ws.SetReadDeadline(time.Now().Add(20 * time.Second))
+	return ws, outW, bufio.NewReader(inR)
+}
+
+// The relay decodes and encodes each message, so a field it does not know
+// never arrives.
+func TestClipboardRelayPassesTheProtocolFieldsOn(t *testing.T) {
+	ws, guestOut, guestIn := clipboardRelay(t)
+	for _, message := range []string{
+		`{"hello":{"version":1,"os":"linux","session":"s","formats":["text","png","files"],"available":true,"features":["refusals","copies","resume"]}}`,
+		`{"hello":{"version":1,"os":"linux","session":"s","formats":["text","png","files"],"available":true}}`,
+		`{"text":"","copy":1}`,
+		`{"error":"too large","copy":2}`,
+		`{"error":"refused","serial":3}`,
+		`{"ack":4}`,
+	} {
+		if _, err := io.WriteString(guestOut, message+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		_, got, err := ws.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(bytes.TrimSpace(got)) != message {
+			t.Errorf("guest message %s arrived as %s", message, got)
+		}
+	}
+	for _, message := range []string{
+		`{"serial":1,"seen":0,"resume":true}`,
+		`{"text":"shared","serial":2,"seen":0,"resume":true,"fill":true}`,
+		`{"text":"","serial":3,"seen":12}`,
+		// An older window names no copies.
+		`{"png":"aW1hZ2U=","serial":4}`,
+	} {
+		if err := ws.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := guestIn.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(got) != message {
+			t.Errorf("host message %s arrived as %s", message, got)
+		}
+	}
+}
+
+// The window does not send content over the guest's limits: a message over
+// 30 MiB ends the connection, whatever it holds.
+func TestClipboardRelayTakesContentAtTheLimitsAndEndsForMore(t *testing.T) {
+	t.Run("at the limits", func(t *testing.T) {
+		ws, _, guestIn := clipboardRelay(t)
+		for _, message := range []map[string]any{
+			// Each of these characters takes six bytes on the wire.
+			{"text": strings.Repeat("\x01", 2<<20), "serial": 1},
+			{"png": base64.StdEncoding.EncodeToString(make([]byte, 20<<20)), "serial": 2},
+		} {
+			failed := make(chan error, 1)
+			go func() { failed <- ws.WriteJSON(message) }()
+			line, err := guestIn.ReadBytes('\n')
+			if err != nil || <-failed != nil {
+				t.Fatal("content at the limit did not arrive", err)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(line, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["text"] != message["text"] || got["png"] != message["png"] {
+				t.Fatal("content at the limit changed")
+			}
+		}
+	})
+	t.Run("host text over 30 MiB", func(t *testing.T) {
+		ws, _, guestIn := clipboardRelay(t)
+		// The relay may end the connection before all of it is written.
+		go func() { _ = ws.WriteJSON(map[string]any{"text": strings.Repeat("x", 31<<20), "serial": 1}) }()
+		if line, err := guestIn.ReadBytes('\n'); err != io.EOF || len(line) != 0 {
+			t.Fatalf("the guest got %d bytes, %v", len(line), err)
+		}
+		_, _, err := ws.ReadMessage()
+		var timeout net.Error
+		if err == nil || errors.As(err, &timeout) && timeout.Timeout() {
+			t.Fatalf("the connection stayed open: %v", err)
+		}
+	})
 }
 
 func TestDesktopClipboardCommandIsScopedAndValidatesID(t *testing.T) {
