@@ -151,7 +151,7 @@ func (s *Server) monitorDesktopCodex(ctx context.Context) {
 			installed = s.desktopCodexRPC(poll, "install", nil, nil) == nil
 		}
 		var endpoints []desktopCodexEndpoint
-		err = s.desktopCodexRPC(poll, "sync", map[string]any{"bindings": bindings}, &endpoints)
+		err = s.desktopCodexRPC(poll, "sync", map[string]any{"bindings": bindings, "offline": offlineNamespaceScript()}, &endpoints)
 		after()
 		cancel()
 		if err != nil || len(endpoints) > 128 || epoch.Err() != nil {

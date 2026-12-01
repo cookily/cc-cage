@@ -170,10 +170,14 @@ def terminal_status(state):
     if status == "paused":
         # Old records have no birth stamp. A stopped process with a recycled
         # PID must not attach its pause flag to an unrelated conversation.
+        # One that cannot be checked is still paused: "exited" would let a
+        # handoff or an account switch go on beside it.
+        if not state.get("cli_id") or not state.get("config"):
+            return "exited"
         try:
             rows = active_sessions(state["cli_id"], state["config"])
-        except (KeyError, OSError, ValueError, subprocess.SubprocessError):
-            return "exited"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return status
         if not any(row.get("pid") == pid for row in rows):
             return "exited"
     return status
@@ -529,27 +533,72 @@ def may_be_running(registration):
     return not pid.isascii() or not pid.isdigit() or live(int(pid))
 
 
-def running_sessions_cached(config, fresh=False):
-    """For the session list and views, which ask every few seconds; fresh
-    asks the CLI itself. Checks that decide something (handoff, an account
-    switch, a purge) call running_sessions."""
+def registered_sessions(config):
+    """The live registrations themselves: what is shown for a config whose
+    sessions the CLI could not list. Never enough to decide anything with."""
+    rows = []
+    try:
+        for path in Path(config, "sessions").glob("*.json"):
+            try:
+                with path.open(encoding="utf-8") as stream:
+                    row = json.loads(stream.read(64 << 10))
+            except (OSError, ValueError):
+                continue
+            if isinstance(row, dict) and str(row.get("pid")) == path.stem and live(row["pid"]):
+                rows.append(row)
+    except OSError:
+        pass
+    return rows
+
+
+def session_registrations(config):
+    """Names and stamps of the registration files, or None when the folder
+    cannot be read: that says nothing about the sessions."""
+    found = []
     try:
         with os.scandir(Path(config) / "sessions") as entries:
-            sig = sorted([e.name, *stamp(e.stat())] for e in entries if e.name.endswith(".json"))
+            for entry in entries:
+                if entry.name.endswith(".json"):
+                    try:
+                        found.append([entry.name, *stamp(entry.stat())])
+                    except FileNotFoundError:
+                        pass  # This session has just ended.
     except FileNotFoundError:
-        sig = []
-    # Nothing registered still runs: the CLI need not start to say so.
-    if not fresh and not any(may_be_running(entry[0]) for entry in sig):
+        return []
+    except OSError:
+        return None
+    return sorted(found)
+
+
+# The list asks about several accounts in one request of at most 15 seconds.
+POLL_LIMIT = 3
+DISCOVER_LIMIT = 9
+
+
+def running_sessions_cached(config, fresh=False, limit=POLL_LIMIT):
+    """For the session list and views only, which ask every few seconds;
+    fresh asks the CLI itself. One account that cannot be checked must not
+    fail the whole list, so its registrations are shown instead. Checks that
+    decide something (resuming, a handoff, an account switch, a purge) call
+    running_sessions, which fails."""
+    sig = session_registrations(config)
+    # Nothing registered still runs: the CLI need not start to say so. It is
+    # not known to register every session, so this is for showing only.
+    if sig is not None and not fresh and not any(may_be_running(entry[0]) for entry in sig):
         return []
     path = cache_path("agents", config)
-    cached = {} if fresh else read_cache(path)
+    cached = {} if fresh or sig is None else read_cache(path)
     rows, at = cached.get("rows"), cached.get("at")
     if fresh or cached.get("signature") != sig or not (isinstance(at, (int, float)) and 0 <= time.time() - at < AGENTS_REFRESH) or not isinstance(rows, list):
-        rows = running_sessions(config)
         try:
-            save(path, {"signature": sig, "at": time.time(), "rows": rows})
-        except OSError:
-            pass
+            rows = running_sessions(config, limit)
+        except ValueError:
+            rows = registered_sessions(config)
+        if sig is not None:
+            try:
+                save(path, {"signature": sig, "at": time.time(), "rows": rows})
+            except OSError:
+                pass
     return [row for row in rows if isinstance(row, dict) and live(row.get("pid"))]
 
 
@@ -574,6 +623,7 @@ def locate(request):
 def discover(request):
     allowed = request["workspaces"]
     sessions = []
+    deadline = time.monotonic() + DISCOVER_LIMIT
     states = connection_states()
     configs = {str(config_directory(account)) for account in request["accounts"]}
     for _, state in states:
@@ -585,7 +635,9 @@ def discover(request):
         def observed_running():
             nonlocal running
             if running is None:
-                running = running_sessions_cached(config_name, fresh=bool(request.get("fresh")))
+                limit = min(POLL_LIMIT, int(deadline - time.monotonic()))
+                running = (running_sessions_cached(config_name, fresh=bool(request.get("fresh")), limit=limit)
+                           if limit > 0 else registered_sessions(config_name))
             return running
         def process_state(session_id):
             rows = [row for row in observed_running() if row.get("sessionId") == session_id]
@@ -801,7 +853,7 @@ done
 script=$ROUTE_COMMAND; unset ROUTE_COMMAND SUDO_COMMAND SUDO_UID SUDO_GID SUDO_USER; exec /bin/bash -c "$script"'"""
 
 
-def claude_agents(config=""):
+def claude_agents(config="", limit=8):
     """`claude agents --json`, the CLI's list of sessions on this machine.
 
     With a login in the config the CLI also contacts Anthropic, and tries to
@@ -810,9 +862,14 @@ def claude_agents(config=""):
     an account with its own exit would be seen at the environment's. The list
     is local, so it gets no network. Containers (ACCOUNT_EXITS=none) have no
     account exits and may not be able to make a network namespace.
+
+    ValueError means the sessions could not be checked: never "none".
     """
     env = {**os.environ, "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
-    if config:
+    if config and Path(config).resolve() == (Path.home() / ".claude").resolve():
+        # Named explicitly, Claude would read ~/.claude/.claude.json (#662).
+        env.pop("CLAUDE_CONFIG_DIR", None)
+    elif config:
         env["CLAUDE_CONFIG_DIR"] = str(config)
     command = ["claude", "agents", "--json"]
     if sys.platform.startswith("linux") and env.get("ACCOUNT_EXITS") != "none":
@@ -820,13 +877,18 @@ def claude_agents(config=""):
         # as its own user; this process may not be allowed to stop sudo.
         kept = ("PATH", "LANG", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
         exports = "".join("export %s=%s; " % (name, shlex.quote(env[name])) for name in kept if name in env)
-        env["ROUTE_COMMAND"] = exports + "exec timeout -k 1 8 " + " ".join(command)
+        env["ROUTE_COMMAND"] = exports + "exec timeout -k 1 %d " % limit + " ".join(command)
         command = ["/bin/bash", "--noprofile", "--norc", "-c", OFFLINE]
-    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    try:
+        # Longer than the inner limit, which also covers a process the CLI
+        # left holding its output.
+        return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=limit + 3)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError("无法检查原会话是否仍在运行") from error
 
 
-def running_sessions(config=""):
-    listing = claude_agents(config)
+def running_sessions(config="", limit=8):
+    listing = claude_agents(config, limit)
     if listing.returncode != 0:
         raise ValueError("无法检查原会话是否仍在运行")
     return [row for row in json.loads(listing.stdout) if live(row.get("pid"))]

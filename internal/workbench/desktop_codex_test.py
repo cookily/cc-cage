@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -37,7 +38,7 @@ class DesktopConnectorTests(unittest.TestCase):
                 add.assert_not_called()
                 live_record(config, "claude-desktop", project)
                 adapter.sync({account: {project: grant}})
-                add.assert_called_once_with(config.resolve(), project, grant)
+                add.assert_called_once_with(config.resolve(), project, grant, "")
 
     def test_keep_user_connector(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -45,8 +46,39 @@ class DesktopConnectorTests(unittest.TestCase):
             (config / ".claude.json").write_text(json.dumps({"projects": {"/project":{
                 "mcpServers":{"codex":{"command":"user-owned"}}}}}))
             with patch.object(adapter.subprocess,"run") as run:
-                self.assertFalse(adapter.register(config,"/project",str(uuid.uuid4())))
+                self.assertFalse(adapter.register(config,"/project",str(uuid.uuid4()),"offline script"))
                 run.assert_not_called()
+
+    def test_registering_runs_without_network_and_waits_after_a_failure(self):
+        # `claude mcp add-json` contacts Anthropic with the account's login,
+        # from outside the account's own exit.
+        with tempfile.TemporaryDirectory() as folder, patch.object(adapter, "ROOT", Path(folder)), \
+                patch.object(adapter.shutil, "which", return_value="/usr/bin/claude"):
+            config, project, grant = Path(folder) / "config", "/work/it's here", str(uuid.uuid4())
+            with patch.object(adapter.subprocess, "run") as run:
+                self.assertFalse(adapter.register(config, project, grant, ""))
+                run.assert_not_called()  # No way to cut the network off.
+                run.return_value.returncode = 1
+                self.assertFalse(adapter.register(config, project, grant, "offline script"))
+                self.assertEqual(run.call_args.args[0], ["/bin/bash", "--noprofile", "--norc", "-c", "offline script"])
+                self.assertEqual(run.call_args.kwargs["cwd"], "/")
+                payload = run.call_args.kwargs["env"]["ROUTE_COMMAND"]
+                self.assertIn("export CLAUDE_CONFIG_DIR=" + shlex.quote(str(config)) + "; ", payload)
+                self.assertIn("cd " + shlex.quote(project) + " && exec timeout -k 1 8 /usr/bin/claude mcp add-json ", payload)
+                # Not again with the next sync, but after a pause.
+                self.assertFalse(adapter.register(config, project, grant, "offline script"))
+                self.assertEqual(run.call_count, 1)
+                failed = Path(folder) / (grant + ".retry")
+                past = failed.stat().st_mtime - adapter.REGISTER_RETRY
+                os.utime(failed, (past, past))
+                run.return_value.returncode = 0
+                self.assertTrue(adapter.register(config, project, grant, "offline script"))
+                self.assertFalse(failed.exists())
+                # One that hangs also waits.
+                run.side_effect = adapter.subprocess.TimeoutExpired("claude", 11)
+                with self.assertRaises(adapter.subprocess.TimeoutExpired):
+                    adapter.register(config, project, grant, "offline script")
+                self.assertTrue(failed.exists())
 
 
 if __name__ == "__main__":

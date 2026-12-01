@@ -366,7 +366,9 @@ class ChannelTests(unittest.TestCase):
             self.assertFalse(found[self.session]["active"])
             self.assertFalse(found[other]["running"])
             self.assertEqual(run.call_count, 1, "registry must be read once per config, not per history")
-            self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_CONFIG_DIR"], str(self.home / ".claude"))
+            if Path.home() == self.home:
+                # Claude finds its default folder by itself (#662).
+                self.assertNotIn("CLAUDE_CONFIG_DIR", run.call_args.kwargs["env"])
             # Unchanged registrations reuse the listing on later polls.
             self.assertTrue({item["cli_id"]: item for item in channel.discover(request)}[self.session]["running"])
             self.assertEqual(run.call_count, 1, "unchanged registrations reran the registry listing")
@@ -408,7 +410,7 @@ class ChannelTests(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
         rows = [{"sessionId": self.session, "pid": child.pid, "status": "idle"}]
-        listing = patch.object(channel, "running_sessions", side_effect=lambda config="": [dict(row) for row in rows])
+        listing = patch.object(channel, "running_sessions", side_effect=lambda config="", limit=8: [dict(row) for row in rows])
         calls = listing.start()
         self.addCleanup(listing.stop)
         channel.save(registrations / (str(child.pid) + ".json"), rows[0])
@@ -594,7 +596,7 @@ class ChannelTests(unittest.TestCase):
         # with its own.
         config = "/home/cage/profiles/it's one"
         completed = subprocess.CompletedProcess([], 0, "[]", "")
-        environment = {"PATH": "/usr/local/bin:/usr/bin", "HOME": "/home/cage"}
+        environment = {"PATH": "/usr/local/bin:/usr/bin", "HOME": "/home/cage", "USERPROFILE": "/home/cage"}
         with patch.object(channel.sys, "platform", "linux"), patch.dict(channel.os.environ, environment, clear=True), \
                 patch.object(channel.subprocess, "run", return_value=completed) as run:
             self.assertEqual(channel.running_sessions(config), [])
@@ -605,11 +607,20 @@ class ChannelTests(unittest.TestCase):
             self.assertIn("export CLAUDE_CONFIG_DIR=" + shlex.quote(config) + "; ", payload)
             self.assertIn("export PATH=/usr/local/bin:/usr/bin; ", payload)
             self.assertEqual(env["CLAUDE_CONFIG_DIR"], config)
-            # Isolation that cannot be made is a failure, never a listing.
+            # Isolation that cannot be made, a CLI that hangs, and a sudo this
+            # process may not stop are failures, never a listing.
             run.return_value = subprocess.CompletedProcess([], 1, "", "unshare failed: Operation not permitted")
             with self.assertRaises(ValueError):
                 channel.running_sessions(config)
+            for error in (subprocess.TimeoutExpired("claude", 11), PermissionError("not allowed to stop sudo")):
+                with patch.object(channel.subprocess, "run", side_effect=error), self.assertRaises(ValueError):
+                    channel.running_sessions(config)
             self.assertEqual(run.call_count, 2)
+            # The outer limit leaves the inner one time to end the CLI.
+            run.return_value = completed
+            channel.running_sessions(config, 3)
+            self.assertIn("exec timeout -k 1 3 ", run.call_args.kwargs["env"]["ROUTE_COMMAND"])
+            self.assertGreater(run.call_args.kwargs["timeout"], 3 + 1)
             # Containers have no account exits.
             run.return_value = completed
             with patch.dict(channel.os.environ, {"ACCOUNT_EXITS": "none"}):
@@ -622,7 +633,7 @@ class ChannelTests(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
         rows = [{"sessionId": self.session, "pid": child.pid, "status": "idle"}]
-        with patch.object(channel, "running_sessions", side_effect=lambda config="": [dict(row) for row in rows]) as calls:
+        with patch.object(channel, "running_sessions", side_effect=lambda config="", limit=8: [dict(row) for row in rows]) as calls:
             self.assertEqual(channel.running_sessions_cached(str(config)), [])
             self.assertEqual(calls.call_count, 0, "nothing is registered")
             registration = sessions / (str(child.pid) + ".json")
@@ -642,6 +653,76 @@ class ChannelTests(unittest.TestCase):
             channel.running_sessions_cached(str(config))
             self.assertEqual(calls.call_count, 3)
 
+    def test_one_account_that_cannot_be_checked_does_not_fail_the_list(self):
+        other = self.home / "other"
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        sessions = {}
+        for config in (self.home / ".claude", other):
+            session = str(uuid.uuid4())
+            path = config / "projects/project" / (session + ".jsonl")
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"cwd": self.project, "uuid": str(uuid.uuid4()), "type": "user", "message": {"content": "hi"}}) + "\n")
+            channel.save(config / "sessions" / (str(child.pid) + ".json"), {"sessionId": session, "pid": child.pid})
+            sessions[str(config)] = session
+        def listing(config="", limit=8):
+            if Path(config) == other:
+                raise ValueError("offline failed")
+            return [{"sessionId": sessions[str(config)], "pid": child.pid}]
+        with patch.object(channel, "config_directory", side_effect=lambda account: other if account == "b" * 24 else self.home / ".claude"), \
+                patch.object(channel, "running_sessions", side_effect=listing) as calls:
+            request = {"accounts": ["default", "b" * 24], "workspaces": {self.project: self.project}}
+            found = {item["cli_id"]: item for item in channel.discover(request)}
+            self.assertEqual(set(found), set(sessions.values()))
+            # Its live registration still shows; only deciding needs the CLI.
+            self.assertTrue(all(item["running"] for item in found.values()))
+            self.assertEqual(calls.call_count, 2)
+            with self.assertRaises(ValueError):
+                channel.active_sessions(sessions[str(other)], str(other))
+            # With the request's time used up, nothing else starts.
+            with patch.object(channel, "DISCOVER_LIMIT", 0):
+                self.assertEqual(len(channel.discover({**request, "fresh": True})), 2)
+            self.assertEqual(calls.call_count, 3)
+
+    def test_an_unreadable_registration_folder_asks_the_cli(self):
+        config = self.home / ".claude"
+        rows = [{"sessionId": self.session, "pid": os.getpid()}]
+        with patch.object(channel, "running_sessions", side_effect=lambda config="", limit=8: list(rows)) as calls:
+            with patch.object(channel.os, "scandir", side_effect=PermissionError("no access")):
+                for expected in (1, 2):  # Nothing to compare: never cached.
+                    self.assertEqual(len(channel.running_sessions_cached(str(config))), 1)
+                    self.assertEqual(calls.call_count, expected)
+            # A registration removed while the folder is read hides no other.
+            (config / "sessions").mkdir(parents=True)
+            class Entry:
+                def __init__(self, name, gone=False):
+                    self.name, self.gone = name, gone
+                def stat(self):
+                    if self.gone:
+                        raise FileNotFoundError(self.name)
+                    return os.stat(config)
+            class Entries(list):
+                def __enter__(self):
+                    return self
+                def __exit__(self, *_):
+                    return False
+            entries = Entries([Entry("1.json", gone=True), Entry(str(os.getpid()) + ".json")])
+            with patch.object(channel.os, "scandir", return_value=entries):
+                self.assertEqual(len(channel.running_sessions_cached(str(config))), 1)
+            self.assertEqual(calls.call_count, 3)
+
+    def test_a_paused_session_that_cannot_be_checked_has_not_exited(self):
+        state = {"pid": 4242, "cli_id": self.session, "config": str(self.home / ".claude")}
+        with patch.object(channel.os, "name", "posix"), patch.object(channel, "process_status", return_value="paused"):
+            with patch.object(channel, "active_sessions", side_effect=ValueError("offline failed")):
+                self.assertEqual(channel.terminal_status(state), "paused")
+                # Records too old to name their conversation can't match one.
+                self.assertEqual(channel.terminal_status({"pid": 4242}), "exited")
+            with patch.object(channel, "active_sessions", return_value=[]):
+                self.assertEqual(channel.terminal_status(state), "exited")
+            with patch.object(channel, "active_sessions", return_value=[{"pid": 4242}]):
+                self.assertEqual(channel.terminal_status(state), "paused")
+
     def test_discovery_fresh_request_bypasses_guest_listing_cache(self):
         # A forced refresh from the workbench ("fresh") must rerun the process
         # listing even when the guest's cached listing is still valid.
@@ -650,7 +731,7 @@ class ChannelTests(unittest.TestCase):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
         rows = [{"sessionId": self.session, "pid": child.pid, "status": "idle"}]
-        listing = patch.object(channel, "running_sessions", side_effect=lambda config="": [dict(row) for row in rows])
+        listing = patch.object(channel, "running_sessions", side_effect=lambda config="", limit=8: [dict(row) for row in rows])
         calls = listing.start()
         self.addCleanup(listing.stop)
         channel.save(self.home / ".claude/sessions" / (str(child.pid) + ".json"), rows[0])

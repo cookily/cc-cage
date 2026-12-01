@@ -4,12 +4,14 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import shutil
 import socket
 import socketserver
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 
@@ -59,7 +61,19 @@ def local_entry(config, cwd):
     return (data.get("projects", {}).get(cwd, {}).get("mcpServers") or {}).get(NAME)
 
 
-def register(config, cwd, grant):
+# A registration that failed waits this long; the sync runs every 5 seconds.
+REGISTER_RETRY = 300
+
+
+def register(config, cwd, grant, offline):
+    """Adds the connector to the project's local entries.
+
+    offline is the host's script that runs $ROUTE_COMMAND without network
+    (offlineNamespaceScript). With a login, `claude mcp add-json` also
+    contacts Anthropic (2.1.333, 2026-12-01), and this helper is outside the
+    account's own exit. Adding an entry is local, so it gets no network; it
+    never runs any other way.
+    """
     args = ["-I", str(Path(__file__).resolve()), "serve", grant]
     spec = {"type": "stdio", "command": sys.executable, "args": args}
     entry = local_entry(config, cwd)
@@ -67,15 +81,38 @@ def register(config, cwd, grant):
         # A name collision belongs to the user. The installed adapter path is
         # stable across upgrades so ordinary updates do not replace settings.
         return isinstance(entry, dict) and entry.get("command") == sys.executable and entry.get("args") == args
+    failed = ROOT / (grant + ".retry")
+    try:
+        if 0 <= time.time() - failed.stat().st_mtime < REGISTER_RETRY:
+            return False
+    except OSError:
+        pass
+    if not offline:
+        return False
     cli = shutil.which("claude") or str(Path.home() / ".local/bin/claude")
-    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config)}
-    result = subprocess.run([cli, "mcp", "add-json", "--scope", "local", NAME, json.dumps(spec)],
-                            cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, timeout=8)
-    return result.returncode == 0
+    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(config), "DISABLE_AUTOUPDATER": "1",
+           "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    # sudo keeps little of the environment, and root may not open the project:
+    # only the CLI, as its own user, goes there.
+    kept = ("PATH", "LANG", "CLAUDE_CONFIG_DIR", "DISABLE_AUTOUPDATER", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")
+    exports = "".join("export %s=%s; " % (name, shlex.quote(env[name])) for name in kept if name in env)
+    command = [cli, "mcp", "add-json", "--scope", "local", NAME, json.dumps(spec)]
+    env["ROUTE_COMMAND"] = exports + "cd " + shlex.quote(cwd) + " && exec timeout -k 1 8 " + shlex.join(command)
+    added = False
+    try:
+        added = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-c", offline], cwd="/", env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=11).returncode == 0
+    finally:
+        with contextlib.suppress(OSError):
+            if added:
+                failed.unlink(missing_ok=True)
+            else:
+                failed.touch(mode=0o600)
+    return added
 
 
-def sync(bindings):
+def sync(bindings, offline=""):
     ready = []
     for account, projects in bindings.items():
         if account == "default":
@@ -92,9 +129,9 @@ def sync(bindings):
             try:
                 # Each Code subprocess and account gets its own private endpoint.
                 session = str(uuid.uuid5(uuid.UUID(sid), str(config)))
-                if register(config, cwd, grant) and (ROOT / grant / (session + ".sock")).is_socket():
+                if register(config, cwd, grant, offline) and (ROOT / grant / (session + ".sock")).is_socket():
                     ready.append({"grant": grant, "session": session})
-            except (OSError, ValueError, subprocess.TimeoutExpired):
+            except (OSError, ValueError, subprocess.SubprocessError):
                 continue
     return ready
 
@@ -212,4 +249,4 @@ if __name__ == "__main__":
         serve(sys.argv[2])
     else:
         req = json.load(sys.stdin)
-        print(json.dumps(sync(req["bindings"]) if sys.argv[1] == "sync" else rpc(req)))
+        print(json.dumps(sync(req["bindings"], req.get("offline", "")) if sys.argv[1] == "sync" else rpc(req)))

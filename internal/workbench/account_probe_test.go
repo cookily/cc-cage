@@ -51,6 +51,10 @@ func TestCLIChannelUsesTheSameOfflineScript(t *testing.T) {
 	if strings.Count(helper, `"agents", "--json"`) != 1 {
 		t.Fatal("claude agents is started outside claude_agents")
 	}
+	// Every other start of the CLI with an account's config, outside its exit.
+	if strings.Count(desktopCodexHelper, "subprocess.run(") != 1 || !strings.Contains(desktopCodexHelper, `"-c", offline]`) {
+		t.Fatal("desktop_codex.py starts the CLI with a network")
+	}
 	command := wrapOfflineAccountNamespace("echo 'hi'")
 	if want := "ROUTE_COMMAND=" + shellescape.Quote("echo 'hi'") + "; export ROUTE_COMMAND\n" + offlineNamespaceScript(); command != want {
 		t.Fatal(command)
