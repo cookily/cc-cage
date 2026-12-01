@@ -4,6 +4,7 @@ import json
 import multiprocessing
 import os
 from pathlib import Path
+import queue
 import tarfile
 import tempfile
 import threading
@@ -395,6 +396,70 @@ class BridgeEventLoopTests(unittest.TestCase):
                 os.close(stdin_r)
                 stdout_file.close()
                 stdout_reader.close()
+
+    def test_a_display_that_cannot_take_content_does_not_end_sharing(self):
+        with tempfile.TemporaryDirectory() as td:
+            stdin_r, stdin_w = os.pipe()
+            stdout_r, stdout_w = os.pipe()
+            ends = {}
+
+            class FakeProcess:
+                def is_alive(self):
+                    return True
+                def join(self, timeout=None):
+                    pass
+                def terminate(self):
+                    pass
+
+            def spawn(name, _user):
+                parent, ends[name] = multiprocessing.Pipe()
+                return FakeProcess(), parent
+
+            output = os.fdopen(stdout_w, 'w', buffering=1)
+            lines = queue.Queue()
+            reader = os.fdopen(stdout_r, 'r', buffering=1)
+            threading.Thread(target=lambda: [lines.put(json.loads(line)) for line in reader], daemon=True).start()
+            thread = threading.Thread(target=clipboard.bridge, daemon=True, kwargs={
+                'stdin_fd': stdin_r, 'stdout': output, 'registry': clipboard.CacheRegistry(Path(td) / 'receipts'),
+                'spawn_worker': spawn, 'display_exists': lambda _name: True,
+                'materialize': lambda paths, _user, _session: paths,
+            })
+            thread.start()
+            try:
+                self.assertTrue(lines.get(timeout=2)['hello']['available'])
+                browser, desktop = ends[':77'], ends[':78']
+
+                # Host content one display refuses: one error with its serial,
+                # whichever display answers first, and no acknowledgement.
+                for serial, first, second in ((1, browser, desktop), (2, desktop, browser)):
+                    os.write(stdin_w, (json.dumps({'png': 'bm90IGEgcG5n', 'serial': serial}) + '\n').encode())
+                    self.assertTrue(browser.poll(2) and desktop.poll(2))
+                    browser.recv(), desktop.recv()
+                    first.send({'error': 'refused', 'serial': serial})
+                    second.send({'ack': serial})
+                    self.assertEqual(lines.get(timeout=2), {'error': 'refused', 'serial': serial})
+                os.write(stdin_w, (json.dumps({'text': 'host text', 'serial': 3}) + '\n').encode())
+                for end in (browser, desktop):
+                    self.assertTrue(end.poll(2))
+                    self.assertEqual(end.recv(), {'text': 'host text', 'serial': 3})
+                    end.send({'ack': 3})
+                self.assertEqual(lines.get(timeout=2), {'ack': 3})
+
+                # A copy the other display refuses still reaches the host.
+                browser.send({'text': 'guest copy'})
+                self.assertTrue(desktop.poll(2))
+                desktop.send({'error': 'refused', 'serial': desktop.recv()['serial']})
+                self.assertEqual(lines.get(timeout=2), {'text': 'guest copy'})
+
+                # A copy that cannot be shared has no serial.
+                browser.send({'error': 'too large'})
+                self.assertEqual(lines.get(timeout=2), {'error': 'too large'})
+            finally:
+                os.close(stdin_w)
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+                os.close(stdin_r)
+                output.close()
 
 
 if __name__ == '__main__':

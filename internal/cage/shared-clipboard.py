@@ -573,8 +573,8 @@ def clipboard_worker(name, connection, authority=None):
             if payload is None:
                 Gtk.main_quit()
                 return False
+            serial = payload.pop('serial', 0)
             try:
-                serial = payload.pop('serial', 0)
                 if 'text' in payload and isinstance(payload['text'], str) and len(payload['text'].encode()) <= TEXT_LIMIT:
                     pass
                 elif 'png' in payload and len(base64.b64decode(payload['png'], validate=True)) <= IMAGE_LIMIT:
@@ -589,7 +589,7 @@ def clipboard_worker(name, connection, authority=None):
                     write(clipboard, payload)
                 connection.send({'ack': serial})
             except (TypeError, ValueError, KeyError, OSError, GLib.Error):
-                connection.send({'error': '剪贴板内容无法共享。'})
+                connection.send({'error': '剪贴板内容无法共享。', 'serial': serial})
         return False
 
     def read():
@@ -760,6 +760,17 @@ def bridge(displays=((':77', 'cage-browser'), (':78', 'cage')), stdin_fd=None, s
                         current_files[name] = message['clipboard_files']
                         cleanup_needed = True
                         continue
+                    if 'error' in message and message.get('serial', 0) > 0:
+                        # This display cannot take host content. The host is
+                        # told once; another display's later answer is moot.
+                        if pending.pop(message['serial'], None) is not None:
+                            cleanup_needed = True
+                            emit(message)
+                        continue
+                    if 'error' in message and message.get('serial', 0) < 0:
+                        # A copy from one display that another cannot take
+                        # still goes to the host.
+                        message = {'ack': message['serial']}
                     if 'ack' in message:
                         serial = message['ack']
                         if serial in pending:

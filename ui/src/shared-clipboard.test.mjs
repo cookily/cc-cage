@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clipboardReconnectDelay, copyGuestText, shareClipboard } from "./shared-clipboard.mjs";
+import { clipboardContentDelay, clipboardReconnectDelay, copyGuestText, shareClipboard } from "./shared-clipboard.mjs";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -37,18 +37,19 @@ test("web copy stops before key injection after its target changes", async () =>
   }));
   assert.equal(sent, false);
 });
-function fixture({ available = true, deferFiles = false, initial = { text: "host initial" } } = {}) {
-  const sent = [], writes = [], active = [], notices = [], released = [], reads = [];
-  let revision = 1, content = initial, pauseRead, pauseWrite, nativeGeneration = 0, delayAcks = false;
+function fixture({ available = true, deferFiles = false, initial = { text: "host initial" }, readError = "" } = {}) {
+  const sent = [], writes = [], active = [], notices = [], released = [], reads = [], reports = [];
+  let revision = 1, content = initial, pauseRead, pauseWrite, nativeGeneration = 0, delayAcks = false, closes = 0, time = 0;
   const pendingAcks = [];
   const socket = { readyState: 1, send: text => {
     const value = JSON.parse(text);
     sent.push(Object.fromEntries(Object.entries(value).filter(([key]) => key !== "serial")));
     if (delayAcks) pendingAcks.push(value.serial);
     else queueMicrotask(() => socket.onmessage({ data: JSON.stringify({ ack: value.serial }) }));
-  }, close() { this.readyState = 3; this.onclose?.(); } };
+  }, close() { closes++; this.readyState = 3; this.onclose?.(); } };
   const controller = shareClipboard({
     connect: () => socket, interval: 60000, onStatus: text => notices.push(text), setActive: value => active.push(value),
+    now: () => time, report: text => reports.push(text),
     native: async (action, value) => {
       if (action === "clipboardRevision") return revision;
       if (action === "clipboardSyncRead") {
@@ -56,6 +57,7 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
         reads.push(value?.defer_files === true ? "deferred" : "read");
         const snapshot = deferred ? { revision, files_pending: true, count: 1 } : { ...content, revision };
         if (pauseRead) await pauseRead;
+        if (readError) throw new Error(readError);
         return snapshot;
       }
       if (action === "clipboardSyncCancel") { nativeGeneration++; return; }
@@ -71,8 +73,10 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
   });
   socket.onopen();
   socket.onmessage({ data: JSON.stringify({ hello: { version: 1, os: "windows", session: "fixture-session", formats: ["text", "png", "files"], available } }) });
-  return { socket, controller, sent, writes, active, notices, released, reads, cancels: () => nativeGeneration,
+  return { socket, controller, sent, writes, active, notices, released, reads, reports, cancels: () => nativeGeneration,
+    closes: () => closes, failRead: text => { readError = text; }, wait: ms => { time += ms; },
     host: value => { content = value; revision++; },
+    serial: () => pendingAcks.at(-1),
     guest: value => socket.onmessage({ data: JSON.stringify(value) }),
     readDelay: value => { pauseRead = value; }, writeDelay: value => { pauseWrite = value; },
     delayAcks: () => { delayAcks = true; },
@@ -190,10 +194,162 @@ test("a guest write error rejects its pending sync", async () => {
     f.host({ text: "unconfirmed copy" });
     const rejected = assert.rejects(f.controller.sync());
     await settle();
-    f.guest({ error: "clipboard_write_failed" });
+    f.guest({ error: "clipboard_write_failed", serial: f.serial() });
     await rejected;
-    assert.equal(f.active.at(-1), false);
+    assert.equal(f.closes(), 0, "refused content must not close the connection");
+    assert.equal(f.active.at(-1), true);
   } finally { f.controller.dispose(); }
+});
+
+// One clipboard image that could not be read closed the connection every 30
+// seconds for 16 hours (2026-11-29): no copy went either way.
+test("host content that cannot be read leaves copies in both directions working", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.failRead("图片不能超过 20 MB"); f.host({ png: "huge" });
+    await f.controller.poll(); await settle();
+    assert.equal(f.closes(), 0);
+    assert.equal(f.active.at(-1), true);
+    assert.deepEqual(f.sent, [{ text: "host initial" }], "the guest keeps what it has");
+    f.guest({ text: "guest copy" }); await settle();
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+    f.failRead(""); f.host({ text: "next host copy" });
+    await f.controller.poll();
+    assert.deepEqual(f.sent.at(-1), { text: "next host copy" });
+    assert.equal(f.closes(), 0);
+  } finally { f.controller.dispose(); }
+});
+
+test("host content that cannot be read when connecting still lets guest copies through", async () => {
+  const f = fixture({ initial: { png: "damaged" }, readError: "Parameter is not valid." });
+  try {
+    await settle(); await settle();
+    assert.deepEqual(f.sent, [{ text: "" }], "the guest reports its copies after a first message");
+    assert.equal(f.closes(), 0);
+    assert.equal(f.active.at(-1), true);
+    f.guest({ text: "guest copy" }); await settle();
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+  } finally { f.controller.dispose(); }
+});
+
+test("a locked host clipboard is read again after growing pauses, and at once when it changes", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.failRead("OpenClipboard failed"); f.host({ text: "locked copy" });
+    await f.controller.poll();
+    const reads = f.reads.length;
+    await f.controller.poll();
+    assert.equal(f.reads.length, reads, "no read before the pause is over");
+    f.wait(clipboardContentDelay(1)); await f.controller.poll();
+    assert.equal(f.reads.length, reads + 1);
+    f.wait(clipboardContentDelay(1)); await f.controller.poll();
+    assert.equal(f.reads.length, reads + 1, "the pause grew");
+    assert.deepEqual(f.notices, []);
+    f.wait(clipboardContentDelay(2)); await f.controller.poll();
+    assert.equal(f.notices.length, 1, "a short lock shows nothing, a lasting failure shows once");
+    f.failRead(""); f.wait(clipboardContentDelay(3)); await f.controller.poll();
+    assert.deepEqual(f.sent.at(-1), { text: "locked copy" });
+    f.failRead("OpenClipboard failed"); f.host({ text: "locked again" }); await f.controller.poll();
+    f.failRead(""); f.host({ text: "newer copy" }); await f.controller.poll();
+    assert.deepEqual(f.sent.at(-1), { text: "newer copy" });
+    assert.equal(f.closes(), 0);
+    assert.equal(clipboardContentDelay(1), 600);
+    assert.equal(clipboardContentDelay(100), 300000);
+  } finally { f.controller.dispose(); }
+});
+
+test("a paste names why host content cannot be read and can be tried again at once", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.failRead("图片不能超过 20 MB"); f.host({ text: "after the lock" });
+    await assert.rejects(f.controller.sync(), /图片不能超过 20 MB/);
+    await assert.rejects(f.controller.sync(), /图片不能超过 20 MB/);
+    f.failRead("");
+    await f.controller.sync();
+    assert.deepEqual(f.sent.at(-1), { text: "after the lock" });
+    assert.equal(f.closes(), 0);
+  } finally { f.controller.dispose(); }
+});
+
+test("host content the guest refuses waits without closing the connection", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.delayAcks();
+    f.host({ png: "unsupported" });
+    const poll = f.controller.poll(); await settle();
+    f.guest({ error: "refused", serial: f.serial() });
+    await poll;
+    const sent = f.sent.length;
+    await f.controller.poll();
+    assert.equal(f.sent.length, sent, "not sent again at once");
+    f.guest({ text: "guest copy" }); await settle();
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+    assert.equal(f.closes(), 0);
+    assert.deepEqual(f.reports, ["clipboard: the guest could not take host content"]);
+  } finally { f.controller.dispose(); }
+});
+
+// Reconnecting sent the older host content, over what the user had just
+// copied in the guest.
+test("a guest copy that cannot be shared is named and keeps the guest's clipboard", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.guest({ error: "too large" }); f.guest({ error: "too large" }); await settle();
+    assert.equal(f.notices.length, 2, "each copy that fails is named");
+    assert.equal(f.closes(), 0);
+    assert.deepEqual(f.sent, [{ text: "host initial" }]);
+    f.guest({ text: "smaller copy" }); await settle();
+    assert.deepEqual(f.writes, [{ text: "smaller copy" }]);
+  } finally { f.controller.dispose(); }
+});
+
+test("a revision change without a new host copy does not drop a guest copy", async () => {
+  for (const [name, bump] of [["text", {}], ["png", { unchanged: true }]]) {
+    const f = fixture({ initial: { [name]: "same" } });
+    try {
+      await settle();
+      f.host(name === "png" ? bump : { text: "same" });
+      f.guest({ text: "guest copy" }); await settle(); await settle();
+      assert.deepEqual(f.writes, [{ text: "guest copy" }], name);
+      assert.deepEqual(f.reports, []);
+    } finally { f.controller.dispose(); }
+  }
+});
+
+test("a guest copy during a read of unchanged host content is kept", async () => {
+  const f = fixture();
+  let release;
+  try {
+    await settle();
+    f.host({ text: "host initial" });
+    f.readDelay(new Promise(resolve => { release = resolve; }));
+    const poll = f.controller.poll(); await settle();
+    f.guest({ text: "guest copy" }); await settle();
+    release(); await poll; await settle(); await settle();
+    assert.deepEqual(f.writes, [{ text: "guest copy" }]);
+  } finally { release?.(); f.controller.dispose(); }
+});
+
+test("a newer host copy still wins over a guest copy, also when it cannot be shared", async () => {
+  for (const [name, change] of [
+    ["text", f => f.host({ text: "newer host copy" })],
+    ["files", f => f.host({ files: "newer host files" })],
+    ["unreadable", f => { f.failRead("图片不能超过 20 MB"); f.host({ png: "newer host image" }); }],
+  ]) {
+    const f = fixture({ deferFiles: true, initial: { text: "" } });
+    try {
+      await settle();
+      change(f);
+      f.guest({ text: "guest copy" }); await settle(); await settle();
+      assert.deepEqual(f.writes, [], name);
+      assert.deepEqual(f.reports, ["clipboard: a newer host copy replaced a guest copy"], name);
+    } finally { f.controller.dispose(); }
+  }
 });
 
 test("a guest without an unlocked GUI cannot activate clipboard sharing", async () => {
@@ -287,7 +443,7 @@ test("a local copy made before a delayed guest write wins", async () => {
   } finally { f.controller.dispose(); }
 });
 
-test("a guest copy invalidates a host snapshot that was already being read", async () => {
+test("a guest copy voids a host snapshot being read; a newer host copy is read again and wins", async () => {
   const f = fixture();
   try {
     await settle();
@@ -295,8 +451,12 @@ test("a guest copy invalidates a host snapshot that was already being read", asy
     let release;
     f.readDelay(new Promise(resolve => { release = resolve; }));
     const poll = f.controller.poll(); await settle();
-    f.guest({ text: "new guest copy" }); await settle(); release(); await poll; await settle();
-    assert.equal(f.sent.some(value => value.files === "slow host upload"), false);
+    f.guest({ text: "new guest copy" }); await settle(); release(); await poll;
+    assert.equal(f.sent.some(value => value.files === "slow host upload"), false, "the voided snapshot is not sent");
+    await settle(); await settle();
+    assert.equal(f.reads.length, 3);
+    assert.deepEqual(f.sent.at(-1), { files: "slow host upload" });
+    assert.deepEqual(f.writes, []);
   } finally { f.controller.dispose(); }
 });
 
@@ -324,11 +484,11 @@ test("a failing guest clipboard reconnects with backoff that resets after a succ
     connect, interval: 60000, onStatus: () => {}, setActive: () => {},
     schedule: (callback, delay) => { delays.push(delay); pending.push(callback); return 0; },
     native: async action => {
-      if (action === "clipboardRevision") return revision;
-      if (action === "clipboardSyncRead") {
-        if (fail) throw new Error("guest clipboard unavailable");
-        return { text: "host", revision };
+      if (action === "clipboardRevision") {
+        if (fail) throw new Error("native clipboard unavailable");
+        return revision;
       }
+      if (action === "clipboardSyncRead") return { text: "host", revision };
     },
   });
   t.after(() => controller.dispose());
