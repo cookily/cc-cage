@@ -126,6 +126,7 @@ internal static class AppUpdaterTests
                 File.Delete(skipped);
                 var refused = await Exercise("install", downloaded, () => "fixture-publisher", "download");
                 Check(refused["phase"] as string == "failed", "an installer that is not signed was accepted");
+                Check(phases.Contains("verifying"), "the update failed before its installer was checked: " + refused["message"]);
                 Check(!Directory.Exists(Path.Combine(AppUpdater.Root, job)), "a refused download was kept");
                 Check(File.Exists(skipped) == skip && (!skip || File.ReadAllText(skipped) == "99.0.0"), "patch-skip.txt after a refused " + job);
             }

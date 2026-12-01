@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- As in Cage.Windows.csproj: with the commit after it, this version is
+         never older than an update's, and the updater tests stop too early. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <!-- The update window shows the running program's icon. -->
     <ApplicationIcon>../../packaging/windows/Cage.ico</ApplicationIcon>
     <TargetFramework>net10.0</TargetFramework>
