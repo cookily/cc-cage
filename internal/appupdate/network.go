@@ -16,7 +16,8 @@ import (
 // route has one (user, 2026-12-01: in China the update source is reached the
 // way Ferry is), then host proxy settings, and opens the whole route only
 // after both failed to connect. HTTP errors retain their original meaning,
-// including release absence and update-source rate limits.
+// including release absence and update-source rate limits, except those that
+// may only mean the 前置 (refusedRelay).
 func updateClient(configPath string) *http.Client {
 	return updateHTTPClient(&updateTransport{
 		host: hostproxy.NewTransport(), hostTimeout: 12 * time.Second,
@@ -65,8 +66,12 @@ func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		})
 		if !t.relayFailed.Load() {
-			if resp, err := t.bounded(req, t.relay.Transport); err == nil {
+			resp, err := t.bounded(req, t.relay.Transport)
+			if err == nil && !refusedRelay(resp.StatusCode) {
 				return resp, nil
+			}
+			if err == nil {
+				resp.Body.Close()
 			}
 			if err := req.Context().Err(); err != nil {
 				return nil, err
@@ -86,6 +91,13 @@ func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, &networkUnavailableError{t.managedErr}
 	}
 	return t.managed.Transport.RoundTrip(req)
+}
+
+// refusedRelay says the answer may only be about the 前置's address, which
+// many people share and the update source can limit or refuse: this
+// computer's own network asks again. A 404 is about the release.
+func refusedRelay(status int) bool {
+	return status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= 500
 }
 
 // bounded sends req on route, bounding connection and response-header time

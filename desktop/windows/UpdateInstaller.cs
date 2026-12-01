@@ -407,12 +407,14 @@ internal static class UpdateInstaller
     }
 
     // The installer's phases (Cage.nsi InstallPhase) in their order; unpacking
-    // the payload takes most of the time.
+    // the payload takes most of the time. The update installer copies and
+    // checks the patched folder instead.
     internal static int? InstallPercent(string? phase) => phase switch
     {
         null or "initializing" or "acquiring_installation_lock" or "healing_transaction_record" => 2,
         "checking_destination" => 5,
-        "unpacking_application" => 10,
+        "unpacking_application" or "copying_patched_application" => 10,
+        "verifying_patched_application" => 30,
         "detecting_webview_runtime" => 45,
         "installing_webview_runtime" => 50,
         "closing_reopened_application" => 58,

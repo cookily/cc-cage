@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,6 +182,70 @@ func TestNetworkRecoveryAdmissionRequiresObservedPressureToDefer(t *testing.T) {
 	}
 }
 
+// A check failed and memory is still short: waiting for it runs alongside the
+// retry delay. With the environment short the next check comes 5 minutes after
+// the failed one, with only the host short 2 minutes after, and never later
+// than the longer of that and the retry delay (it was the sum of the two).
+func TestMemoryWaitRunsAlongsideTheRetryDelay(t *testing.T) {
+	guest := func(now time.Time) cage.ResourceStatus {
+		return cage.ResourceStatus{Version: 1, UpdatedAt: now, ObservedAt: now, Pressure: true}
+	}
+	host := func(now time.Time) cage.ResourceStatus {
+		return cage.ResourceStatus{Version: 1, UpdatedAt: now, HostPressure: true}
+	}
+	for _, tc := range []struct {
+		name     string
+		pressure func(time.Time) cage.ResourceStatus
+		failed   int // attempts that failed, the last one just now
+		want     time.Duration
+	}{
+		{"environment short, first failure", guest, 1, guestPressureMaxWait},
+		{"environment short, longest retry delay", guest, 5, guestPressureMaxWait},
+		{"host short, first failure", host, 1, hostPressureMaxWait},
+		{"host short, longest retry delay", host, 5, 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gate := failedMonitoringServer(t)
+			s.recovery.Attempts = tc.failed - 1
+			if err := s.runNetworkRecovery(s.recovery, func() error { return errors.New("check failed") }); err == nil || s.recovery.Attempts != tc.failed {
+				t.Fatal("the check did not fail", err, s.recovery)
+			}
+			// Move the record instead of the clock, and see in which round of
+			// the monitor the next check is admitted. Rounds far apart keep a
+			// slow test computer's own time out of the result.
+			const round = 15 * time.Second
+			waited := time.Duration(0)
+			s.op.Lock()
+			for ; !s.jobs.snapshot().Running; waited += round {
+				if waited > 15*time.Minute {
+					t.Fatal("no check within 15 minutes")
+				}
+				if waited > 0 {
+					s.recovery.Next = s.recovery.Next.Add(-round)
+					if !s.recovery.pressureSince.IsZero() {
+						s.recovery.pressureSince = s.recovery.pressureSince.Add(-round)
+					}
+				}
+				if err := writePrivate(filepath.Join(s.instanceDir(), "cage-resources.json"), tc.pressure(time.Now())); err != nil {
+					t.Fatal(err)
+				}
+				s.recoverNetwork()
+			}
+			waited -= round // the round that admitted it
+			job := s.jobs.snapshot()
+			s.jobs.cancelRunning()
+			s.op.Unlock()
+			s.jobs.close()
+			if job.Kind != "network-recovery" || gate.Status().Mode != cage.GateClosed {
+				t.Fatalf("unexpected job %+v", job)
+			}
+			if waited != tc.want {
+				t.Fatalf("the next check came %s after the failed one, want %s", waited, tc.want)
+			}
+		})
+	}
+}
+
 func failedMonitoringServer(t *testing.T) (*Server, *cage.EgressGate) {
 	s, gate := grantedToolUpdateServer(t)
 	s.setJobForTest(Job{})
@@ -271,6 +336,151 @@ func TestObsoleteNetworkRecoveryLeavesNewerRetryScheduled(t *testing.T) {
 				t.Fatal("obsolete recovery dropped the newer retry", s.recovery)
 			}
 		})
+	}
+}
+
+// reopenGate is another path's passed full check: a manual one, or a node
+// switch's.
+func reopenGate(t *testing.T, gate *cage.EgressGate) cage.GateStatus {
+	t.Helper()
+	if err := gate.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	grantTestGate(t, gate)
+	return gate.Status()
+}
+
+func TestNetworkRecoveryIsOverOnceTheNetworkOpensAgain(t *testing.T) {
+	t.Run("published", func(t *testing.T) {
+		s, gate := failedMonitoringServer(t)
+		s.publishGate(reopenGate(t, gate))
+		if s.recovery.RunID != "" {
+			t.Fatal("the opened network kept the old recheck", s.recovery)
+		}
+	})
+	// Due, and the last published state still says closed: the gate itself is
+	// read before a job stops the running monitor.
+	t.Run("not published yet", func(t *testing.T) {
+		s, gate := failedMonitoringServer(t)
+		s.recovery.Next = time.Now().Add(-time.Second)
+		open := reopenGate(t, gate)
+		interrupted := false
+		s.monitorCancel = func() { interrupted = true }
+		s.op.Lock()
+		s.recoverNetwork()
+		job := s.jobs.snapshot()
+		s.jobs.cancelRunning()
+		s.op.Unlock()
+		s.jobs.close()
+		if job.ID != "" || interrupted {
+			t.Fatalf("an old recheck queued a job: %+v, monitor interrupted = %v", job, interrupted)
+		}
+		if s.recovery.RunID != "" {
+			t.Fatal("an old recheck stayed scheduled", s.recovery)
+		}
+		if now := gate.Status(); now.Mode != cage.GateOpen || now.Epoch != open.Epoch {
+			t.Fatalf("an old recheck changed the open network: %+v", now)
+		}
+	})
+}
+
+// Every late step of an older closure or grant leaves a newer recheck alone.
+func TestNewerNetworkRecoverySurvivesLateOlderSteps(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	older, closed := s.recovery, gate.Status()
+	open := reopenGate(t, gate)
+	s.publishGate(open)
+	s.scheduleNetworkRecovery(closed)
+	if s.recovery.RunID != "" {
+		t.Fatal("a closure that was over scheduled a recheck", s.recovery)
+	}
+	gate.Close("运行监测未能续期")
+	reclosed := gate.Status()
+	s.publishGate(reclosed)
+	s.scheduleNetworkRecovery(reclosed)
+	newer := s.recovery
+	if newer.Epoch != reclosed.Epoch {
+		t.Fatal("the new closure scheduled no recheck", newer)
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, late := range map[string]func(){
+		"grant published":   func() { s.publishGate(open) },
+		"closure scheduled": func() { s.scheduleNetworkRecovery(closed) },
+		"admission": func() {
+			if s.keepRecovery(older, gate.Status(), cfg.Fingerprint()) {
+				t.Error("an older recheck was admitted")
+			}
+		},
+	} {
+		if late(); s.recovery != newer {
+			t.Fatalf("%s: the newer recheck was replaced: %+v", name, s.recovery)
+		}
+	}
+}
+
+// The grant that ends one closure and the recheck of the next can reach the
+// workbench in any order, while the monitor decides whether the first
+// recheck is still due. The next closure's recheck must remain.
+func TestNetworkRecoverySurvivesConcurrentGrantAndClosure(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := gate.Status()
+	for range 500 {
+		first := closed
+		open, next := closed, closed
+		open.Mode, open.Epoch = cage.GateOpen, closed.Epoch+2
+		next.Epoch = closed.Epoch + 3
+		s.mu.Lock()
+		expected := s.recovery
+		s.mu.Unlock()
+		var work sync.WaitGroup
+		start := make(chan struct{})
+		for _, step := range []func(){
+			func() { s.publishGate(open) },
+			func() { s.publishGate(next); s.scheduleNetworkRecovery(next) },
+			func() { s.scheduleNetworkRecovery(first) },
+			func() { s.keepRecovery(expected, open, cfg.Fingerprint()) },
+		} {
+			work.Go(func() { <-start; step() })
+		}
+		close(start)
+		work.Wait()
+		if s.recovery.Epoch != next.Epoch || s.recovery.RunID != next.RunID {
+			t.Fatalf("the recheck of closure %d was lost: %+v", next.Epoch, s.recovery)
+		}
+		closed = next
+	}
+}
+
+// Without the gate a job could only fail, after stopping the monitor.
+func TestNetworkRecoveryWaitsWithoutAJobWhenTheGateIsUnreachable(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	s.recovery.Next = time.Now().Add(-time.Second)
+	if err := os.Remove(filepath.Join(s.instanceDir(), "cage-gate.json")); err != nil {
+		t.Fatal(err)
+	}
+	interrupted := false
+	s.monitorCancel = func() { interrupted = true }
+	s.op.Lock()
+	s.recoverNetwork()
+	job := s.jobs.snapshot()
+	s.jobs.cancelRunning()
+	s.op.Unlock()
+	s.jobs.close()
+	if job.ID != "" || interrupted {
+		t.Fatalf("queued a job that could only fail: %+v, monitor interrupted = %v", job, interrupted)
+	}
+	if s.recovery.Attempts != 1 || !s.recovery.Next.After(time.Now().Add(20*time.Second)) || s.safety.monitorError == "" {
+		t.Fatalf("the recheck did not wait for its next attempt: %+v %q", s.recovery, s.safety.monitorError)
+	}
+	if gate.Status().Mode != cage.GateClosed {
+		t.Fatal("the gate opened")
 	}
 }
 

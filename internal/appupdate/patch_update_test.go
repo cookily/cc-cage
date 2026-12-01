@@ -6,12 +6,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/patch"
@@ -112,8 +118,8 @@ func TestPatchUpdateStagesTheNewFolderBesideTheUpdater(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(state.StagePath, "Cage.exe")); string(got) != program+to {
 		t.Fatal("the stage does not hold the new program")
 	}
-	if _, err := os.Stat(filepath.Join(job, "Cage-patch.zip")); !os.IsNotExist(err) {
-		t.Fatal("the patch stayed after staging")
+	if got, _ := os.ReadFile(filepath.Join(job, "Cage-patch.zip")); !bytes.Equal(got, archive.Bytes()) {
+		t.Fatal("the patch was not kept for an App restart before the installation")
 	}
 	if phases[len(phases)-1] != "verifying" {
 		t.Fatalf("phases %v", phases)
@@ -146,5 +152,332 @@ func TestPatchUpdateStagesTheNewFolderBesideTheUpdater(t *testing.T) {
 	})}
 	if _, err := fetchPatch(context.Background(), counting, configPath, c, State{}, func(State) {}); err == nil || downloads != 0 {
 		t.Fatalf("the patch that did not apply was tried again: %v, %d downloads", err, downloads)
+	}
+}
+
+// patchRelease is a release with a patch from this version, its update
+// installer and its full installer, and the installation it updates. It
+// serves the release's files, by name.
+type patchRelease struct {
+	candidate
+	configPath string
+	installed  string
+	program    string
+	content    map[string][]byte
+	// fail, when set for a file, replaces its answer.
+	fail     map[string]func(r *http.Request, rest []byte) (*http.Response, error)
+	requests map[string][]string // each request's Range header
+}
+
+func newPatchRelease(t *testing.T) *patchRelease {
+	t.Helper()
+	from, to := version.Version, "99.0.0"
+	program := strings.Repeat("program ", 2000)
+	p := &patchRelease{configPath: filepath.Join(t.TempDir(), "config.json"), program: program + to,
+		content: map[string][]byte{}, fail: map[string]func(*http.Request, []byte) (*http.Response, error){}, requests: map[string][]string{}}
+	p.installed = writeProgramFolder(t, map[string]string{"Cage.install-id": installIdentity, "Cage.exe": program + from})
+	var archive bytes.Buffer
+	newDir := writeProgramFolder(t, map[string]string{"Cage.install-id": installIdentity, "Cage.exe": p.program})
+	if _, err := patch.Build(p.installed, newDir, from, to, &archive); err != nil {
+		t.Fatal(err)
+	}
+	asset := func(name string, body []byte) catalog.Asset {
+		p.content[name] = body
+		sum := sha256.Sum256(body)
+		return catalog.Asset{Name: name, URL: "https://github.com/" + repository + "/releases/download/v" + to + "/" + name, Size: int64(len(body)), Digest: "sha256:" + hex.EncodeToString(sum[:]), State: "uploaded"}
+	}
+	p.candidate = candidate{Version: to,
+		Patch:   asset(catalog.PatchName(to, from), archive.Bytes()),
+		Updater: asset(catalog.UpdaterName(to), []byte(strings.Repeat("MZ update installer ", 20))),
+		Archive: asset("Cage-"+to+"-windows-amd64-setup.exe", []byte(strings.Repeat("MZ full installer ", 20))),
+	}
+	previous, attempts, backoff, stall := installedFolder, downloadAttempts, downloadBackoff, downloadStall
+	t.Cleanup(func() {
+		installedFolder, downloadAttempts, downloadBackoff, downloadStall = previous, attempts, backoff, stall
+	})
+	installedFolder = func() (string, error) { return p.installed, nil }
+	downloadAttempts, downloadBackoff = 2, 0
+	return p
+}
+
+func (p *patchRelease) RoundTrip(r *http.Request) (*http.Response, error) {
+	name := path.Base(r.URL.Path)
+	header := r.Header.Get("Range")
+	p.requests[name] = append(p.requests[name], header)
+	offset, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(header, "bytes="), "-"))
+	rest := p.content[name][offset:]
+	if fail := p.fail[name]; fail != nil {
+		return fail(r, rest)
+	}
+	return p.answer(r, rest, bytes.NewReader(rest)), nil
+}
+
+func (p *patchRelease) answer(r *http.Request, rest []byte, body io.Reader) *http.Response {
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(body), ContentLength: int64(len(rest)), Request: r}
+	if header := r.Header.Get("Range"); header != "" {
+		size := len(p.content[path.Base(r.URL.Path)])
+		resp.StatusCode = 206
+		resp.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", size-len(rest), size-1, size))
+	}
+	return resp
+}
+
+// drops answers with the first n bytes, then the connection is lost.
+func (p *patchRelease) drops(n int) func(*http.Request, []byte) (*http.Response, error) {
+	return func(r *http.Request, rest []byte) (*http.Response, error) {
+		return p.answer(r, rest, &cutBody{Reader: bytes.NewReader(rest[:min(n, len(rest))])}), nil
+	}
+}
+
+func (p *patchRelease) status(code int) func(*http.Request, []byte) (*http.Response, error) {
+	return func(r *http.Request, _ []byte) (*http.Response, error) {
+		return &http.Response{StatusCode: code, Header: http.Header{"Retry-After": {"60"}}, Body: http.NoBody, Request: r}, nil
+	}
+}
+
+func (p *patchRelease) update(ctx context.Context) (State, error) {
+	return fetchUpdate(ctx, &http.Client{Transport: p}, p.configPath, p.candidate, "Cage-setup.exe", State{}, func(State) {})
+}
+
+func (p *patchRelease) job(name string) string {
+	return filepath.Join(filepath.Dir(p.configPath), "updates", name)
+}
+
+// patched checks that state is the patched folder beside the update installer.
+func (p *patchRelease) patched(t *testing.T, state State) {
+	t.Helper()
+	if state.Phase != "downloaded" || state.ArchivePath != filepath.Join(p.job(patchJob), "Cage-setup.exe") || state.StagePath != filepath.Join(p.job(patchJob), stageName) {
+		t.Fatalf("not the patch: %+v", state)
+	}
+	if got, _ := os.ReadFile(filepath.Join(state.StagePath, "Cage.exe")); string(got) != p.program {
+		t.Fatal("the patched folder does not hold the new program")
+	}
+	if got, _ := os.ReadFile(state.ArchivePath); !bytes.Equal(got, p.content[p.Updater.Name]) {
+		t.Fatal("the archive is not the update installer")
+	}
+}
+
+// Losing the connection must not turn a patch into the much larger full
+// installer: the update fails, and the next attempt continues the download.
+func TestInterruptedPatchIsContinuedNotReplaced(t *testing.T) {
+	const got = 100 // bytes each attempt receives
+	for name, fail := range map[string]func(t *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error){
+		"connection lost": func(_ *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error) {
+			return p.drops(got)
+		},
+		"stalled": func(_ *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error) {
+			downloadStall = 20 * time.Millisecond
+			return func(r *http.Request, rest []byte) (*http.Response, error) {
+				return p.answer(r, rest, &cutBody{Reader: bytes.NewReader(rest[:got]), hang: r.Context()}), nil
+			}
+		},
+		"lost, then HTTP 503": func(_ *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error) {
+			return func(r *http.Request, rest []byte) (*http.Response, error) {
+				if r.Header.Get("Range") == "" {
+					return p.drops(2*got)(r, rest)
+				}
+				return p.status(503)(r, rest)
+			}
+		},
+		"lost, then HTTP 429": func(_ *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error) {
+			return func(r *http.Request, rest []byte) (*http.Response, error) {
+				if r.Header.Get("Range") == "" {
+					return p.drops(2*got)(r, rest)
+				}
+				return p.status(429)(r, rest)
+			}
+		},
+		"lost, then no connection": func(_ *testing.T, p *patchRelease) func(*http.Request, []byte) (*http.Response, error) {
+			return func(r *http.Request, rest []byte) (*http.Response, error) {
+				if r.Header.Get("Range") == "" {
+					return p.drops(2*got)(r, rest)
+				}
+				return nil, &networkUnavailableError{errors.New("no proxy")}
+			}
+		},
+	} {
+		for _, what := range []string{"patch", "update installer"} {
+			t.Run(name+"/"+what, func(t *testing.T) {
+				p := newPatchRelease(t)
+				failing := p.Patch.Name
+				if what != "patch" {
+					failing = p.Updater.Name
+				}
+				p.fail[failing] = fail(t, p)
+				if state, err := p.update(context.Background()); err == nil {
+					t.Fatalf("an interrupted download passed: %+v", state)
+				}
+				if n := len(p.requests[p.Archive.Name]); n != 0 {
+					t.Fatalf("%d requests for the full installer", n)
+				}
+				delete(p.fail, failing)
+				clear(p.requests)
+				state, err := p.update(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				p.patched(t, state)
+				want := map[string][]string{failing: {"bytes=200-"}}
+				if what == "patch" {
+					want[p.Updater.Name] = []string{""}
+				}
+				if !reflect.DeepEqual(p.requests, want) {
+					t.Fatalf("requests %q, want %q", p.requests, want)
+				}
+			})
+		}
+	}
+}
+
+func TestInterruptedChecksumsDoNotReplaceThePatch(t *testing.T) {
+	p := newPatchRelease(t)
+	p.Checksums = catalog.Asset{Name: "SHA256SUMS", URL: strings.TrimSuffix(p.Patch.URL, p.Patch.Name) + "SHA256SUMS", Size: 100}
+	p.fail["SHA256SUMS"] = func(*http.Request, []byte) (*http.Response, error) { return nil, errors.New("connection lost") }
+	if _, err := p.update(context.Background()); err == nil || len(p.requests) != 1 || len(p.requests["SHA256SUMS"]) != 1 {
+		t.Fatalf("err=%v, requests %q", err, p.requests)
+	}
+}
+
+// A cancelled update starts nothing else, and keeps what it has.
+func TestCancelledPatchDownloadStartsNoInstaller(t *testing.T) {
+	p := newPatchRelease(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	p.fail[p.Patch.Name] = func(r *http.Request, rest []byte) (*http.Response, error) {
+		cancel()
+		return p.answer(r, rest, &cutBody{Reader: bytes.NewReader(rest[:100])}), nil
+	}
+	if _, err := p.update(ctx); err == nil || !strings.Contains(err.Error(), "已取消") {
+		t.Fatal(err)
+	}
+	if n := len(p.requests[p.Archive.Name]); n != 0 {
+		t.Fatalf("%d requests for the full installer", n)
+	}
+}
+
+// Only a patch that cannot be used gives way to the full installer, and what
+// it left goes only once that installer is downloaded and verified.
+func TestUnusablePatchGivesWayToTheFullInstaller(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, p *patchRelease){
+		"patch not in the release":     func(_ *testing.T, p *patchRelease) { p.fail[p.Patch.Name] = p.status(404) },
+		"installer not in the release": func(_ *testing.T, p *patchRelease) { p.fail[p.Updater.Name] = p.status(404) },
+		"wrong digest": func(_ *testing.T, p *patchRelease) {
+			p.content[p.Patch.Name] = bytes.Repeat([]byte("x"), int(p.Patch.Size))
+		},
+		"wrong size": func(_ *testing.T, p *patchRelease) {
+			p.content[p.Patch.Name] = p.content[p.Patch.Name][:100]
+		},
+		"longer than published": func(_ *testing.T, p *patchRelease) {
+			p.fail[p.Patch.Name] = func(r *http.Request, rest []byte) (*http.Response, error) {
+				resp := p.answer(r, rest, bytes.NewReader(append(bytes.Clone(rest), 'x')))
+				resp.ContentLength = -1
+				return resp, nil
+			}
+		},
+		"not in the checksums": func(_ *testing.T, p *patchRelease) {
+			p.Checksums = catalog.Asset{Name: "SHA256SUMS", URL: strings.TrimSuffix(p.Patch.URL, p.Patch.Name) + "SHA256SUMS", Size: 100}
+			p.content["SHA256SUMS"] = []byte(strings.TrimPrefix(p.Archive.Digest, "sha256:") + "  " + p.Archive.Name + "\n")
+		},
+		"another installation": func(t *testing.T, p *patchRelease) {
+			if err := os.WriteFile(filepath.Join(p.installed, "Cage.exe"), []byte("changed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"not an installation": func(_ *testing.T, p *patchRelease) {
+			installedFolder = func() (string, error) { return "", errors.New("not a folder the installer made") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPatchRelease(t)
+			prepare(t, p)
+			left := filepath.Join(p.job(patchJob), "left by the patch")
+			if err := os.MkdirAll(filepath.Dir(left), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(left, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			kept := func(when string) {
+				t.Helper()
+				if _, err := os.Stat(left); err != nil {
+					t.Fatalf("the patch folder went %s: %v", when, err)
+				}
+			}
+			// The full installer is interrupted, then has another digest.
+			p.fail[p.Archive.Name] = p.drops(50)
+			if _, err := p.update(context.Background()); err == nil || len(p.requests[p.Archive.Name]) != 2 {
+				t.Fatalf("err=%v, requests %q", err, p.requests)
+			}
+			kept("before the full installer was downloaded")
+			full := p.content[p.Archive.Name]
+			p.content[p.Archive.Name] = bytes.Repeat([]byte("x"), len(full))
+			delete(p.fail, p.Archive.Name)
+			if _, err := p.update(context.Background()); err == nil {
+				t.Fatal("a full installer with another digest passed")
+			}
+			kept("before the full installer was verified")
+			p.content[p.Archive.Name] = full
+			state, err := p.update(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state.ArchivePath != filepath.Join(p.job("download-resume"), "Cage-setup.exe") || state.StagePath != "" {
+				t.Fatalf("not the full installer: %+v", state)
+			}
+			if got, _ := os.ReadFile(state.ArchivePath); !bytes.Equal(got, full) {
+				t.Fatal("the archive is not the full installer")
+			}
+			if _, err := os.Stat(p.job(patchJob)); !os.IsNotExist(err) {
+				t.Fatal("the patch folder stayed after the full installer was verified")
+			}
+		})
+	}
+}
+
+// The App can restart between the download and the installation. The patch is
+// checked again and applied again to the installation as it is now; only a
+// download that does not check out is fetched again.
+func TestVerifiedPatchIsUsedAgainAfterARestart(t *testing.T) {
+	p := newPatchRelease(t)
+	state, err := p.update(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.patched(t, state)
+	tampered := func(name string, size int) func() {
+		return func() {
+			if err := os.WriteFile(filepath.Join(p.job(patchJob), name), bytes.Repeat([]byte("x"), size), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func()
+		want   map[string][]string
+	}{
+		{"unchanged", func() {}, map[string][]string{}},
+		{"folder changed", tampered(filepath.Join(stageName, "Cage.exe"), len(p.program)), map[string][]string{}},
+		{"patch changed", tampered("Cage-patch.zip", int(p.Patch.Size)), map[string][]string{p.Patch.Name: {""}}},
+		{"installer changed", tampered("Cage-setup.exe", int(p.Updater.Size)), map[string][]string{p.Updater.Name: {""}}},
+	} {
+		tc.change()
+		clear(p.requests)
+		state, err := p.update(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		p.patched(t, state)
+		if !reflect.DeepEqual(p.requests, tc.want) {
+			t.Fatalf("%s: requests %q, want %q", tc.name, p.requests, tc.want)
+		}
+	}
+	// The installation changed meanwhile: the folder built before is not
+	// used, the full installer is.
+	if err := os.WriteFile(filepath.Join(p.installed, "Cage.exe"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, err = p.update(context.Background()); err != nil || state.StagePath != "" {
+		t.Fatalf("err=%v, %+v", err, state)
 	}
 }

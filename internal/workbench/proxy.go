@@ -70,13 +70,33 @@ type proxyInput struct {
 // download waits in memory, like pendingProxyRefresh, and is applied once
 // the core carries no connection, or at once when the network is not open.
 // updated is the source's last update when it was put off: any update since
-// (by hand, Ferry's, a confirmed one) makes this download stale.
+// (by hand, Ferry's, a confirmed one) makes this download stale. Each source
+// has its own, so one that waits holds up no other source's updates.
 type deferredProxyRefresh struct {
 	sourceID, sourceURL string
 	updated             time.Time
 	data                []byte
 	usage               string
 	fetched             time.Time
+	// retry is the earliest next try after a job found the core in use
+	// again: every job stops the running network monitor.
+	retry time.Time
+}
+
+const deferredRefreshRetry = time.Minute
+
+// current says the download is still its source's newest content. After the
+// source's update interval it is not: the source is due again.
+func (d *deferredProxyRefresh) current(p managedproxy.Store) bool {
+	return slices.ContainsFunc(p.Sources, func(src managedproxy.Source) bool {
+		return src.ID == d.sourceID && src.URL == d.sourceURL && src.Updated.Equal(d.updated) &&
+			time.Since(d.fetched) < time.Duration(src.Interval)*time.Hour
+	})
+}
+
+// dropStaleRefreshes frees the downloads that can no longer be applied.
+func (s *Server) dropStaleRefreshes(p managedproxy.Store) {
+	maps.DeleteFunc(s.deferredProxyRefreshes, func(_ string, d *deferredProxyRefresh) bool { return !d.current(p) })
 }
 
 // proxyCarriesConnections says the running core has a connection open. A
@@ -178,6 +198,99 @@ func (s *Server) runtimeUnchanged(p managedproxy.Store) bool {
 	}
 	after, err := p.Runtime(s.profile)
 	return err == nil && bytes.Equal(before, after)
+}
+
+// How long the core may take to answer before an update takes it for stopped.
+// A busy computer can miss the first limit, so a check that only ran out of
+// time gets the second one. Tests replace them.
+var proxyCoreAnswerLimits = []time.Duration{2 * time.Second, 10 * time.Second}
+
+// proxyCoreRuns says the core runs p's route, so an update that changes
+// nothing in it has nothing to apply. A core that carries connections of the
+// open network runs, however slowly it answers: it is never restarted for
+// such an update.
+func (s *Server) proxyCoreRuns(ctx context.Context, p managedproxy.Store) bool {
+	for _, limit := range proxyCoreAnswerLimits {
+		check, cancel := context.WithTimeout(ctx, limit)
+		running := proxyCoreRunning(check, s.profile, p)
+		timedOut := errors.Is(check.Err(), context.DeadlineExceeded)
+		cancel()
+		if running {
+			return true
+		}
+		if !timedOut {
+			break
+		}
+	}
+	return s.proxyInUse()
+}
+
+// safetyCheckAfterUpdate is the full check. Tests replace it.
+var safetyCheckAfterUpdate = (*Server).runSafetyCheck
+
+// recheckClosedNetwork is the rest of an update the user started when the core
+// runs and its nodes did not change: if the network is closed, it runs the
+// full check, the only thing that opens it again. The core and the open
+// network stay as they are, and so does a pause, whenever the user made it. A
+// lost uplink has its own recovery, which binds the core to the new one first.
+func (s *Server) recheckClosedNetwork(cfg cage.Config) error {
+	s.mu.Lock()
+	skip := s.networkPaused || s.closing || s.proxyNetworkLost
+	s.mu.Unlock()
+	if skip || !s.vmRunning() {
+		return nil
+	}
+	// Saved already, whatever the rest comes to.
+	s.jobs.execution().settingsSaved()
+	client, err := s.gateClient()
+	if err != nil {
+		return networkNotRestored(err)
+	}
+	ctx, cancel := context.WithTimeout(s.operationContext(), 5*time.Second)
+	defer cancel()
+	state, err := client.Status(ctx)
+	if err == nil && state.Mode != cage.GateOpen && state.Configuration != cfg.Fingerprint() {
+		// An earlier apply saved its node but could not tell the gate, which
+		// then refuses every check.
+		state, err = client.SyncProxyRevision(ctx)
+	}
+	if err != nil {
+		return networkNotRestored(err)
+	}
+	s.publishGate(state)
+	if state.Mode == cage.GateOpen {
+		return nil
+	}
+	s.mu.Lock()
+	pending := s.recovery
+	s.mu.Unlock()
+	scheduled := s.keepRecovery(pending, state, cfg.Fingerprint())
+	s.setMessage("正在重新检查环境与出口，通过后自动恢复联网…")
+	err = safetyCheckAfterUpdate(s)
+	if scheduled {
+		// This was the scheduled recheck's attempt too: when it failed, the
+		// next one is still due.
+		err = s.finishNetworkRecovery(pending, err)
+	}
+	s.mu.Lock()
+	paused := s.networkPaused
+	s.mu.Unlock()
+	if paused && s.operationContext().Err() == nil {
+		return nil // Paused meanwhile: the update is saved, and the pause stays.
+	}
+	err = usererror.Own(err)
+	if f, ok := err.(*usererror.Failure); ok && f.Lead == "" {
+		f.Lead = "联网检查未通过" // not the update
+	}
+	return networkNotRestored(err)
+}
+
+// networkNotRestored adds to a failed check that the change itself is saved.
+func networkNotRestored(err error) error {
+	if _, structured := usererror.AsFailure(err); err == nil || structured || errors.Is(err, context.Canceled) {
+		return err
+	}
+	return fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", err, "请重新检测；仍失败时导出诊断包。"))
 }
 
 // Keep only the last manually requested conflicting refresh in memory. Its
@@ -486,6 +599,27 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 	if resumeVersion != nil && in.ConfirmRefresh == "" {
 		s.pendingProxyRefresh = nil
 	}
+	defer func() {
+		if len(s.deferredProxyRefreshes) == 0 {
+			return
+		}
+		if saved, err := managedproxy.Load(s.profile); err == nil {
+			s.dropStaleRefreshes(saved)
+		}
+	}()
+	if in.scheduled || in.deferred != nil {
+		// Whichever step failed, the source waits before it is downloaded
+		// again. A cancelled job changed nothing: its download can still go in.
+		defer func() {
+			if result == nil || errors.Is(result, context.Canceled) {
+				return
+			}
+			if in.deferred != nil {
+				delete(s.deferredProxyRefreshes, in.ID)
+			}
+			s.proxySourceAttempted(in.ID)
+		}()
+	}
 	p, err := managedproxy.Load(s.profile)
 	if err != nil {
 		return err
@@ -573,9 +707,8 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			}
 		}()
 	}
-	// What a refresh downloaded, kept for putting a scheduled update off.
-	var refreshData []byte
-	refreshUsage := ""
+	// What a scheduled update downloaded, kept for putting it off.
+	var downloaded *deferredProxyRefresh
 	if action == "delete" {
 		if index < 0 {
 			return errors.New("订阅来源不存在")
@@ -729,7 +862,13 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 				return err
 			}
 		}
-		refreshData, refreshUsage = data, usage
+		if action == "refresh" && in.deferred == nil {
+			// Whatever becomes of it, this is newer than a put-off download.
+			delete(s.deferredProxyRefreshes, in.ID)
+		}
+		if in.scheduled {
+			downloaded = &deferredProxyRefresh{sourceID: in.ID, sourceURL: in.URL, updated: p.Sources[index].Updated, data: data, usage: usage, fetched: time.Now()}
+		}
 		importSource := p.ImportWithPruned
 		if action == "refresh" && in.ConfirmRefresh != "" {
 			// The subscription is already downloaded through the current route;
@@ -811,30 +950,50 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			return p.Save(s.profile)
 		}
 		if action == "refresh" && in.ConfirmRefresh == "" {
-			// An update that changes nothing the core runs keeps the core,
-			// and every connection through it, as they are.
 			if s.runtimeUnchanged(p) {
+				running := s.proxyCoreRuns(ctx, p)
+				if err = ctx.Err(); err != nil {
+					return err
+				}
 				if err = p.Save(s.profile); err != nil {
 					return err
 				}
 				s.setMessage("订阅已更新，节点没有变化")
+				userStarted := resumeVersion != nil
+				switch {
+				case !running && (userStarted || s.proxyCoreWanted()):
+					// Nothing to cut off: start the core that stopped. Cage's
+					// own updates leave one stopped on purpose as it is.
+					return s.applyProxy(p, cfg, nil, false)
+				case userStarted:
+					return s.recheckClosedNetwork(cfg)
+				}
+				// An update that changes nothing the core runs keeps the core,
+				// and every connection through it, as they are.
 				return nil
 			}
-			if in.scheduled && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
-				src := p.Sources[index]
-				d := &deferredProxyRefresh{sourceID: src.ID, sourceURL: src.URL, data: refreshData, usage: refreshUsage, fetched: time.Now()}
-				if saved, err := managedproxy.Load(s.profile); err == nil {
-					for _, old := range saved.Sources {
-						if old.ID == src.ID {
-							d.updated = old.Updated
-						}
+			if (in.scheduled || in.deferred != nil) && !s.refreshChangesNodesInUse(p) && s.proxyInUse() {
+				if in.deferred != nil {
+					// In use again since the monitor's check: it stays put off.
+					in.deferred.retry = time.Now().Add(deferredRefreshRetry)
+				} else {
+					if s.deferredProxyRefreshes == nil {
+						s.deferredProxyRefreshes = map[string]*deferredProxyRefresh{}
+					}
+					s.deferredProxyRefreshes[in.ID] = downloaded
+					if pending := s.pendingProxyRefresh; pending != nil && pending.sourceID == in.ID {
+						s.pendingProxyRefresh = nil // older than this download
 					}
 				}
-				s.deferredProxyRefresh = d
 				s.setMessage("订阅有更新，空闲时应用")
 				diagnostics.Log("info", "proxy", "subscription update deferred until the core is idle")
 				return nil
 			}
+		}
+		if action == "refresh" {
+			// Updating a subscription never ends a pause, however early it
+			// was made. Without one, the full check below still follows.
+			resumeVersion = nil
 		}
 		if err = s.applyProxy(p, cfg, resumeVersion, false); err != nil {
 			return err
@@ -854,6 +1013,17 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 }
 
 func (s *Server) proxySourceFailure(id string, failure error) {
+	s.changeProxySource(id, func(src *managedproxy.Source) {
+		src.Error = failure.Error()
+		src.Attempted = time.Now()
+	})
+}
+
+func (s *Server) proxySourceAttempted(id string) {
+	s.changeProxySource(id, func(src *managedproxy.Source) { src.Attempted = time.Now() })
+}
+
+func (s *Server) changeProxySource(id string, change func(*managedproxy.Source)) {
 	if id == "" {
 		return
 	}
@@ -863,8 +1033,7 @@ func (s *Server) proxySourceFailure(id string, failure error) {
 	}
 	for i := range p.Sources {
 		if p.Sources[i].ID == id {
-			p.Sources[i].Error = failure.Error()
-			p.Sources[i].Attempted = time.Now()
+			change(&p.Sources[i])
 			_ = p.Save(s.profile)
 			return
 		}
@@ -917,8 +1086,8 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		if returned != nil && !committed {
 			_ = previous.Save(s.profile)
 			_ = writePrivate(s.configPath, old)
-		} else if _, structured := usererror.AsFailure(returned); returned != nil && !errors.Is(returned, context.Canceled) && !structured {
-			returned = fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", returned, "请重新检测；仍失败时导出诊断包。"))
+		} else {
+			returned = networkNotRestored(returned)
 		}
 	}()
 	p.Revision = managedproxy.Token()
@@ -1235,30 +1404,11 @@ func (s *Server) refreshProxySubscriptions() {
 		s.applyAccountRoutesNow()
 		return
 	}
-	// A put-off update goes in once nothing would be cut off. Until then no
-	// other subscription is downloaded; a newer download replaces it. An
-	// update of the source since (by hand, Ferry's) makes it stale.
-	if d := s.deferredProxyRefresh; d != nil {
-		index := slices.IndexFunc(p.Sources, func(src managedproxy.Source) bool {
-			return src.ID == d.sourceID && src.URL == d.sourceURL && src.Updated.Equal(d.updated)
-		})
-		if index < 0 {
-			s.deferredProxyRefresh = nil
-		} else if time.Since(d.fetched) < time.Duration(max(p.Sources[index].Interval, 1))*time.Hour {
-			if s.proxyInUse() {
-				return
-			}
-			s.deferredProxyRefresh = nil
-			_, _ = s.submitJob("proxy-update", func() error {
-				return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: d.sourceID, deferred: d}, nil))
-			})
-			return
-		} else {
-			s.deferredProxyRefresh = nil
-		}
-	}
+	s.dropStaleRefreshes(p)
+	// A source whose update is put off is not downloaded again meanwhile;
+	// the other sources are.
 	for _, src := range p.Sources {
-		if src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
+		if s.deferredProxyRefreshes[src.ID] == nil && src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
 			if _, err := p.Route(); errors.Is(err, managedproxy.ErrLocalProxyNode) {
 				return
 			}
@@ -1268,6 +1418,20 @@ func (s *Server) refreshProxySubscriptions() {
 			})
 			return
 		}
+	}
+	// Put-off updates go in one at a time, the oldest first, once nothing
+	// would be cut off. The job imports the download into the sources as they
+	// are then, and only if its own source has not changed since.
+	var next *deferredProxyRefresh
+	for _, d := range s.deferredProxyRefreshes {
+		if time.Now().After(d.retry) && (next == nil || d.fetched.Before(next.fetched)) {
+			next = d
+		}
+	}
+	if next != nil && !s.proxyInUse() {
+		_, _ = s.submitJob("proxy-update", func() error {
+			return proxyActionFailure("refresh", s.changeProxy("refresh", proxyInput{ID: next.sourceID, deferred: next}, nil))
+		})
 	}
 }
 

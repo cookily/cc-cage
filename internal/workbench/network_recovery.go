@@ -18,8 +18,10 @@ type networkRecovery struct {
 	Next                 time.Time
 	Attempts             int
 	pressureLogged       bool
-	// pressureSince is when memory pressure, of the host or the environment,
-	// first postponed this attempt.
+	// pressureSince is when the wait for memory began, the host's or the
+	// environment's: when pressure first postponed the first attempt, or when
+	// the attempt before this one failed. The wait then runs alongside the
+	// retry delay instead of after it.
 	pressureSince time.Time
 }
 
@@ -74,12 +76,50 @@ func (s *Server) scheduleNetworkRecovery(state cage.GateStatus) {
 	if s.networkPaused || s.closing || state.Mode != cage.GateClosed || state.Report == nil {
 		return
 	}
+	// A newer transition may already own the gate (a manual check reopened
+	// it) and may have scheduled its own recheck.
+	if gate := s.safety.Gate; gate != nil && gate.RunID == state.RunID && gate.Epoch > state.Epoch {
+		return
+	}
 	s.recovery = networkRecovery{RunID: state.RunID, Configuration: state.Configuration, Epoch: state.Epoch, PauseVersion: s.safety.pauseVersion, Next: time.Now().Add(15 * time.Second)}
 	diagnostics.Log("warn", "network", "temporary monitoring failure; full recheck scheduled: "+state.Reason)
 }
 
 func recoveryMatches(r networkRecovery, state cage.GateStatus, configuration string, paused bool, generation uint64) bool {
 	return r.RunID != "" && !paused && generation == r.PauseVersion && state.RunID == r.RunID && state.Configuration == r.Configuration && configuration == r.Configuration && state.Epoch == r.Epoch && state.Mode == cage.GateClosed
+}
+
+// recoveryDue reads the gate and says whether r still has the closed network
+// to recheck. It drops r when that closure is over, but never a newer record.
+func (s *Server) recoveryDue(r networkRecovery) (bool, error) {
+	client, err := s.gateClient()
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(s.operationContext(), 5*time.Second)
+	state, err := client.Status(ctx)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return false, err
+	}
+	return s.keepRecovery(r, state, cfg.Fingerprint()), nil
+}
+
+func (s *Server) keepRecovery(r networkRecovery, state cage.GateStatus, configuration string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.recovery != r {
+		return false
+	}
+	if s.closing || !recoveryMatches(r, state, configuration, s.networkPaused, s.safety.pauseVersion) {
+		s.recovery = networkRecovery{}
+		return false
+	}
+	return true
 }
 
 // Called with s.op held. Admission uses the ordinary job queue and never changes
@@ -130,16 +170,28 @@ func (s *Server) recoverNetwork() {
 		timing.result = "memory_pressure"
 		s.mu.Lock()
 		logWait := s.recovery == r && !r.pressureLogged
-		if logWait {
+		if s.recovery == r {
 			s.recovery.pressureLogged = true
-		}
-		if s.recovery == r && r.pressureSince.IsZero() {
-			s.recovery.pressureSince = time.Now()
+			if r.pressureSince.IsZero() {
+				s.recovery.pressureSince = time.Now()
+			}
 		}
 		s.mu.Unlock()
 		if logWait {
 			diagnostics.Log("info", "network", fmt.Sprintf("automatic recheck waiting for memory pressure to subside (guest=%t, host=%t)", guestPressure, hostPressure))
 		}
+		return
+	}
+	// Queuing a job stops the running monitor, so one that would only find its
+	// closure over, or the gate unreachable, must not be queued.
+	due, err := s.recoveryDue(r)
+	if err != nil {
+		timing.result = "gate_unavailable"
+		_ = s.finishNetworkRecovery(r, err)
+		return
+	}
+	if !due {
+		timing.result = "superseded"
 		return
 	}
 	_, _ = s.submitJob("network-recovery", func() error { return s.runNetworkRecovery(r, s.runSafetyCheck) })
@@ -157,27 +209,11 @@ func (s *Server) runNetworkRecovery(expected networkRecovery, recheck func() err
 	if stopped {
 		return context.Canceled
 	}
-	client, err := s.gateClient()
+	due, err := s.recoveryDue(expected)
 	if err != nil {
 		return s.finishNetworkRecovery(expected, err)
 	}
-	ctx, cancel := context.WithTimeout(s.operationContext(), 5*time.Second)
-	state, err := client.Status(ctx)
-	cancel()
-	if err != nil {
-		return s.finishNetworkRecovery(expected, err)
-	}
-	cfg, err := loadConfig(s.configPath)
-	if err != nil {
-		return s.finishNetworkRecovery(expected, err)
-	}
-	s.mu.Lock()
-	valid := !s.closing && s.recovery == expected && recoveryMatches(expected, state, cfg.Fingerprint(), s.networkPaused, s.safety.pauseVersion)
-	if !valid && s.recovery == expected {
-		s.recovery = networkRecovery{}
-	}
-	s.mu.Unlock()
-	if !valid {
+	if !due {
 		return context.Canceled
 	}
 	if err := s.operationContext().Err(); err != nil {
@@ -217,9 +253,10 @@ func (s *Server) finishNetworkRecovery(expected networkRecovery, err error) erro
 	}
 	s.recovery.Attempts++
 	delay := time.Duration(min(300, 15<<min(s.recovery.Attempts, 5))) * time.Second
-	s.recovery.Next = time.Now().Add(delay)
+	now := time.Now()
+	s.recovery.Next = now.Add(delay)
 	s.recovery.pressureLogged = false
-	s.recovery.pressureSince = time.Time{}
+	s.recovery.pressureSince = now
 	// Show the latest full-check failure rather than the initial monitoring
 	// error, which may describe a different missing sample by this point.
 	s.safety.monitorError = diagnostics.Redact(usererror.Display("自动完整重检", err, "等待下一次重检；仍失败时导出诊断包。").Error())

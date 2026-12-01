@@ -1,7 +1,10 @@
 package workbench
 
 import (
+	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // healthyHost makes the computer look fine to the checks after a failure;
@@ -140,8 +144,185 @@ func TestLowMemoryBeforeQEMUSaysWhatIsNeeded(t *testing.T) {
 	}
 }
 
+// The memory free by now can be enough again: then the numbers would
+// contradict the cause, which the start itself found.
+func TestLowMemoryLeavesOutNumbersThatReadAsEnough(t *testing.T) {
+	healthyHost(t)
+	for free, reason := range map[uint64]string{
+		3<<30 - 1:  "原因是电脑可用内存不足（需要 3 GiB，可用 2.9 GiB）",
+		3 << 30:    "原因是电脑可用内存不足",
+		3584 << 20: "原因是电脑可用内存不足",
+	} {
+		hostFreeMemory = func() uint64 { return free }
+		f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "Error: "+cage.WindowsStartupMemoryLow, failureFacts{memoryGiB: 4, automatic: true})
+		if f == nil || f.Reason != reason {
+			t.Fatalf("%d bytes free: %+v, want %q", free, f, reason)
+		}
+	}
+}
+
+// A start, or an install step, that nothing explains blames memory only when
+// its own rule did not hold: automatic memory needs 3 GiB free, whatever its
+// ceiling. 启动时分配全部内存 was checked before the start and then took its
+// memory, so free memory now says nothing about it.
+func TestUnexplainedFailureFollowsTheMemoryRules(t *testing.T) {
+	const unknown = "原因未识别"
+	for _, tc := range []struct {
+		name   string
+		free   uint64
+		facts  failureFacts
+		reason string
+	}{
+		{"automatic, 3 GiB free", 3 << 30, failureFacts{memoryGiB: 4, automatic: true}, unknown},
+		{"automatic, 3.5 GiB free", 3584 << 20, failureFacts{memoryGiB: 4, automatic: true}, unknown},
+		{"automatic, just under 3 GiB free", 3<<30 - 1, failureFacts{memoryGiB: 4, automatic: true}, "原因是电脑可用内存不足（需要 3 GiB，可用 2.9 GiB）"},
+		{"by hand", 5 << 30, failureFacts{memoryGiB: 8}, "原因是电脑可用内存不足（需要 8 GiB，可用 5.0 GiB）"},
+		{"all at start, by hand", 4 << 30, failureFacts{memoryGiB: 7, preallocate: true}, unknown},
+		{"all at start, automatic", 1 << 30, failureFacts{memoryGiB: 4, automatic: true, preallocate: true}, unknown},
+		{"free memory unknown", 0, failureFacts{memoryGiB: 4, automatic: true}, unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			healthyHost(t)
+			hostFreeMemory = func() uint64 { return tc.free }
+			start := environmentFailure("up", "启动环境", errors.New("exit status 1"), "guest service failed\nexit status 1", tc.facts)
+			if start == nil || start.Reason != tc.reason {
+				t.Errorf("start: %+v, want %q", start, tc.reason)
+			}
+			want := tc.reason
+			if want == unknown {
+				want = "卡在安装 Claude Code，" + unknown
+			}
+			install := installFailure("安装 Claude Code", errors.New("exit status 1"), "npm failed\nexit status 1", tc.facts)
+			if install == nil || install.Reason != want {
+				t.Errorf("install step: %+v, want %q", install, want)
+			}
+		})
+	}
+}
+
+// The facts a failure is judged by agree with the start's own check: with
+// automatic memory and 3 to 4 GiB free a start is allowed, and its failure is
+// not blamed on memory (an 8 GiB computer, whose ceiling is 4 GiB).
+func TestAutomaticMemoryFailureAgreesWithTheStartCheck(t *testing.T) {
+	healthyHost(t)
+	mem, cpus, available := host.MemGiB, host.CPUs, host.WindowsAvailableMemory
+	t.Cleanup(func() { host.MemGiB, host.CPUs, host.WindowsAvailableMemory = mem, cpus, available })
+	free := uint64(3584) << 20
+	host.MemGiB, host.CPUs = func() int { return 7 }, func() int { return 8 }
+	host.WindowsAvailableMemory = func() uint64 { return free }
+	hostFreeMemory = func() uint64 { return free }
+	s := testServer(t)
+	if _, _, err := (cage.ResourceAllocation{Automatic: true}).StartLimits(); err != nil {
+		t.Fatal("the start was refused:", err)
+	}
+	facts := s.failureFacts()
+	if !facts.automatic || facts.vm() != vmStopped {
+		t.Fatalf("facts %+v, vm %v", facts, facts.vm())
+	}
+	if f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "exit status 1", facts); !f.Unknown {
+		t.Fatalf("start: %+v", f)
+	}
+	if f := installFailure("安装 Node.js 24", errors.New("exit status 1"), "exit status 1", facts); !f.Unknown {
+		t.Fatalf("install step: %+v", f)
+	}
+	free = 2 << 30
+	if f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "exit status 1", s.failureFacts()); f.Reason != "原因是电脑可用内存不足（需要 3 GiB，可用 2.0 GiB）" {
+		t.Fatalf("2 GiB free: %+v", f)
+	}
+}
+
+// While a virtual machine runs, memory is never the cause: it holds the memory
+// that is missing, and a start's own message is from an earlier try. When it
+// is unclear whether one runs, only that message counts.
+func TestMemoryIsNotBlamedWhileAVirtualMachineRuns(t *testing.T) {
+	healthyHost(t)
+	hostFreeMemory = func() uint64 { return 1 << 30 }
+	cause := errors.New("exit status 1")
+	for _, activity := range []vmActivity{vmStopped, vmUnclear, vmUp} {
+		for _, tc := range []struct {
+			name, output string
+			facts        failureFacts
+			blamed       bool // unless one runs
+		}{
+			{"unexplained, automatic", "exit status 1", failureFacts{memoryGiB: 4, automatic: true}, activity == vmStopped},
+			{"unexplained, by hand", "exit status 1", failureFacts{memoryGiB: 8}, activity == vmStopped},
+			{"checked before the start", "Error: " + cage.WindowsStartupMemoryLow + "\nexit status 1", failureFacts{memoryGiB: 4, automatic: true}, true},
+			{"checked before taking it all", "Error: " + cage.StartupMemoryNotReserved + "（需要 9 GiB，可用 8.9 GiB）\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true}, true},
+			{"QEMU", "QEMU 启动失败：cannot set up guest memory 'pc.ram'\nexit status 1", failureFacts{memoryGiB: 4, automatic: true}, true},
+			{"QEMU taking it all", "QEMU 启动失败：cannot set up guest memory 'pc.ram'\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true}, true},
+		} {
+			tc.facts.activity = func() vmActivity { return activity }
+			want := tc.blamed && activity != vmUp
+			for step, f := range map[string]*usererror.Failure{
+				"start":   environmentFailure("up", "启动环境", cause, tc.output, tc.facts),
+				"install": installFailure("安装 Claude Code", cause, tc.output, tc.facts),
+			} {
+				if f == nil || (strings.Contains(f.Reason, "内存") != want) {
+					t.Errorf("%s, %s, vm %v: blamed = %v, want %v: %+v", tc.name, step, activity, !want, want, f)
+				}
+			}
+		}
+	}
+	// One left running without Lima holds its memory too, and can be stopped.
+	f := environmentFailure("up", "启动环境", cause, "exit status 1", failureFacts{memoryGiB: 8, orphaned: func() bool { return true }})
+	if f == nil || f.Reason != "原因是上次的虚拟机仍在运行，没能停止" {
+		t.Fatalf("left-over virtual machine: %+v", f)
+	}
+}
+
+// The environment's machine and the one an install builds the base in both
+// count. A live owner whose machine does not answer as running is unclear.
+func TestVMActivityCoversTheInstallMachine(t *testing.T) {
+	s := testServer(t)
+	inspect := inspectInstance
+	t.Cleanup(func() { inspectInstance = inspect })
+	status := map[string]vm.Instance{}
+	inspectInstance = func(_ context.Context, _ string, _ bool, name string) (*vm.Instance, error) {
+		if inst, ok := status[name]; ok {
+			return &inst, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := s.vmActivity(); got != vmStopped {
+		t.Fatalf("nothing runs: %v", got)
+	}
+	for _, name := range []string{limaBuildName, cage.InstanceName(s.profile, s.environmentDir())} {
+		status = map[string]vm.Instance{name: {Status: vm.Running}}
+		if got := s.vmActivity(); got != vmUp {
+			t.Errorf("%s runs: %v", name, got)
+		}
+		status = map[string]vm.Instance{name: {Status: vm.Broken, Orphaned: true}}
+		if got := s.vmActivity(); got != vmUp {
+			t.Errorf("%s runs without Lima: %v", name, got)
+		}
+		status = map[string]vm.Instance{name: {Status: vm.Stopped}}
+		if got := s.vmActivity(); got != vmStopped {
+			t.Errorf("%s is stopped: %v", name, got)
+		}
+		record := filepath.Join(s.profile, "state", "lima", name, "cage-running.json")
+		status = map[string]vm.Instance{name: {Status: vm.Broken}}
+		if err := writePrivate(record, map[string]int{"pid": os.Getpid()}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.vmActivity(); got != vmUnclear {
+			t.Errorf("%s does not answer: %v", name, got)
+		}
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := filepath.Join(s.profile, "state", "lima", limaBuildName, "cage-running.json")
+	if err := os.WriteFile(record, []byte(`{"pid":0}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.vmActivity(); got != vmUnclear {
+		t.Errorf("an owner that cannot be read: %v", got)
+	}
+}
+
 // 启动时分配全部内存: a start refused for memory says what it needs, however
-// it was refused, and offers the switch and the start.
+// it was refused, and offers the switch and the start. A start nothing
+// explains is not one, however little memory is free after it.
 func TestMemoryNotReservedNamesTheSwitch(t *testing.T) {
 	healthyHost(t)
 	tools := []string{"settings:resources", "start"}
@@ -159,7 +340,7 @@ func TestMemoryNotReservedNamesTheSwitch(t *testing.T) {
 	}
 	hostFreeMemory = func() uint64 { return 2 << 30 }
 	f := environmentFailure("up", "启动环境", errors.New("exit status 1"), "starting\nexit status 1", failureFacts{memoryGiB: 8, preallocate: true})
-	if f == nil || f.Reason != "原因是无法为启动环境预留足够的内存" {
+	if f == nil || !f.Unknown || f.Reason != "原因未识别" {
 		t.Fatalf("unexplained start: %+v", f)
 	}
 }

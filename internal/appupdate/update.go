@@ -1,5 +1,6 @@
-// Package appupdate checks and downloads releases using host networking first,
-// with the selected managed egress as a fallback for connection failures.
+// Package appupdate checks and downloads releases through the 前置 of the
+// environment's route first, then host networking, then the whole route
+// (updateClient says when the next one is used).
 // Signature verification and application replacement belong to the native app.
 package appupdate
 
@@ -146,27 +147,29 @@ func Run(configPath string, args []string, output io.Writer) int {
 	if runtime.GOOS == "windows" {
 		localName = "Cage-setup.exe"
 	}
-	report := func(next State) { _ = enc.Encode(next) }
-	if runtime.GOOS == "windows" && c.Patch.URL != "" && c.Updater.URL != "" {
-		// What changed, rather than the whole installer; any failure falls
-		// back to the full installer below.
-		patched, err := fetchPatch(ctx, client, configPath, *c, state, report)
-		if err == nil {
-			state = patched
-			emit()
-			return 0
-		}
-		if ctx.Err() != nil {
-			return fail(errors.New("更新下载已取消"))
-		}
-		_ = diagnostics.New(filepath.Dir(configPath)).Record("info", "app-update", "patch not used, downloading the installer: "+err.Error())
-	}
-	state, err = fetchArchive(ctx, client, configPath, *c, localName, state, report)
+	state, err = fetchUpdate(ctx, client, configPath, *c, localName, state, func(next State) { _ = enc.Encode(next) })
 	if err != nil {
 		return fail(err)
 	}
 	emit()
 	return 0
+}
+
+// fetchUpdate downloads what changed since this version when the release has
+// a patch from it (only Windows releases do), else the full installer. Only a
+// patch that cannot be used gives way to the installer, which is several
+// times its size. After any other failure, such as a lost connection, the
+// update fails and keeps what it downloaded for the next attempt.
+func fetchUpdate(ctx context.Context, client *http.Client, configPath string, c candidate, localName string, state State, report func(State)) (State, error) {
+	if c.Patch.URL != "" && c.Updater.URL != "" {
+		patched, err := fetchPatch(ctx, client, configPath, c, state, report)
+		var unusable *unusablePatchError
+		if !errors.As(err, &unusable) {
+			return patched, err
+		}
+		_ = diagnostics.New(filepath.Dir(configPath)).Record("info", "app-update", "patch not used, downloading the installer: "+err.Error())
+	}
+	return fetchArchive(ctx, client, configPath, c, localName, state, report)
 }
 
 func fetchArchive(ctx context.Context, client *http.Client, configPath string, c candidate, localName string, state State, report func(State)) (State, error) {
@@ -180,8 +183,6 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	if err != nil {
 		return state, err
 	}
-	// What a patch left (its folder is beside the full installer's) goes.
-	_ = os.RemoveAll(filepath.Join(filepath.Dir(job), patchJob))
 	archive := filepath.Join(job, localName)
 	state.Phase, state.Message, state.TotalBytes = "downloading", "正在下载更新", c.Archive.Size
 	report(state)
@@ -195,15 +196,18 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	if err != nil {
 		return state, err
 	}
+	// Only now does what a patch left beside it go.
+	_ = os.RemoveAll(filepath.Join(filepath.Dir(job), patchJob))
 	state.Phase, state.Message, state.ArchivePath, state.SHA256 = "downloaded", "下载摘要已校验，正在验证应用", archive, digest
 	return state, nil
 }
 
 // updateJob is a download task directory: download-resume for the full
 // installer, download-patch for a patch. One stable directory lets an
-// interrupted transfer continue after a retry or an App restart; download
-// clears other unfinished files in it, so the two never share one. The
-// native App removes the one it installs from after verification.
+// interrupted transfer continue after a retry or an App restart. Both hold a
+// Cage-setup.exe, and download clears the unfinished ones of another release,
+// so the two never share one. The native App removes the one it installed
+// from.
 func updateJob(configPath, name string) (string, error) {
 	directory := filepath.Join(filepath.Dir(configPath), "updates")
 	if err := host.EnsurePrivateDir(directory); err != nil {
@@ -299,6 +303,12 @@ type notFoundError struct{ error }
 
 func (e *notFoundError) Unwrap() error { return e.error }
 
+// mismatchError is content other than what the release published: its size
+// or digest differs, and what was downloaded of it was discarded.
+type mismatchError struct{ error }
+
+func (e *mismatchError) Unwrap() error { return e.error }
+
 // transientError marks failures that a later attempt can continue from.
 type transientError struct{ error }
 
@@ -335,7 +345,7 @@ func requestFrom(ctx context.Context, client *http.Client, raw string, offset in
 		if errors.As(err, &unavailable) {
 			return nil, &transientError{unavailable}
 		}
-		return nil, &transientError{usererror.Wrap("连接应用更新源", errors.Join(ctx.Err(), err), "请检查主机网络与系统代理；主机连接失败时还会尝试 Cage lite 所选代理。恢复网络后可重新检测更新。")}
+		return nil, &transientError{usererror.Wrap("连接应用更新源", errors.Join(ctx.Err(), err), "请检查主机网络与系统代理。更新先走前置（如有），再走主机网络，最后走整条代理链。恢复网络后可重新检测更新。")}
 	}
 	if resp.StatusCode != http.StatusOK && !(offset > 0 && resp.StatusCode == http.StatusPartialContent) {
 		resp.Body.Close()
@@ -445,10 +455,11 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		return err
 	}
 	partial := path + "." + digest[:16] + ".part"
+	// Another release's, not the patch's when this is its update installer.
 	if entries, err := os.ReadDir(filepath.Dir(path)); err == nil {
 		for _, entry := range entries {
 			other := filepath.Join(filepath.Dir(path), entry.Name())
-			if strings.HasSuffix(other, ".part") && other != partial {
+			if strings.HasPrefix(other, path+".") && strings.HasSuffix(other, ".part") && other != partial {
 				_ = os.Remove(other)
 			}
 		}
@@ -532,7 +543,7 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 				err = restart()
 			}
 			if err == nil && resp.ContentLength > 0 && resp.ContentLength != expected {
-				err = errors.New("发行包大小与发布信息不一致")
+				err = &mismatchError{errors.New("发行包大小与发布信息不一致")}
 			}
 			if err != nil {
 				resp.Body.Close()
@@ -561,7 +572,7 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 		}
 		if offset > a.Size {
 			discard = true
-			return downloadFailure("原因是下载中断或大小不符", "重试更新")
+			return &mismatchError{downloadFailure("原因是下载中断或大小不符", "重试更新")}
 		}
 		var transient *transientError
 		if err != nil && !stalled && !errors.As(err, &transient) {
@@ -574,7 +585,7 @@ func download(ctx context.Context, client *http.Client, a asset, digest, path st
 	}
 	if offset != a.Size || hex.EncodeToString(hash.Sum(nil)) != digest {
 		discard = true
-		return downloadFailure("原因是安装包 SHA-256 校验不符（已丢弃）", "重试更新")
+		return &mismatchError{downloadFailure("原因是安装包 SHA-256 校验不符（已丢弃）", "重试更新")}
 	}
 	if err := f.Sync(); err != nil {
 		return errors.New("无法保存更新文件")

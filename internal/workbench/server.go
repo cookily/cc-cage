@@ -160,8 +160,8 @@ type Server struct {
 	networkPaused           bool
 	proxyNetworkLost        bool
 	proxyNetworkRetry       time.Time
-	pendingProxyRefresh     *pendingProxyRefresh  // Accessed by serialized proxy operations.
-	deferredProxyRefresh    *deferredProxyRefresh // Under the operation lock, as above.
+	pendingProxyRefresh     *pendingProxyRefresh             // Accessed by serialized proxy operations.
+	deferredProxyRefreshes  map[string]*deferredProxyRefresh // By source ID, under the operation lock, as above.
 	proxyInterfaceLost      bool
 	proxyInterfaceError     string
 	proxyBindingCheck       proxyBindingCheck

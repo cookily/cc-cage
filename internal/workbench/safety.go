@@ -103,6 +103,11 @@ func (s *Server) publishGate(state cage.GateStatus) {
 		return
 	}
 	s.safety.Gate = &state
+	// However the network opened again, the recheck of an earlier closure has
+	// nothing left to do. One scheduled for a later closure stays.
+	if state.Mode == cage.GateOpen && s.recovery.RunID == state.RunID && s.recovery.Epoch < state.Epoch {
+		s.recovery = networkRecovery{}
+	}
 	if state.Mode == cage.GateOpen && state.Report != nil {
 		s.safety.Report = state.Report
 		// A repeated status poll of the old grant is not a new authorization.

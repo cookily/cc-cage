@@ -997,6 +997,9 @@ func (s *Server) vmRunning() bool {
 	return vmAlive(s.profile, s.environmentDir())
 }
 
+// inspectInstance is vm.InstanceAt. Tests replace it.
+var inspectInstance = vm.InstanceAt
+
 // vmOrphaned reports a work VM whose QEMU outlived its host agent (Lima
 // shows it Broken): Cage has no running record for it, yet only a stop ends
 // it (#508). Without a QEMU PID file there is nothing to inspect, so a
@@ -1011,7 +1014,7 @@ func (s *Server) vmOrphaned() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	home, logical := s.commandLimaHome()
-	inst, err := vm.InstanceAt(ctx, home, logical, cage.InstanceName(s.profile, s.environmentDir()))
+	inst, err := inspectInstance(ctx, home, logical, cage.InstanceName(s.profile, s.environmentDir()))
 	return err == nil && inst.Orphaned
 }
 

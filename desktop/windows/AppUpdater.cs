@@ -166,7 +166,7 @@ internal sealed class AppUpdater : IDisposable
         var silence = TimeSpan.FromMinutes(10);
         cancellation = new CancellationTokenSource(silence);
         var token = cancellation.Token;
-        Change("checking", "正在检查更新，优先使用主机网络");
+        Change("checking", "正在检查更新");
         string? archive = null;
         string? failure = null;
         string retryAt = "";

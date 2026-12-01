@@ -233,3 +233,175 @@ func TestUpdateTriesRelayThenHostThenWholeRoute(t *testing.T) {
 		})
 	}
 }
+
+// closedBody says whether the answer it belongs to was closed.
+type closedBody struct {
+	io.Reader
+	closed *bool
+}
+
+func (b closedBody) Close() error { *b.closed = true; return nil }
+
+// The 前置's address is shared and can be limited or refused. Then this
+// request and the later ones of the same update go over this computer's
+// network. Every other answer, a 404 above all, stays the answer.
+func TestUpdateLeavesARefusedRelay(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		refused bool
+	}{{200, false}, {206, false}, {304, false}, {404, false}, {410, false}, {403, true}, {429, true}, {500, true}, {502, true}, {503, true}} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			relay, host, managed, closed := 0, 0, 0, false
+			tr := &updateTransport{hostTimeout: time.Second,
+				openRelay: func(context.Context) (*http.Client, error) {
+					return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+						relay++
+						return &http.Response{StatusCode: tc.status, Body: closedBody{strings.NewReader("relay"), &closed}, Request: r}, nil
+					})}, nil
+				},
+				host: roundTrip(func(r *http.Request) (*http.Response, error) {
+					if host++; host == 1 && !closed {
+						t.Error("the refused answer was still open when the next route started")
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("host")), Request: r}, nil
+				}),
+				openManaged: func(context.Context) (*http.Client, error) {
+					managed++
+					return responseClient("managed", 200), nil
+				},
+			}
+			client := updateHTTPClient(tr)
+			for range 2 {
+				resp, err := client.Get(releasesURL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, from := tc.status, "relay"
+				if tc.refused {
+					status, from = 200, "host"
+				}
+				if body, _ := io.ReadAll(resp.Body); resp.StatusCode != status || string(body) != from {
+					t.Fatalf("HTTP %d from %q", resp.StatusCode, body)
+				}
+				resp.Body.Close()
+			}
+			if want := map[bool][2]int{false: {2, 0}, true: {1, 2}}[tc.refused]; relay != want[0] || host != want[1] || managed != 0 {
+				t.Fatalf("relay %d, host %d, managed %d requests", relay, host, managed)
+			}
+		})
+	}
+}
+
+// This computer's network and the whole route keep their rules: an HTTP error
+// is the answer, and only a failed connection starts the whole route.
+func TestRefusedRelayKeepsTheOtherRoutesRules(t *testing.T) {
+	refused := func(context.Context) (*http.Client, error) { return responseClient("", 429), nil }
+	managed := 0
+	open := func(context.Context) (*http.Client, error) { managed++; return responseClient("", 503), nil }
+	get := func(host http.RoundTripper) int {
+		t.Helper()
+		resp, err := updateHTTPClient(&updateTransport{hostTimeout: time.Second, openRelay: refused, host: host, openManaged: open}).Get(releasesURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := get(responseClient("", 403).Transport); status != 403 || managed != 0 {
+		t.Fatalf("host refused: HTTP %d, whole route opened %d times", status, managed)
+	}
+	down := roundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("unreachable") })
+	if status := get(down); status != 503 || managed != 1 {
+		t.Fatalf("host down: HTTP %d, whole route opened %d times", status, managed)
+	}
+}
+
+// Cancelled while the 前置 answers: no other route starts, and the answer is
+// still closed.
+func TestCancelledRequestStartsNoRouteAfterARefusedRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	closed := false
+	other := func(*http.Request) (*http.Response, error) {
+		t.Error("another route was started")
+		return nil, errors.New("unexpected")
+	}
+	tr := &updateTransport{hostTimeout: time.Second, host: roundTrip(other),
+		openRelay: func(context.Context) (*http.Client, error) {
+			return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				cancel()
+				return &http.Response{StatusCode: 429, Body: closedBody{strings.NewReader(""), &closed}, Request: r}, nil
+			})}, nil
+		},
+		openManaged: func(context.Context) (*http.Client, error) { _, err := other(nil); return nil, err },
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", releasesURL, nil)
+	if _, err := tr.RoundTrip(req); !errors.Is(err, context.Canceled) || !closed {
+		t.Fatalf("err=%v, closed=%v", err, closed)
+	}
+}
+
+// A download refused partway goes on over this computer's network from the
+// bytes it has, also where the release's link redirects to its storage. A
+// redirect away from the trusted hosts is still refused.
+func TestRefusedRelayDownloadGoesOnWhereItStopped(t *testing.T) {
+	a, content, digest, path := resumeFixture(t)
+	const storage = "https://release-assets.githubusercontent.com/asset?sig=test"
+	redirect := func(r *http.Request, to string) *http.Response {
+		return &http.Response{StatusCode: 302, Header: http.Header{"Location": {to}}, Body: http.NoBody, Request: r}
+	}
+	relay := &rangeSource{content: content, limit: func(int) int { return 100 }}
+	refusing, host := false, &rangeSource{content: content}
+	var routes []string
+	client := updateHTTPClient(&updateTransport{hostTimeout: time.Second,
+		openRelay: func(context.Context) (*http.Client, error) {
+			return &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+				routes = append(routes, "relay "+r.URL.Host)
+				if r.URL.Host == "github.com" {
+					return redirect(r, storage), nil
+				}
+				if refusing {
+					return &http.Response{StatusCode: 403, Body: http.NoBody, Request: r}, nil
+				}
+				refusing = true
+				return relay.RoundTrip(r)
+			})}, nil
+		},
+		host: roundTrip(func(r *http.Request) (*http.Response, error) {
+			routes = append(routes, "host "+r.URL.Host)
+			if r.URL.String() != storage {
+				t.Errorf("the host was asked for %s", r.URL.Host)
+			}
+			return host.RoundTrip(r)
+		}),
+		openManaged: func(context.Context) (*http.Client, error) { return nil, errors.New("not needed") },
+	})
+	if err := download(context.Background(), client, a, digest, path, func(int64) {}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != content {
+		t.Fatal("the archive differs")
+	}
+	if got := strings.Join(host.requests, ","); got != "bytes=100-" {
+		t.Fatalf("the host was asked for %q", got)
+	}
+	want := "relay github.com,relay release-assets.githubusercontent.com,relay github.com,relay release-assets.githubusercontent.com,host release-assets.githubusercontent.com"
+	if got := strings.Join(routes, ","); got != want {
+		t.Fatalf("routes %s", got)
+	}
+
+	client = updateHTTPClient(&updateTransport{hostTimeout: time.Second,
+		openRelay: func(context.Context) (*http.Client, error) { return responseClient("", 503), nil },
+		host: roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "github.com" {
+				t.Errorf("followed a redirect to %s", r.URL.Host)
+			}
+			return redirect(r, "https://example.com/asset"), nil
+		}),
+		openManaged: func(context.Context) (*http.Client, error) { return nil, errors.New("not needed") },
+	})
+	if resp, err := request(context.Background(), client, a.URL); err == nil {
+		resp.Body.Close()
+		t.Fatal("followed a redirect away from the trusted hosts")
+	}
+}

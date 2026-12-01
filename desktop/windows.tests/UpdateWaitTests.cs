@@ -240,13 +240,19 @@ internal static class UpdateWaitTests
     // The window follows the installer's phases in their order.
     private static void InstallerPhases()
     {
-        var phases = new[] { "acquiring_installation_lock", "healing_transaction_record", "checking_destination", "unpacking_application", "detecting_webview_runtime",
-            "installing_webview_runtime", "preparing_file_transaction", "moving_previous_application", "moving_personal_files", "publishing_application",
-            "cleaning_previous_application", "registering_installation", "trusting_publisher", "adding_user_path", "completed" };
-        var percents = phases.Select(UpdateInstaller.InstallPercent).ToArray();
-        Check(percents.All(percent => percent is >= 0 and <= 100), "an installer phase has no percent: " + string.Join(",", percents));
-        Check(percents.Zip(percents.Skip(1)).All(pair => pair.First <= pair.Second), "installer percents go back: " + string.Join(",", percents));
-        Check(UpdateInstaller.InstallPercent("unknown_phase") == null && percents[^1] == 100, "unknown or final phase misread");
+        // The update installer copies and checks the patched folder where the
+        // full one unpacks its own files.
+        foreach (var payload in new[] { new[] { "unpacking_application" }, new[] { "copying_patched_application", "verifying_patched_application" } })
+        {
+            var phases = new[] { "acquiring_installation_lock", "healing_transaction_record", "checking_destination" }.Concat(payload).Concat(new[] {
+                "detecting_webview_runtime",
+                "installing_webview_runtime", "preparing_file_transaction", "moving_previous_application", "moving_personal_files", "publishing_application",
+                "cleaning_previous_application", "registering_installation", "trusting_publisher", "adding_user_path", "completed" });
+            var percents = phases.Select(UpdateInstaller.InstallPercent).ToArray();
+            Check(percents.All(percent => percent is >= 0 and <= 100), "an installer phase has no percent: " + string.Join(",", percents));
+            Check(percents.Zip(percents.Skip(1)).All(pair => pair.First <= pair.Second), "installer percents go back: " + string.Join(",", percents));
+            Check(UpdateInstaller.InstallPercent("unknown_phase") == null && percents[^1] == 100, "unknown or final phase misread");
+        }
     }
 
     private static void Waiting()
