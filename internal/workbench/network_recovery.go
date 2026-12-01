@@ -30,9 +30,9 @@ const hostPressureMaxWait = 2 * time.Minute
 
 // guestPressureMaxWait bounds the wait for the environment's own memory. The
 // check runs there, so it gets longer to recover. One whose memory keeps
-// growing stays short of it until it restarts: without a bound the network
-// never came back (2026-12-01: closed at 15:01, still waiting when the user
-// stopped the environment at 15:38).
+// growing can stay short of it until it restarts. Without a bound, recovery
+// then never checked by itself (2026-12-01: closed at 15:00:57, reopened at
+// 15:25:25 only because another job ran the full check).
 const guestPressureMaxWait = 5 * time.Minute
 
 // Called with s.mu held. Reuse the ordinary network status text on every
