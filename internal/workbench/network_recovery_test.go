@@ -182,6 +182,70 @@ func TestNetworkRecoveryAdmissionRequiresObservedPressureToDefer(t *testing.T) {
 	}
 }
 
+// A check failed and memory is still short: waiting for it runs alongside the
+// retry delay. With the environment short the next check comes 5 minutes after
+// the failed one, with only the host short 2 minutes after, and never later
+// than the longer of that and the retry delay (it was the sum of the two).
+func TestMemoryWaitRunsAlongsideTheRetryDelay(t *testing.T) {
+	guest := func(now time.Time) cage.ResourceStatus {
+		return cage.ResourceStatus{Version: 1, UpdatedAt: now, ObservedAt: now, Pressure: true}
+	}
+	host := func(now time.Time) cage.ResourceStatus {
+		return cage.ResourceStatus{Version: 1, UpdatedAt: now, HostPressure: true}
+	}
+	for _, tc := range []struct {
+		name     string
+		pressure func(time.Time) cage.ResourceStatus
+		failed   int // attempts that failed, the last one just now
+		want     time.Duration
+	}{
+		{"environment short, first failure", guest, 1, guestPressureMaxWait},
+		{"environment short, longest retry delay", guest, 5, guestPressureMaxWait},
+		{"host short, first failure", host, 1, hostPressureMaxWait},
+		{"host short, longest retry delay", host, 5, 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gate := failedMonitoringServer(t)
+			s.recovery.Attempts = tc.failed - 1
+			if err := s.runNetworkRecovery(s.recovery, func() error { return errors.New("check failed") }); err == nil || s.recovery.Attempts != tc.failed {
+				t.Fatal("the check did not fail", err, s.recovery)
+			}
+			// Move the record instead of the clock, and see in which round of
+			// the monitor the next check is admitted. Rounds far apart keep a
+			// slow test computer's own time out of the result.
+			const round = 15 * time.Second
+			waited := time.Duration(0)
+			s.op.Lock()
+			for ; !s.jobs.snapshot().Running; waited += round {
+				if waited > 15*time.Minute {
+					t.Fatal("no check within 15 minutes")
+				}
+				if waited > 0 {
+					s.recovery.Next = s.recovery.Next.Add(-round)
+					if !s.recovery.pressureSince.IsZero() {
+						s.recovery.pressureSince = s.recovery.pressureSince.Add(-round)
+					}
+				}
+				if err := writePrivate(filepath.Join(s.instanceDir(), "cage-resources.json"), tc.pressure(time.Now())); err != nil {
+					t.Fatal(err)
+				}
+				s.recoverNetwork()
+			}
+			waited -= round // the round that admitted it
+			job := s.jobs.snapshot()
+			s.jobs.cancelRunning()
+			s.op.Unlock()
+			s.jobs.close()
+			if job.Kind != "network-recovery" || gate.Status().Mode != cage.GateClosed {
+				t.Fatalf("unexpected job %+v", job)
+			}
+			if waited != tc.want {
+				t.Fatalf("the next check came %s after the failed one, want %s", waited, tc.want)
+			}
+		})
+	}
+}
+
 func failedMonitoringServer(t *testing.T) (*Server, *cage.EgressGate) {
 	s, gate := grantedToolUpdateServer(t)
 	s.setJobForTest(Job{})

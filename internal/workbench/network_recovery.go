@@ -18,8 +18,10 @@ type networkRecovery struct {
 	Next                 time.Time
 	Attempts             int
 	pressureLogged       bool
-	// pressureSince is when memory pressure, of the host or the environment,
-	// first postponed this attempt.
+	// pressureSince is when the wait for memory began, the host's or the
+	// environment's: when pressure first postponed the first attempt, or when
+	// the attempt before this one failed. The wait then runs alongside the
+	// retry delay instead of after it.
 	pressureSince time.Time
 }
 
@@ -168,11 +170,11 @@ func (s *Server) recoverNetwork() {
 		timing.result = "memory_pressure"
 		s.mu.Lock()
 		logWait := s.recovery == r && !r.pressureLogged
-		if logWait {
+		if s.recovery == r {
 			s.recovery.pressureLogged = true
-		}
-		if s.recovery == r && r.pressureSince.IsZero() {
-			s.recovery.pressureSince = time.Now()
+			if r.pressureSince.IsZero() {
+				s.recovery.pressureSince = time.Now()
+			}
 		}
 		s.mu.Unlock()
 		if logWait {
@@ -251,9 +253,10 @@ func (s *Server) finishNetworkRecovery(expected networkRecovery, err error) erro
 	}
 	s.recovery.Attempts++
 	delay := time.Duration(min(300, 15<<min(s.recovery.Attempts, 5))) * time.Second
-	s.recovery.Next = time.Now().Add(delay)
+	now := time.Now()
+	s.recovery.Next = now.Add(delay)
 	s.recovery.pressureLogged = false
-	s.recovery.pressureSince = time.Time{}
+	s.recovery.pressureSince = now
 	// Show the latest full-check failure rather than the initial monitoring
 	// error, which may describe a different missing sample by this point.
 	s.safety.monitorError = diagnostics.Redact(usererror.Display("自动完整重检", err, "等待下一次重检；仍失败时导出诊断包。").Error())
