@@ -1,5 +1,6 @@
-// Package appupdate checks and downloads releases using host networking first,
-// with the selected managed egress as a fallback for connection failures.
+// Package appupdate checks and downloads releases through the 前置 of the
+// environment's route first, then host networking, then the whole route
+// (updateClient says when the next one is used).
 // Signature verification and application replacement belong to the native app.
 package appupdate
 
@@ -344,7 +345,7 @@ func requestFrom(ctx context.Context, client *http.Client, raw string, offset in
 		if errors.As(err, &unavailable) {
 			return nil, &transientError{unavailable}
 		}
-		return nil, &transientError{usererror.Wrap("连接应用更新源", errors.Join(ctx.Err(), err), "请检查主机网络与系统代理；主机连接失败时还会尝试 Cage lite 所选代理。恢复网络后可重新检测更新。")}
+		return nil, &transientError{usererror.Wrap("连接应用更新源", errors.Join(ctx.Err(), err), "请检查主机网络与系统代理。更新先走前置（如有），再走主机网络，最后走整条代理链。恢复网络后可重新检测更新。")}
 	}
 	if resp.StatusCode != http.StatusOK && !(offset > 0 && resp.StatusCode == http.StatusPartialContent) {
 		resp.Body.Close()

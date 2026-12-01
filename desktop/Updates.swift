@@ -541,7 +541,7 @@ final class CageAppUpdater {
     }
     private func startDownload(checkOnly: Bool) {
         generation += 1; let operation = generation
-        change(["phase": "checking", "message": "正在检查更新，优先使用主机网络", "receivedBytes": 0, "totalBytes": 0, "retryable": false, "retryAt": ""])
+        change(["phase": "checking", "message": "正在检查更新", "receivedBytes": 0, "totalBytes": 0, "retryable": false, "retryAt": ""])
         // Signed installs pin strictly to their own Team ID. Eligible unsigned
         // source builds installed under /Applications or ~/Applications may
         // upgrade in-place to the pinned official signed release; all other
