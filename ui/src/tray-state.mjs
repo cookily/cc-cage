@@ -49,9 +49,11 @@ export function createTray(send, schedule = queueMicrotask) {
   };
 }
 
-// The jobs that end with the environment started. Any other job, such as a
-// subscription update, can run while it is stopped and leaves it stopped.
-const STARTING_JOBS = new Set(["start", "restart", "rebuild", "setup", "guest-install"]);
+// The jobs that end with the environment started, unless they fail: also
+// 恢复配置 (restore) and 应用资源配置 (resources), which start it when it was
+// stopped. Any other job, such as a subscription update, can run while it is
+// stopped and leaves it stopped.
+const STARTING_JOBS = new Set(["start", "restart", "rebuild", "setup", "guest-install", "restore", "resources"]);
 
 // environmentState is the environment as the sidebar, the start card and the
 // tray name it (status, a catalog key). value is the last status read, null
@@ -75,6 +77,12 @@ export function environmentState(value, { disconnected = false, networkMode } = 
   // Not running, but only a stop ends it (#508).
   if (value.vm_orphaned) return { environment: "running", status: "未完全停止" };
   return { environment: "stopped", status: "已停止" };
+}
+
+// setupState is what first run says once there is an account.
+export function setupState({ disconnected = false, busy = false } = {}) {
+  if (disconnected) return { environment: "error", status: "连接中断" };
+  return { environment: busy ? "busy" : "unknown", status: "首次设置" };
 }
 
 // gateState is what the lock screen and the first run before the account

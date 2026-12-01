@@ -13,13 +13,14 @@ const lost = (route) => route.fulfill({ status: 502, contentType: "text/plain; c
 // Each scenario runs on its own; the process fails if any did.
 const failures = [];
 async function run(name, options, scenario) {
-  const reports = [];
+  const reports = [], actions = [];
   const { prepare, ...fixtureOptions } = options;
   const context = structuredClone(local);
   const fixture = await createWorkbench({
     waitForReady: false,
     clientContext: context,
     nativeRequest: async ({ action, environment, status, network, workbench }) => {
+      actions.push(action);
       if (action !== "trayState") return null;
       reports.push({ environment, status, network, workbench });
       return true;
@@ -48,7 +49,7 @@ async function run(name, options, scenario) {
   const command = (value) => page.evaluate((value) => window.cageNativeAction?.(value), value);
   const requested = (path) => state.requests.filter((request) => request.path === path && request.method === "POST").length;
   try {
-    await scenario({ ...fixture, context, reports, shows, command, requested });
+    await scenario({ ...fixture, context, reports, actions, shows, command, requested });
     console.log("PASS: " + name);
   } catch (error) {
     failures.push(name);
@@ -105,8 +106,14 @@ await run("only a job that starts the environment shows as starting; others are 
   state.status.job = { id: "subscription", kind: "proxy-update", running: true, message: "正在下载节点订阅" };
   await shows({ ...stoppedState, environment: "busy", status: "应用中" });
   await page.locator(".environment-status-line").getByText("应用中", { exact: true }).waitFor();
-  state.status.job = { id: "boot", kind: "start", running: true, message: "正在启动环境…" };
-  await shows({ ...stoppedState, environment: "starting", status: "启动中" });
+  // 恢复配置 and 应用资源配置 start a stopped environment too. Each comes after
+  // another state, so that its own is the one seen.
+  for (const kind of ["start", "restore", "resources"]) {
+    state.status.job = { id: "subscription-" + kind, kind: "proxy-update", running: true, message: "正在下载节点订阅" };
+    await shows({ ...stoppedState, environment: "busy", status: "应用中" });
+    state.status.job = { id: "boot-" + kind, kind, running: true, message: "正在启动环境…" };
+    await shows({ ...stoppedState, environment: "starting", status: "启动中" });
+  }
   state.status.job = { id: "down", kind: "stop", running: true, message: "正在停止环境" };
   await shows({ ...stoppedState, environment: "stopping", status: "停止中" });
   state.status.job = { id: "down", kind: "stop", running: false };
@@ -171,6 +178,11 @@ await run("first run names itself, and is busy while it works", {
   await shows({ ...idle, environment: "busy", status: "首次设置" });
   state.status.job = { id: "install", kind: "start", running: false };
   await shows({ ...idle, status: "首次设置" });
+  // A lost connection is named as the icon shows it.
+  await page.route("**/api/status", lost);
+  await shows({ ...idle, environment: "error", status: "连接中断" });
+  await page.unroute("**/api/status", lost);
+  await shows({ ...idle, status: "首次设置" });
 });
 
 await run("the page shown once the local workbench is lost is an error", {
@@ -230,6 +242,111 @@ await run("停止环境 and 启动环境 leave an open dialog alone", {
   await shows(runningState);
   assert.equal(requested("/start"), 1);
 });
+
+// What is on top at the middle of the element, and which dialog has the focus.
+const onTop = (locator) => locator.evaluate((element) => {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+});
+const focused = (page, name) => page.waitForFunction((name) =>
+  (document.activeElement?.closest('[aria-modal="true"]')?.getAttribute("aria-label") || "") === name, name, { timeout: 2000 });
+const quitName = "退出 Cage lite";
+
+await run("退出 asks above an open dialog, which still gets its answer", {
+  prepare: (page, state) => { Object.assign(state.status, ready); },
+}, async ({ page, shows, actions, command, requested }) => {
+  await shows(runningState);
+  // Signing out waits for this answer.
+  await page.getByRole("button", { name: /^账户菜单，/ }).click();
+  await page.getByRole("menuitem", { name: /退出/ }).click();
+  const signOut = page.getByRole("dialog", { name: "退出本地账户？", exact: true });
+  const quit = page.getByRole("dialog", { name: quitName, exact: true });
+  await signOut.waitFor();
+  const closes = {
+    "取消": () => quit.getByRole("button", { name: "取消", exact: true }).click(),
+    "Escape": () => page.keyboard.press("Escape"),
+    "Ctrl+W": () => page.keyboard.press("Control+w"),
+    "closeTab": () => command("closeTab"),
+  };
+  for (const [name, close] of Object.entries(closes)) {
+    await command("quit");
+    await quit.waitFor();
+    // Asking again is still one question.
+    await command("quit");
+    await page.waitForTimeout(300);
+    assert.equal(await quit.count(), 1);
+    assert.equal(await signOut.count(), 1, "退出 replaced the open confirmation");
+    assert.ok(await onTop(quit.getByRole("button", { name: "停止环境并退出", exact: true })), "the open confirmation covers the question");
+    await focused(page, quitName).catch(() => assert.fail("the focus is not in the question"));
+    await close();
+    await quit.waitFor({ state: "detached" });
+    await page.waitForTimeout(300);
+    assert.equal(await signOut.count(), 1, name + " closed both");
+    await focused(page, "退出本地账户？").catch(() => assert.fail(name + ": the focus did not go back to the open confirmation"));
+  }
+  assert.ok(!actions.includes("quitNow"));
+  await signOut.getByRole("button", { name: "停止环境并退出账户", exact: true }).click();
+  await page.getByRole("button", { name: "解锁 Cage lite", exact: true }).waitFor();
+  assert.equal(requested("/account/logout"), 1, "the answer never reached what waited for it");
+  assert.equal(requested("/stop"), 0);
+});
+
+await run("a dialog that opens under the question waits for the focus", {
+  prepare: (page, state) => { Object.assign(state.status, ready); },
+}, async ({ page, shows, command, requested }) => {
+  await shows(runningState);
+  const quit = page.getByRole("dialog", { name: quitName, exact: true });
+  const update = page.getByRole("dialog", { name: "安装 9.9.9", exact: true });
+  await command("quit");
+  await quit.waitFor();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("cage-app-update", { detail: { phase: "ready", latestVersion: "9.9.9" } })));
+  await update.waitFor();
+  await page.waitForTimeout(300);
+  assert.ok(await onTop(quit.getByRole("button", { name: "停止环境并退出", exact: true })));
+  await focused(page, quitName).catch(() => assert.fail("the dialog took the focus from the question above it"));
+  await page.keyboard.press("Escape");
+  await quit.waitFor({ state: "detached" });
+  assert.equal(await update.count(), 1, "Escape closed both");
+  await focused(page, "安装 9.9.9").catch(() => assert.fail("the dialog left has no focus"));
+  await page.keyboard.press("Escape");
+  await update.waitFor({ state: "detached" });
+  assert.equal(requested("/stop"), 0);
+});
+
+// Adding a host makes the workbench inert, and its save never ends here.
+for (const offline of [false, true]) {
+  await run(`退出 works over a dialog that cannot close, ${offline ? "without" : "with"} a connection`, {
+    prepare: async (page, state) => {
+      Object.assign(state.status, ready);
+      await page.route("**/api/client/hosts", (route) => route.request().method() === "POST" ? undefined : route.fallback());
+    },
+  }, async ({ page, shows, actions, command, requested }) => {
+    await shows(runningState);
+    await page.getByRole("button", { name: "SSH 主机", exact: true }).click();
+    await page.getByRole("button", { name: "添加远程主机", exact: true }).click();
+    const host = page.getByRole("dialog", { name: "添加远程主机", exact: true });
+    await host.waitFor();
+    await page.evaluate(() => document.querySelector(".remote-host-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await host.locator("fieldset:disabled").waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    assert.equal(await host.count(), 1, "the dialog can be closed");
+    if (offline) {
+      await page.route("**/api/status", lost);
+      await shows({ environment: "error", status: "连接中断", network: "", workbench: true });
+    }
+    await command("quit");
+    const quit = page.getByRole("dialog", { name: quitName, exact: true });
+    await quit.waitFor();
+    assert.equal(await host.count(), 1);
+    const leave = quit.getByRole("button", { name: offline ? "仅退出桌面应用" : "保留运行并退出", exact: true });
+    assert.ok(await onTop(leave), "the dialog covers the question");
+    await leave.click();
+    for (let tries = 0; tries < 50 && !actions.includes("quitNow"); tries++) await page.waitForTimeout(100);
+    assert.equal(actions.filter((action) => action === "quitNow").length, 1, "Cage did not quit");
+    assert.equal(requested("/stop"), 0);
+  });
+}
 
 await run("启动环境 opens 环境与恢复 while the storage needs recovery", {
   prepare: (page, state) => { state.status.storage_recovery = { required: true, error: "测试：存储不可用" }; },

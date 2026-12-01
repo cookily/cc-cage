@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { stopExitState, stopAndExit } from "./quit.js";
+// What it looks like is in tray-state-smoke.mjs.
+test("the question before quitting is never an open dialog's place, and always comes", () => {
+  const source = readFileSync(new URL("./main.jsx", import.meta.url), "utf8");
+  const start = source.indexOf('if (command === "quit") {');
+  const quit = source.slice(start, source.indexOf("window.removeEventListener", start));
+  assert.ok(start > 0 && quit.length > 500 && quit.length < 3000, "the quit command was not found");
+  assert.doesNotMatch(quit, /\bsetDialog\(/);
+  assert.equal(quit.match(/\bsetQuitDialog\(/g)?.length, 2);
+  assert.doesNotMatch(quit, /modalOpen\(/);
+  // Another page's dialog, which makes the workbench inert, does not stop it.
+  assert.match(source, /if \(command !== "quit" && document\.querySelector\("\[data-environment-dialog\]"\)\)/);
+  assert.match(source, /\{\(quitting \|\| quitDialog\) && createPortal\(/);
+});
+
 test("automatic exit waits for its own successful stop and confirmed VM shutdown", () => {
   const status = {
     vm_running: true,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { createTray, environmentState, gateState } from "./tray-state.mjs";
+import { createTray, environmentState, gateState, setupState } from "./tray-state.mjs";
 
 const nothing = { environment: "unknown", status: "", network: "", workbench: false };
 function fixture() {
@@ -65,9 +65,13 @@ test("a stopped environment is only named when its status was read", () => {
 });
 
 test("only a job that starts the environment is shown as starting it", () => {
-  for (const kind of ["start", "restart", "rebuild", "setup", "guest-install"])
+  for (const kind of ["start", "restart", "rebuild", "setup", "guest-install", "restore", "resources"])
     assert.deepEqual(state({ vm_running: false, job: running(kind) }), { environment: "starting", status: "启动中" }, kind);
-  for (const kind of ["proxy", "proxy-update", "proxy-network", "storage", "storage-recovery", "settings", "project", "resources", "restore", "device-reset", "logout", ""])
+  for (const kind of ["restore", "resources"]) {
+    assert.deepEqual(state({ vm_running: true, ready: true, job: running(kind) }), { environment: "busy", status: "应用中" }, kind + " before it stops the environment");
+    assert.deepEqual(state({ vm_running: false, job: { ...running(kind), running: false, error: "失败" } }), { environment: "stopped", status: "已停止" }, kind + " failed");
+  }
+  for (const kind of ["proxy", "proxy-update", "proxy-network", "storage", "storage-recovery", "settings", "project", "device-reset", "logout", ""])
     assert.deepEqual(state({ vm_running: false, job: running(kind) }), { environment: "busy", status: "应用中" }, kind);
   assert.deepEqual(state({ vm_running: false, job: running("safety") }), { environment: "busy", status: "检查中" });
   assert.deepEqual(state({ vm_running: true, job: running("start") }), { environment: "busy", status: "应用中" });
@@ -96,6 +100,16 @@ test("the lock screen and first run name themselves", () => {
   assert.deepEqual(gateState({ account: null }), { status: "" });
   assert.deepEqual(gateState({ account: null, disconnected: true }), { environment: "error", status: "连接失败" });
   assert.deepEqual(gateState({ account: { exists: true }, disconnected: true }), { environment: "error", status: "连接中断" });
+});
+
+test("first run names a lost connection as the icon shows it", () => {
+  assert.deepEqual(setupState(), { environment: "unknown", status: "首次设置" });
+  assert.deepEqual(setupState({ busy: true }), { environment: "busy", status: "首次设置" });
+  for (const busy of [false, true])
+    assert.deepEqual(setupState({ disconnected: true, busy }), { environment: "error", status: "连接中断" });
+  // Nothing else names the state of that page.
+  const page = readFileSync(new URL("./initialization.jsx", import.meta.url), "utf8");
+  assert.match(page, /useTrayState\(setupState\(\{ disconnected: Boolean\(connectionError\), busy \}\)\);/);
 });
 
 test("every state a page gives the tray has an English name", () => {

@@ -13,6 +13,7 @@ import {
 } from "./sidebar-width.mjs";
 import { CageLogo } from "./cage-logo.jsx";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Clock3,
   Eye,
@@ -205,6 +206,10 @@ function App() {
     [connectionError, setConnectionError] = useState(""),
     [browserError, setBrowserError] = useState(""),
     [dialog, setDialog] = useState(null),
+    // The question before quitting is apart from dialog and above every other
+    // dialog. Those keep waiting for their answers, and one that cannot close
+    // does not keep Cage from quitting.
+    [quitDialog, setQuitDialog] = useState(null),
     [transfer, setTransfer] = useState(null),
     [safetyOpen, setSafetyOpen] = useState(false),
     [quitting, setQuitting] = useState(null);
@@ -1271,7 +1276,7 @@ function App() {
     viewingAccountDesktop,
     showHome,
     safetyOpen,
-    dialog,
+    dialog: dialog || quitDialog,
     layout,
     tabs,
     select,
@@ -1572,6 +1577,7 @@ function App() {
         managementPage ||
         transfer ||
         dialog ||
+        quitDialog ||
         operationLogOpen() ||
         safetyOpen ||
         projectDialog ||
@@ -1588,13 +1594,14 @@ function App() {
     };
     window.cageWorkbenchAction = async (command) => {
       window.dispatchEvent(new Event("cage-input-interrupted"));
-      if (document.querySelector("[data-environment-dialog]")) {
+      // Quitting still asks: such a dialog may not close.
+      if (command !== "quit" && document.querySelector("[data-environment-dialog]")) {
         if (command === "closeTab") document.dispatchEvent(new Event("cage-close-modal"));
         return;
       }
       if (command === "settings" || command === "about") {
         if (command === "about" && !workbenchUp) return;
-        if (!projectDialog && !rename && !dialog) openSettings(command === "about" ? "about" : undefined);
+        if (!projectDialog && !rename && !dialog && !quitDialog) openSettings(command === "about" ? "about" : undefined);
         return;
       }
       // The Windows tray menu: 启动环境 does what the start card's button does;
@@ -1626,6 +1633,7 @@ function App() {
           !settingsOpen &&
           !managementPage &&
           !dialog &&
+          !quitDialog &&
           !projectDialog &&
           !rename
         )
@@ -1633,7 +1641,7 @@ function App() {
         return;
       }
       if (
-        (settingsOpen || managementPage || dialog || projectDialog || terminalChoice || rename) &&
+        (settingsOpen || managementPage || dialog || quitDialog || projectDialog || terminalChoice || rename) &&
         ["newTab", "newTerminal"].includes(command)
       )
         return;
@@ -1672,7 +1680,7 @@ function App() {
           return;
         }
         if (connectionError || fatal) {
-          setDialog({
+          setQuitDialog({
             title: "退出 Cage lite",
             body: "工作台连接已中断，暂时无法确认环境状态。仍在运行的后台任务会继续。",
             confirm: "仅退出桌面应用",
@@ -1680,7 +1688,7 @@ function App() {
           });
           return;
         }
-        setDialog({
+        setQuitDialog({
           title: "退出 Cage lite",
           body: "退出前请保存文件和设置。可以保留环境，让后台任务继续运行；下次打开会重新连接。",
           confirm: "停止环境并退出",
@@ -1707,6 +1715,7 @@ function App() {
     safetyOpen,
     transfer,
     dialog,
+    quitDialog,
     current,
     tabs,
     busy,
@@ -1836,6 +1845,10 @@ function App() {
     // A dialog with a checkbox answers a confirmation with what was ticked.
     resolve(value === true && dialog.check ? { checked: Boolean(dialog.checked) } : value);
   };
+  const finishQuit = (value) => {
+    setQuitDialog(null);
+    void quitDialog.resolve(value);
+  };
   const sidebarButton = side => sidebarCollapsed && side !== "right" &&
     <ExpandSidebar onClick={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)} />;
   const expandButton = tab => (split || visibleTerminalTree) && tab && <ExpandPane onClick={() => {
@@ -1925,44 +1938,67 @@ function App() {
           </div>
         </Modal>
       )}
-      {quitting && (
-        <Modal
-          title={quitting.error ? tr("未能完成退出") : tr("正在停止环境")}
-          onClose={cancelAutomaticExit}
-          footer={
-            <>
-              <button onClick={cancelAutomaticExit}>
-                {quitting.error ? tr("留在 Cage lite") : tr("取消自动退出")}
-              </button>
-              <button onClick={quitDesktopOnly}>{tr("仅退出桌面应用")}</button>
-              {quitting.error && (
-                <button className="primary" onClick={stopAndQuit}>
-                  {tr("重试停止并退出")}
-                </button>
-              )}
-            </>
-          }
-        >
-          <div
-            className="modal-body"
-            role={quitting.error ? "alert" : "status"}
-          >
-            <p>
-              {quitting.error ||
-                (connectionError
-                  ? tr("正在恢复工作台连接，恢复后会继续确认停止结果。")
-                  : tr("停止完成后 Cage lite 会自动退出。取消自动退出只保留窗口，环境仍会停止。"))}
-            </p>
-            {!quitting.error && (
-              <p>
-                <LoaderCircle size={16} className="spin" />{" "}
-                {status?.job?.running
-                  ? tr(status.job.message)
-                  : tr("正在确认环境已停止…")}
-              </p>
-            )}
-          </div>
-        </Modal>
+      {(quitting || quitDialog) && createPortal(
+        // At the end of the page: never inert with it, and the last dialog
+        // there. As a browser dialog, the question takes Ctrl+W and no other
+        // shortcut.
+        <div className="quit-layer" data-browser-dialog={Boolean(quitDialog) || undefined}>
+          {quitting && (
+            <Modal
+              title={quitting.error ? tr("未能完成退出") : tr("正在停止环境")}
+              onClose={cancelAutomaticExit}
+              footer={
+                <>
+                  <button onClick={cancelAutomaticExit}>
+                    {quitting.error ? tr("留在 Cage lite") : tr("取消自动退出")}
+                  </button>
+                  <button onClick={quitDesktopOnly}>{tr("仅退出桌面应用")}</button>
+                  {quitting.error && (
+                    <button className="primary" onClick={stopAndQuit}>
+                      {tr("重试停止并退出")}
+                    </button>
+                  )}
+                </>
+              }
+            >
+              <div
+                className="modal-body"
+                role={quitting.error ? "alert" : "status"}
+              >
+                <p>
+                  {quitting.error ||
+                    (connectionError
+                      ? tr("正在恢复工作台连接，恢复后会继续确认停止结果。")
+                      : tr("停止完成后 Cage lite 会自动退出。取消自动退出只保留窗口，环境仍会停止。"))}
+                </p>
+                {!quitting.error && (
+                  <p>
+                    <LoaderCircle size={16} className="spin" />{" "}
+                    {status?.job?.running
+                      ? tr(status.job.message)
+                      : tr("正在确认环境已停止…")}
+                  </p>
+                )}
+              </div>
+            </Modal>
+          )}
+          {quitDialog && (
+            <Modal
+              title={quitDialog.title}
+              onClose={() => finishQuit(false)}
+              footer={
+                <>
+                  <button onClick={() => finishQuit(false)}>{tr("取消")}</button>
+                  {quitDialog.secondary && <button onClick={() => finishQuit("secondary")}>{tr(quitDialog.secondary)}</button>}
+                  <button className="primary" onClick={() => finishQuit(true)}>{tr(quitDialog.confirm)}</button>
+                </>
+              }
+            >
+              <div className="modal-body"><p>{tr(quitDialog.body)}</p></div>
+            </Modal>
+          )}
+        </div>,
+        document.body,
       )}
     </>
   );

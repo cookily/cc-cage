@@ -21,6 +21,7 @@ import { beginInstall, formatSpeed, mirrorNames } from "./debian-mirrors.mjs";
 import { networkState } from "./safety-state.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { StartupBrand } from "./startup-brand.jsx";
+import { setupState } from "./tray-state.mjs";
 import { useTrayState } from "./tray-page";
 import "./initialization.css";
 import { useTranslation } from "./interface-language.mjs";
@@ -143,7 +144,7 @@ function Initialization({ initial, onComplete }) {
   const network = networkState(status);
   const needsRestart = needsEnvironmentRestart(status);
   const showReady = entering || Boolean(status?.ready && status.vm_running && !busy && !installJob.error && !needsRestart && network.mode === "open");
-  useTrayState({ environment: connectionError ? "error" : busy ? "busy" : "unknown", status: "首次设置" });
+  useTrayState(setupState({ disconnected: Boolean(connectionError), busy }));
   const confirm = options => new Promise(resolve => setDialog({ ...options, resolve }));
   const settleDialog = value => { dialog?.resolve(value); setDialog(null); };
 
