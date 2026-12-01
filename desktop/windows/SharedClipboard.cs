@@ -195,7 +195,28 @@ internal static class SharedClipboard
         return cells ? "" : null;
     }
 
-    public static async Task<object> Read(JsonElement request, CancellationToken token)
+    // The window tells these two causes from the message. System messages
+    // come in their own words and language, and are not shown.
+    internal static string? Cause(Exception error) => error switch
+    {
+        // CLIPBRD_E_CANT_OPEN, _EMPTY, _SET and _CLOSE
+        ExternalException { ErrorCode: unchecked((int)0x800401D0) or unchecked((int)0x800401D1)
+            or unchecked((int)0x800401D2) or unchecked((int)0x800401D4) } => "剪贴板被其他程序占用",
+        // CLIPBRD_E_BAD_DATA, and what GDI+ throws for an image it cannot read
+        ExternalException { ErrorCode: unchecked((int)0x800401D3) } or ArgumentException => "图片无法读取",
+        _ => null,
+    };
+
+    private static async Task<object> Explained(Task<object> operation)
+    {
+        try { return await operation; }
+        catch (Exception error) when (Cause(error) is { } cause) { throw new IOException(cause, error); }
+    }
+
+    public static Task<object> Read(JsonElement request, CancellationToken token) => Explained(ReadContent(request, token));
+    public static Task<object> Write(JsonElement request, CancellationToken token) => Explained(WriteContent(request, token));
+
+    private static async Task<object> ReadContent(JsonElement request, CancellationToken token)
     {
         var revision = Revision;
         var capturedGeneration = generation;
@@ -248,7 +269,7 @@ internal static class SharedClipboard
         return new { revision, text = WithRetry(() => Clipboard.ContainsText() ? Clipboard.GetText() : "") };
     }
 
-    public static async Task<object> Write(JsonElement request, CancellationToken token)
+    private static async Task<object> WriteContent(JsonElement request, CancellationToken token)
     {
         _ = Revision;
         var currentGeneration = generation;

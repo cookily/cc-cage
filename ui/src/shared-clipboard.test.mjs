@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clipboardContentDelay, clipboardReconnectDelay, copyGuestText, shareClipboard } from "./shared-clipboard.mjs";
+import { readFileSync } from "node:fs";
+import { setMessages } from "./message-catalog.mjs";
+import { clipboardCauses, clipboardContentDelay, clipboardFailures, clipboardReconnectDelay, copyGuestText, shareClipboard } from "./shared-clipboard.mjs";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
@@ -57,7 +59,7 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
         reads.push(value?.defer_files === true ? "deferred" : "read");
         const snapshot = deferred ? { revision, files_pending: true, count: 1 } : { ...content, revision };
         if (pauseRead) await pauseRead;
-        if (readError) throw new Error(readError);
+        if (readError) throw readError instanceof Error ? readError : new Error(readError);
         return snapshot;
       }
       if (action === "clipboardSyncCancel") { nativeGeneration++; return; }
@@ -65,7 +67,7 @@ function fixture({ available = true, deferFiles = false, initial = { text: "host
       if (action === "clipboardSyncWrite") {
         const generation = nativeGeneration;
         if (pauseWrite) await pauseWrite;
-        if (writeError) throw new Error(writeError);
+        if (writeError) throw writeError instanceof Error ? writeError : new Error(writeError);
         if (generation !== nativeGeneration || value.revision !== revision) return { superseded: true, revision };
         content = { ...value }; delete content.revision;
         writes.push(content);
@@ -270,8 +272,8 @@ test("a paste names why host content cannot be read and can be tried again at on
   try {
     await settle();
     f.failRead("图片不能超过 20 MB"); f.host({ text: "after the lock" });
-    await assert.rejects(f.controller.sync(), /图片不能超过 20 MB/);
-    await assert.rejects(f.controller.sync(), /图片不能超过 20 MB/);
+    await assert.rejects(f.controller.sync(), /粘贴失败，原因是图片超过 20 MB。解决建议：缩小图片后重新复制。/);
+    await assert.rejects(f.controller.sync(), /图片超过 20 MB/);
     f.failRead("");
     await f.controller.sync();
     assert.deepEqual(f.sent.at(-1), { text: "after the lock" });
@@ -294,7 +296,7 @@ test("host content the guest refuses waits without closing the connection", asyn
     f.guest({ text: "guest copy" }); await settle();
     assert.deepEqual(f.writes, [{ text: "guest copy" }]);
     assert.equal(f.closes(), 0);
-    assert.deepEqual(f.reports, ["clipboard: the guest could not take host content"]);
+    assert.deepEqual(f.reports, ["clipboard: host to guest, image, about 8 bytes, send failed: refused"]);
   } finally { f.controller.dispose(); }
 });
 
@@ -352,7 +354,7 @@ test("a newer host copy still wins over a guest copy, also when it cannot be sha
       change(f);
       f.guest({ text: "guest copy" }); await settle(); await settle();
       assert.deepEqual(f.writes, [], name);
-      assert.deepEqual(f.reports, ["clipboard: a newer host copy replaced a guest copy"], name);
+      assert.equal(f.reports[0], "clipboard: a newer host copy replaced a guest copy", name);
     } finally { f.controller.dispose(); }
   }
 });
@@ -371,13 +373,14 @@ test("a guest copy waits while changed host content cannot be read", async t => 
       f.lock("OpenClipboard failed"); f.host(content);
       f.guest({ text: "guest copy" }); await settle(); await settle();
       assert.deepEqual(f.writes, []);
-      assert.deepEqual(f.reports, []);
+      const replaced = () => f.reports.filter(text => text.includes("replaced")).length;
+      assert.equal(replaced(), 0);
       f.lock(""); f.wait(clipboardContentDelay(1));
       await f.controller.poll(); await settle();
       assert.deepEqual(f.writes, writes);
       assert.deepEqual(f.held(), held);
       assert.deepEqual(f.sent.at(-1), writes.length ? { text: "host initial" } : held);
-      assert.equal(f.reports.length, writes.length ? 0 : 1);
+      assert.equal(replaced(), writes.length ? 0 : 1);
     } finally { f.controller.dispose(); }
   }
 });
@@ -675,9 +678,9 @@ test("external clipboard revision bumps with identical content or native unchang
 test("host content over the guest's limits is not sent, and a paste names why", async () => {
   const image = size => Buffer.alloc(size, 1).toString("base64");
   for (const [content, reason] of [
-    [{ text: "x".repeat(31 * 1024 * 1024) }, /文本不能超过 2 MB/],
-    [{ text: "字".repeat(700 * 1024) }, /文本不能超过 2 MB/],
-    [{ png: image(20 * 1024 * 1024 + 1) }, /图片不能超过 20 MB/],
+    [{ text: "x".repeat(31 * 1024 * 1024) }, /粘贴失败，原因是文本超过 2 MB。解决建议：分段复制。/],
+    [{ text: "字".repeat(700 * 1024) }, /粘贴失败，原因是文本超过 2 MB。/],
+    [{ png: image(20 * 1024 * 1024 + 1) }, /粘贴失败，原因是图片超过 20 MB。/],
   ]) {
     const f = fixture({ initial: content });
     try {
@@ -750,7 +753,7 @@ test("host content that is readable again and unchanged is not a new copy", asyn
     f.failRead(""); f.host({ text: "host initial" });
     f.guest({ text: "guest copy" }); await settle(); await settle();
     assert.deepEqual(f.writes, [{ text: "guest copy" }]);
-    assert.deepEqual(f.reports, []);
+    assert.equal(f.reports.some(text => text.includes("replaced")), false);
   } finally { f.controller.dispose(); }
 });
 
@@ -887,5 +890,93 @@ test("content that one display refused is replaced when the host returns to earl
     f.host({ text: "host initial" });
     void f.controller.poll(); await settle();
     assert.deepEqual(f.sent.at(-1), { text: "host initial" });
+  } finally { f.controller.dispose(); }
+});
+
+test("each cause of a failure is named, and has an English text", () => {
+  const english = JSON.parse(readFileSync(new URL("./locales/en.json", import.meta.url), "utf8"));
+  for (const text of [...Object.values(clipboardFailures), ...Object.values(clipboardCauses).flat(), "剪贴板被其他程序占用", "图片无法读取"]) {
+    assert.ok(english[text] && !/\p{Script=Han}/u.test(english[text]), text);
+  }
+});
+
+test("a failure names its cause and never shows system text or the guest's own words", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const english = JSON.parse(readFileSync(new URL("./locales/en.json", import.meta.url), "utf8"));
+  for (const [error, fact] of [
+    ["剪贴板被其他程序占用", "剪贴板被其他程序占用"],
+    ["图片无法读取", "图片已损坏或格式不支持"],
+    ["图片不能超过 4000 万像素", "图片超过 4000 万像素"],
+    ["图片不能超过 20 MB 或 4000 万像素。", "图片超过 20 MB 或 4000 万像素"],
+    ["剪贴板内容超过 2 MB。", "文本超过 2 MB"],
+    ["剪贴板文件传递失败，请重新复制", "文件传递失败"],
+    ["Requested Clipboard operation did not succeed. C:\\Users\\me\\secret.txt", "没有可识别的原因"],
+    ["参数无效。", "没有可识别的原因"],
+    ["系统找不到指定的文件。", "没有可识别的原因"],
+  ]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.failRead(error); f.host({ text: "host copy" });
+      await assert.rejects(f.controller.sync(), { message: `粘贴失败，原因是${fact}。解决建议：${Object.values(clipboardCauses).find(([known]) => known === fact)[1]}。` });
+      // In English, native() translates the message and keeps the original.
+      setMessages(english);
+      f.failRead(new Error("translated", { cause: new Error(error) }));
+      await assert.rejects(f.controller.sync(), { message: `Paste failed: ${english[fact]}. Suggestion: ${english[Object.values(clipboardCauses).find(([known]) => known === fact)[1]]}.` });
+    } finally { setMessages({}); f.controller.dispose(); }
+  }
+  for (const [error, fact] of [
+    ["文本不能超过 2 MB", "文本超过 2 MB"],
+    ["剪贴板文件无法共享，请检查文件是否仍存在及读取权限。", "文件不存在或无法读取"],
+    ["剪贴板内容无法共享，请检查文件是否仍存在及大小限制。", "文件不存在，或内容超过大小限制"],
+    ["登录已过期，请访问 https://example.com", "没有可识别的原因"],
+  ]) {
+    const f = fixture();
+    try {
+      await settle();
+      f.guest({ error });
+      assert.equal(f.notices.length, 1);
+      assert.ok(f.notices[0].startsWith(`复制到本机失败，原因是${fact}。`), f.notices[0]);
+    } finally { f.controller.dispose(); }
+  }
+  const f = fixture();
+  try {
+    await settle();
+    f.failWrite("剪贴板被其他程序占用"); f.guest({ text: "guest copy" }); await settle();
+    for (const attempt of [1, 2]) { t.mock.timers.tick(clipboardContentDelay(attempt)); await settle(); }
+    assert.deepEqual(f.notices, ["复制到本机失败，原因是剪贴板被其他程序占用。解决建议：稍后重试。"]);
+  } finally { f.controller.dispose(); }
+});
+
+test("the log describes failures and recovery without any content, reference or path", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const secrets = ["hunter2-secret", "c2VjcmV0LWltYWdl", "selection-secret", "secret.txt", "secret-from-guest"];
+  const f = fixture();
+  try {
+    await settle();
+    const locked = "剪贴板被其他程序占用 C:\\Users\\me\\secret.txt";
+    f.lock(locked); f.host({ text: "hunter2-secret" });
+    await f.controller.poll(); f.lock(""); f.wait(clipboardContentDelay(1)); await f.controller.poll();
+    for (const content of [{ text: "hunter2-secret guest" }, { png: "c2VjcmV0LWltYWdl" }, { files: "selection-secret" }]) {
+      f.lock(locked); f.guest(content); await settle();
+      f.lock(""); t.mock.timers.tick(clipboardContentDelay(1)); await settle();
+      assert.deepEqual(f.held(), content);
+    }
+    f.guest({ error: "secret-from-guest /home/me/secret.txt" });
+    f.failRead("/tmp/secret.txt"); f.host({ files: "selection-secret" });
+    await assert.rejects(f.controller.sync());
+    assert.deepEqual(f.reports, [
+      "clipboard: host to guest, unknown content, read failed: busy",
+      "clipboard: host to guest, text, 14 characters, shared after 1 failures",
+      "clipboard: guest to host, text, 20 characters, write failed: busy",
+      "clipboard: guest to host, text, 20 characters, shared after 1 failures",
+      "clipboard: guest to host, image, about 12 bytes, write failed: busy",
+      "clipboard: guest to host, image, about 12 bytes, shared after 1 failures",
+      "clipboard: guest to host, files, write failed: busy",
+      "clipboard: guest to host, files, shared after 1 failures",
+      "clipboard: guest to host, unknown content, read failed: unknown",
+      "clipboard: host to guest, unknown content, read failed: unknown",
+    ]);
+    for (const secret of secrets) assert.equal(f.reports.join("\n").includes(secret), false, secret);
   } finally { f.controller.dispose(); }
 });

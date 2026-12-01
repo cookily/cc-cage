@@ -530,12 +530,12 @@ def clipboard_worker(name, connection, authority=None):
             if new:
                 publish(payload, name)
             restored()
-        def failure():
+        def failure(reason='剪贴板内容无法共享，请检查文件是否仍存在及大小限制。'):
             nonlocal last
             if new:
                 # Copying the shared content again is a new copy after this.
                 last = None
-                connection.send({'error': '剪贴板内容无法共享，请检查文件是否仍存在及大小限制。'})
+                connection.send({'error': reason})
             restored()
         def text_ready(_clipboard, text, _data):
             if not valid():
@@ -543,7 +543,7 @@ def clipboard_worker(name, connection, authority=None):
             if text is None:
                 restored()
             elif len(text.encode()) > TEXT_LIMIT:
-                failure()
+                failure('文本不能超过 2 MB')
             else:
                 share({'text': text})
         def image_ready(_clipboard, image, _data):
@@ -552,17 +552,21 @@ def clipboard_worker(name, connection, authority=None):
             if not image:
                 clipboard.request_text(text_ready, None)
                 return
+            if image.get_width() * image.get_height() > 40_000_000:
+                failure('图片不能超过 4000 万像素')
+                return
             try:
-                if image.get_width() * image.get_height() > 40_000_000:
-                    raise ValueError('Clipboard image too large')
                 # Reading back the picture this process just wrote is not a
                 # new copy; publishing it would overwrite its source.
                 if last and 'png' in last and signature(image) == written:
                     restored()
                     return
                 ok, data = image.save_to_bufferv('png', [], [])
-                if not ok or len(data) > IMAGE_LIMIT:
-                    raise ValueError('Clipboard image too large')
+                if ok and len(data) > IMAGE_LIMIT:
+                    failure('图片不能超过 20 MB')
+                    return
+                if not ok:
+                    raise ValueError('Clipboard image cannot be saved')
                 share({'png': base64.b64encode(data).decode()})
             except (ValueError, OSError, GLib.Error):
                 failure()
@@ -591,7 +595,7 @@ def clipboard_worker(name, connection, authority=None):
                     connection.send({'clipboard_files': paths})
                     share({'files': paths})
                 except (ValueError, OSError):
-                    failure()
+                    failure('剪贴板文件无法共享，请检查文件是否仍存在及读取权限。')
             else:
                 connection.send({'clipboard_files': []})
                 clipboard.request_targets(targets_ready, None)

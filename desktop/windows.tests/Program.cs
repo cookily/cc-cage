@@ -71,6 +71,17 @@ using (var preview = new System.Drawing.Bitmap(2, 2))
     data.SetData(DataFormats.UnicodeText, false, "");
     if (SharedClipboard.RichText(data) != "") throw new Exception("Empty formatted cell fell back to its preview");
 }
+foreach (var (error, cause) in new (Exception, string?)[]
+{
+    (new System.Runtime.InteropServices.ExternalException("busy", unchecked((int)0x800401D0)), "剪贴板被其他程序占用"),
+    (new System.Runtime.InteropServices.ExternalException("bad data", unchecked((int)0x800401D3)), "图片无法读取"),
+    (new ArgumentException("Parameter is not valid."), "图片无法读取"),
+    (new System.Runtime.InteropServices.ExternalException("A generic error occurred in GDI+."), null),
+    (new IOException("图片不能超过 20 MB"), null),
+})
+{
+    if (SharedClipboard.Cause(error) != cause) throw new Exception("Clipboard failure has the wrong cause: " + error.Message);
+}
 #endif
 
 var assertions = 0;

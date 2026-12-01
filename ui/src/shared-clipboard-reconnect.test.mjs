@@ -10,6 +10,7 @@ const turns = async () => { for (let i = 0; i < 8; i++) await new Promise(setImm
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const body = ({ text, png, files }) => text !== undefined ? { text } : png !== undefined ? { png } : files !== undefined ? { files } : {};
 
+const reported = [];
 function world(t, { guest = "new", relay = "new", displays = 1, host = { text: "start" }, memory = {} } = {}) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
   const w = { revision: 1, host, locked: false, connects: 0, sent: [], writes: [], notices: [], released: [], reads: [], active: false,
@@ -88,7 +89,7 @@ function world(t, { guest = "new", relay = "new", displays = 1, host = { text: "
   };
   w.open = () => {
     w.controller = shareClipboard({
-      connect, memory, now: () => Date.now(), report: () => {},
+      connect, memory, now: () => Date.now(), report: text => reported.push(text),
       onStatus: text => w.notices.push(text), setActive: value => { w.active = value; },
       native: async (action, value) => {
         if (action === "clipboardRevision") return w.revision;
@@ -334,7 +335,7 @@ test("only refused files make the connection to an older guest start again", asy
       w.copyInGuest({ private: true }); await w.wait(1000);
       assert.equal(w.connects, 1);
       w.copyOnHost({ files: ["/host/file"] }); await w.wait(1000);
-      await assert.rejects(Promise.all([w.controller.sync(), w.wait(100)]), /剪贴板尚未同步/);
+      await assert.rejects(Promise.all([w.controller.sync(), w.wait(100)]), /^Error: 粘贴失败，原因是环境无法接收这份内容。解决建议：重新复制。$/);
       await w.wait(5000);
       assert.equal(w.connects, connects);
       assert.equal(w.active, true);
@@ -420,4 +421,14 @@ test("one lost acknowledgement reconnects and sends the content again", async t 
       });
     }
   }
+});
+
+test("the log says when the connection ends and when sharing works again", async t => {
+  const w = world(t);
+  await w.wait(1000);
+  reported.length = 0;
+  await w.lose(); await w.wait(5000); await w.reconnect();
+  assert.equal(reported[0], "clipboard: the connection ended");
+  assert.match(reported[1], /^clipboard: shared again after \d+ reconnects$/);
+  assert.equal(reported.length, 2, "failed attempts in between are not logged one by one");
 });
