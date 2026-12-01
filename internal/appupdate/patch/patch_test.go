@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -114,9 +116,9 @@ func TestPatchRebuildsTheNewFolderExactly(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Unchanged and moved files are copied; changed ones and the list
-		// are patched against the old file of that path; the new one whole.
-		if stats.Copied != 3 || stats.Patched != 3 || stats.Whole != 1 || stats.Files != 7 {
+		// Unchanged and moved files are copied; changed ones are patched
+		// against the old file of that path; the new one and the list whole.
+		if stats.Copied != 3 || stats.Patched != 2 || stats.Whole != 2 || stats.Files != 7 {
 			t.Fatalf("%+v", stats)
 		}
 		if b.Len() > len(big)/4 {
@@ -134,6 +136,115 @@ func TestPatchRebuildsTheNewFolderExactly(t *testing.T) {
 		}
 		sameTree(t, stage, newDir)
 	}
+}
+
+// installerList rewrites a folder's list as the installer does when it
+// installs: a byte order mark, Uninstall.exe, no sizes, other whitespace.
+func installerList(t *testing.T, dir string) {
+	t.Helper()
+	m, err := ReadManifest(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uninstaller := []byte("uninstaller written by the installer")
+	if err := os.WriteFile(filepath.Join(dir, "Uninstall.exe"), uninstaller, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(uninstaller)
+	type entry struct {
+		Path   string `json:"path"`
+		SHA256 string `json:"sha256"`
+	}
+	list := struct {
+		Version int     `json:"version"`
+		Files   []entry `json:"files"`
+	}{Version: 1, Files: []entry{{"Uninstall.exe", hex.EncodeToString(sum[:])}}}
+	for _, f := range m.Files {
+		list.Files = append(list.Files, entry{f.Path, f.SHA256})
+	}
+	data, err := json.MarshalIndent(list, "", "    ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ManifestName), append([]byte("\xef\xbb\xbf"), data...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A patch is built from packaged folders and applied to an installed one.
+func TestPatchAppliesToAnInstalledFolder(t *testing.T) {
+	for _, sizes := range []bool{true, false} {
+		oldDir, newDir := writeRelease(t, oldTree, sizes), writeRelease(t, newTree, true)
+		archive := buildPatch(t, oldDir, newDir)
+		z, err := zip.OpenReader(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		members := map[string]*zip.File{}
+		for _, f := range z.File {
+			members[f.Name] = f
+		}
+		index, err := readIndex(members[indexName])
+		z.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range index.Files {
+			if e.Path == ManifestName && (e.Data == "" || e.Base != "") {
+				t.Fatalf("the list depends on the installed one: %+v", e)
+			}
+		}
+		installerList(t, oldDir)
+		stage := filepath.Join(t.TempDir(), "stage")
+		if err := Apply(context.Background(), archive, oldDir, stage, "0.2.5", "0.2.6", nil); err != nil {
+			t.Fatal(err)
+		}
+		sameTree(t, stage, newDir)
+	}
+}
+
+// The same after the real installer script, in the Windows PowerShell 5.1 it
+// runs in. It only touches this test's folders.
+func TestPatchAppliesAfterTheInstallerPreparesTheFolder(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("runs the Windows installer's script")
+	}
+	powershell := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+	if _, err := os.Stat(powershell); err != nil {
+		t.Skip("no Windows PowerShell")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "..", "packaging", "windows", "installation-files.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withIdentity := func(tree map[string]string) map[string]string {
+		out := map[string]string{"Cage.install-id": "io.github.lee-xeo.claude-cage"}
+		for name, content := range tree {
+			out[name] = content
+		}
+		return out
+	}
+	oldDir, newDir := writeRelease(t, withIdentity(oldTree), true), writeRelease(t, withIdentity(newTree), true)
+	archive := buildPatch(t, oldDir, newDir)
+	if err := os.WriteFile(filepath.Join(oldDir, "Uninstall.exe"), []byte("uninstaller"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	out, err := exec.Command(powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+		"-Operation", "prepare", "-Target", oldDir, "-Source", filepath.Join(work, "no-previous-installation"),
+		"-Receipt", filepath.Join(work, "receipt.json")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("prepare: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(oldDir, ManifestName))
+	if err != nil || !bytes.HasPrefix(data, byteOrderMark) || !bytes.Contains(data, []byte("Uninstall.exe")) || bytes.Contains(data, []byte(`"size"`)) {
+		t.Fatalf("the installer's list is not as expected: %v\n%.300s", err, data)
+	}
+	stage := filepath.Join(work, "stage")
+	if err := Apply(context.Background(), archive, oldDir, stage, "0.2.5", "0.2.6", nil); err != nil {
+		t.Fatal(err)
+	}
+	sameTree(t, stage, newDir)
 }
 
 func TestPatchRefusesAnotherInstallation(t *testing.T) {

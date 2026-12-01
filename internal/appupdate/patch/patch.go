@@ -20,6 +20,7 @@ package patch
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,9 +40,14 @@ import (
 // Format is the version of patch.json this package writes and reads.
 const Format = 1
 
-// ManifestName is the installed folder's list of its files, written by the
-// installer build (scripts/build-windows.ps1) and kept in the folder.
+// ManifestName is a programs folder's list of its files. The packaged folder
+// has the one its build wrote. The installer writes its own in the installed
+// folder (installation-files.ps1, prepare): with a byte order mark, with
+// Uninstall.exe, and without sizes. So the list itself is never a base, and
+// an installed folder's list differs from the release's.
 const ManifestName = "Cage.install-files.json"
+
+var byteOrderMark = []byte("\xef\xbb\xbf")
 
 const indexName = "patch.json"
 
@@ -88,7 +94,8 @@ type Index struct {
 	Files  []Entry `json:"files"`
 }
 
-// ReadManifest reads the Cage.install-files.json of an installed folder.
+// ReadManifest reads the Cage.install-files.json of a packaged or an
+// installed folder.
 func ReadManifest(dir string) (Manifest, error) {
 	var m Manifest
 	data, err := os.ReadFile(filepath.Join(dir, ManifestName))
@@ -98,7 +105,7 @@ func ReadManifest(dir string) (Manifest, error) {
 	if len(data) > maxIndex {
 		return m, errors.New("file list too large")
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := json.Unmarshal(bytes.TrimPrefix(data, byteOrderMark), &m); err != nil {
 		return m, fmt.Errorf("file list unreadable: %w", err)
 	}
 	for _, f := range m.Files {
@@ -168,10 +175,8 @@ func Build(oldDir, newDir, from, to string, out io.Writer) (Stats, error) {
 		oldByHash[f.SHA256] = true
 		oldByPath[f.Path] = f
 	}
-	// The new list is patched against the old one.
-	if sum, _, err := hashFile(filepath.Join(oldDir, ManifestName)); err == nil {
-		oldByPath[ManifestName] = File{Path: ManifestName, SHA256: sum}
-	}
+	// The new list goes in whole (see ManifestName), whatever a list says.
+	delete(oldByPath, ManifestName)
 	manifestHash, manifestSize, err := hashFile(filepath.Join(newDir, ManifestName))
 	if err != nil {
 		return stats, err

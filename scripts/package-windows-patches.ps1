@@ -31,6 +31,8 @@ if ((Get-Content -LiteralPath (Join-Path $AppDirectory 'version.txt') -Raw).Trim
 if (-not (Test-Path -LiteralPath (Join-Path $AppDirectory 'Cage.install-files.json') -PathType Leaf)) { throw 'The programs folder has no Cage.install-files.json; package it first.' }
 $sevenZip = Get-BuildCommand @('7z.exe', '7zz', '7z')
 $gh = Get-BuildCommand @('gh.exe', 'gh')
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+$installationFiles = Join-Path $repository 'packaging/windows/installation-files.ps1'
 
 $work = Join-Path $repository '_output/windows-amd64/patches'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
@@ -43,8 +45,15 @@ finally { Pop-Location }
 # Earlier releases, newest first, of the same channel: a release patches
 # from releases, a prerelease from both.
 $current = [Management.Automation.SemanticVersion]$version
-$releases = & $gh api "repos/$ReleaseRepository/releases?per_page=100" | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'The releases of the repository could not be listed.' }
+$releases = @()
+try {
+    $listed = & $gh api "repos/$ReleaseRepository/releases?per_page=100"
+    if ($LASTEXITCODE -ne 0) { throw "gh exited with $LASTEXITCODE" }
+    $releases = @($listed | ConvertFrom-Json)
+} catch {
+    Write-Warning "The releases of the repository could not be listed: $($_.Exception.Message)"
+}
+$global:LASTEXITCODE = 0
 $previous = @($releases | Where-Object { -not $_.draft -and $_.tag_name -match '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$' } | ForEach-Object {
         $tagVersion = [Management.Automation.SemanticVersion]$Matches[1]
         $name = "Cage-$($Matches[1])-windows-amd64-setup.exe"
@@ -73,7 +82,13 @@ foreach ($release in $previous) {
         if ((Get-Content -LiteralPath (Join-Path $old 'version.txt') -Raw).Trim() -ne $release.version) { throw 'the installer is another version' }
         $patch = Join-Path $OutputDirectory "Cage-$version-windows-amd64-patch-from-$($release.version).zip"
         Invoke-BuildTool $tool @('build', '-old', $old, '-new', $AppDirectory, '-from', $release.version, '-to', $version, '-out', $patch)
-        # Applied once here, the result must be this release's folder.
+        # Applied once here, the result must be this release's folder. An
+        # installation's file list is the installer's own, not the package's:
+        # the installer's script writes it here too, as it does on a PC.
+        [IO.File]::WriteAllText((Join-Path $old 'Uninstall.exe'), 'uninstaller')
+        Invoke-BuildTool $windowsPowerShell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $installationFiles,
+            '-Operation', 'prepare', '-Target', $old, '-Source', (Join-Path $folder 'no-previous-installation'),
+            '-Receipt', (Join-Path $folder 'receipt.json'))
         $check = Join-Path $folder 'check'
         Invoke-BuildTool $tool @('apply', '-patch', $patch, '-install', $old, '-stage', $check, '-from', $release.version, '-to', $version)
         $written += $patch
