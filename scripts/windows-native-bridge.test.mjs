@@ -30,6 +30,18 @@ function bridge() {
   };
 }
 
+test('the tray opens the release page of 关于, with or without the workbench', () => {
+  // The address is fixed and stated once, and a page opens through OpenPage.
+  assert.equal(source.split('https://github.com/gege-tlph/Claude-Cage/releases"').length - 1, 1);
+  assert.match(source, /const string ReleasesPage = "https:\/\/github\.com\/gege-tlph\/Claude-Cage\/releases";/);
+  assert.match(source, /"releases" => ReleasesPage,/);
+  assert.match(source, /update == TrayUpdate\.ReleasePage\) \{ OpenReleasesPage\(\); return; \}/);
+  assert.match(source, /try \{ OpenPage\(ReleasesPage\); \}/);
+  // Only 关于 is off without the workbench.
+  assert.match(source, /^ *aboutTrayItem\.Enabled = trayState\.Workbench;$/m);
+  assert.doesNotMatch(source, /updateTrayItem\.Enabled/);
+});
+
 test('native file replies remain pending beyond four minutes and through the backend deadline', async () => {
   for (const action of ['uploadHostFiles', 'chooseUploadFiles', 'clipboardSyncRead', 'clipboardSyncWrite',
     'saveBrowserDownload', 'browserDownloadAction', 'desktopFileAction', 'exportDiagnostics', 'importTheme', 'exportTheme', 'saveRecoveryKey',

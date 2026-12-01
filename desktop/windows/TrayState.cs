@@ -4,6 +4,10 @@ namespace Cage.Windows;
 // one: the page cannot reach the backend, or the page itself broke.
 internal enum TrayEnvironment { Unknown, Running, Stopped, Starting, Stopping, Busy, Error }
 
+// What the menu's update row does: check in 设置 → 关于, show the version
+// found there, or open the release page in the browser.
+internal enum TrayUpdate { Check, Show, ReleasePage }
+
 // What the page says about the environment (trayState, ui/src/tray-state.mjs).
 // Workbench: the page takes 启动/停止环境, 关于 and 检查更新.
 internal sealed record TrayReport(TrayEnvironment Environment, string Status, string Network, bool Workbench)
@@ -60,6 +64,16 @@ internal sealed class TrayState
     // A menu item does what it said when the menu opened, or nothing once that
     // no longer holds: never the opposite command.
     internal string? StillOffered(string? command) => command == EnvironmentCommand ? command : null;
+
+    // Updates are shown by the workbench. Without it, when an update may be
+    // what is needed, the row opens the release page (user, 2026-12-01).
+    internal TrayUpdate Update(bool newerRelease) => !Workbench ? TrayUpdate.ReleasePage
+        : newerRelease ? TrayUpdate.Show : TrayUpdate.Check;
+
+    // The same rule: the browser needs no workbench, so the release page still
+    // opens when one came up meanwhile. The others need it, and never turn
+    // into the browser when it went.
+    internal TrayUpdate? StillOffered(TrayUpdate update) => update == TrayUpdate.ReleasePage || Workbench ? update : null;
 
     // The tray icon (Resources/tray-*.ico, user's design T3).
     internal string Icon(bool newerRelease) => failed || Environment == TrayEnvironment.Error ? "error"

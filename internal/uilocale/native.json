@@ -21,6 +21,7 @@
     "已保存，停止并更新": "Saved — stop and update",
     "帮助": "Help",
     "应用更新…": "Update App…",
+    "打开发布页失败，原因是 Windows 打不开网页（错误代码 {0}）。解决建议：检查默认浏览器后重试。": "Couldn't open the release page: Windows can't open web pages (error code {0}). Suggestion: check the default browser, then try again.",
     "打开现有环境保存文件": "Open the current environment to save files",
     "打开设置": "Open Settings",
     "打开项目…": "Open Project…",

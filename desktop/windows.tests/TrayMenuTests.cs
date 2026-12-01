@@ -48,7 +48,7 @@ internal static class TrayMenuTests
                 menuBackground: "#252525", menuForeground: "#ffffff", muted: "#b0b0b0", border: "#3f3f3f", hover: "#272727", selected: "#303030", danger: "#f26d78")),
         };
         // Env is "" where there is no workbench: nothing to start or stop, and
-        // 关于 and 检查更新 are off.
+        // 关于 is off.
         var states = new (string Name, TrayEnvironment Environment, string Status, string Env, bool Update)[] {
             ("running", TrayEnvironment.Running, "运行中 · 外网已放行", "停止环境", false),
             ("stopped", TrayEnvironment.Stopped, "已停止", "启动环境", false),
@@ -76,7 +76,7 @@ internal static class TrayMenuTests
                     Item("打开 Cage lite", TrayIconKind.Open),
                     environment,
                     new ToolStripSeparator(),
-                    state.Update ? Item("有新版本 0.2.6", TrayIconKind.Download, badge: true, enabled: workbench) : Item("检查更新", TrayIconKind.CheckUpdates, enabled: workbench),
+                    state.Update ? Item("有新版本 0.2.6", TrayIconKind.Download, badge: true) : Item("检查更新", TrayIconKind.CheckUpdates),
                     Item("关于", TrayIconKind.About, enabled: workbench),
                     Item("重新加载界面", TrayIconKind.Reload),
                     new ToolStripSeparator(),
