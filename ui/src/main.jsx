@@ -1079,7 +1079,8 @@ function App() {
       await stopAndExit({
         stop: () => api("/stop", {}),
         readStatus: () => api("/status"),
-        exit: () => native("quitNow"),
+        // Staying also ends this dialog: the environment has stopped.
+        exit: async () => { if (await native("quitNow") === false) cancelAutomaticExit(); },
         isCancelled: () => quitAfterStop.current !== request,
         onStatus: setStatus,
         tr,

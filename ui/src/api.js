@@ -3,6 +3,7 @@ import { httpErrorMessage, connectionErrorMessage, operationName, nativeFailureM
 import { assertConnection, connectionHeaders, getClientContext, isProjectSharesPath } from "./client-context.mjs";
 import { installAgentNativeConsumer } from "./agent-native.js";
 import { translate } from "./message-catalog.mjs";
+import { lockBeforeQuit, lockLimitMs } from "./quit-lock.mjs";
 
 let sessionRenewal;
 class WorkbenchUnreachable extends Error {}
@@ -131,26 +132,57 @@ const lostLocalView = (context) =>
   context.desktop_gateway && context.mode === "local" &&
   context.connection?.state === "failed" && context.connection.error_code === "connection_lost";
 
-async function suspendBeforeQuit(context) {
-  if (context.mode !== "local" || context.client_only || lostLocalView(context)) return;
+async function requestLock(context, signal) {
   try {
-    await api("/account/suspend", {});
+    await api("/account/suspend", {}, undefined, {}, { signal });
   } catch (error) {
     if (error.status === 423) return;
     // The first request after CLI shutdown can fail before the next context poll.
     if (context.desktop_gateway && [409, 502].includes(error.status)) {
-      const latest = await api("/client/context");
+      const latest = await api("/client/context", undefined, undefined, {}, { signal });
       if (latest.connection_id === context.connection_id && lostLocalView(latest)) return;
     }
     throw error;
   }
 }
+async function suspendBeforeQuit(context, signal) {
+  if (context.mode !== "local" || context.client_only || lostLocalView(context)) return;
+  for (;;) {
+    // Requests go to the environment shown: trying again must not lock
+    // another one.
+    assertConnection(context.connection_id);
+    const started = Date.now();
+    try { return await requestLock(context, signal); }
+    catch (error) {
+      if (!(error instanceof WorkbenchUnreachable)) {
+        if (!signal.aborted) reportDiagnostic("frontend", error);
+        throw error;
+      }
+      // A backend that is gone fails at once, and leaves nothing to lock. A
+      // connection lost after a long wait may be a stuck one: it is asked
+      // again, as that must not skip the lock.
+      if (Date.now() - started < lockLimitMs) return;
+    }
+  }
+}
+// The quit in progress. Nothing shows that one waits for the lock, so it is
+// easily asked for again: that joins it.
+let quit = null;
+function leave(context) {
+  if (quit?.connection !== context.connection_id) {
+    const attempt = { connection: context.connection_id };
+    attempt.left = lockBeforeQuit((signal) => suspendBeforeQuit(context, signal))
+      .finally(() => { if (quit === attempt) quit = null; });
+    quit = attempt;
+  }
+  return quit.left;
+}
+// For quitNow, false means that the user chose to stay.
 export async function native(action, extra = {}) {
   const context = getClientContext();
   const connection = context.connection_id;
   if (action === "quitNow") {
-    try { await suspendBeforeQuit(context); }
-    catch (error) { if (!(error instanceof WorkbenchUnreachable)) throw error; }
+    if (!await leave(context)) return false;
     assertConnection(connection);
   }
   try {
