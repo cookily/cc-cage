@@ -109,6 +109,27 @@ await about({ phase: "manual", currentVersion: "0.2.5", latestVersion: "0.2.6", 
 });
 console.log("PASS: a manual update names a newer version only when there is one");
 
+// The release channel is only named with a version: not while it is read, nor
+// when it is unknown.
+const current = { phase: "current", currentVersion: "0.2.5" };
+const versionLine = region => region.locator(".about-identity-copy > span").first();
+let answer;
+const answered = new Promise(resolve => { answer = resolve; });
+await about(current, async route => { await answered; return route.fulfill({ json: { version: "0.2.5" } }); }, async (page, region) => {
+  await page.waitForTimeout(300);
+  assert.equal(await versionLine(region).innerText(), "正在读取…");
+  answer();
+  await region.getByText("0.2.5 · 正式版", { exact: true }).waitFor();
+});
+await about(current, route => route.fulfill({ json: {} }), async (page, region) => {
+  await region.getByText("未知", { exact: true }).waitFor();
+  assert.equal(await versionLine(region).innerText(), "未知");
+});
+await about(current, route => route.fulfill({ json: { version: "0.3.0-rc.1" } }), async (page, region) => {
+  await region.getByText("0.3.0-rc.1 · 预发行版", { exact: true }).waitFor();
+});
+console.log("PASS: the release channel is only named with a version");
+
 // The reason of a failed update is on the page once: in its card.
 const failed = "更新失败，原因是下载中断（最后一条错误：unexpected EOF）。解决建议：检查网络后重试更新。";
 const reasons = page => page.evaluate(() => [...document.querySelectorAll("body *")].filter(element =>

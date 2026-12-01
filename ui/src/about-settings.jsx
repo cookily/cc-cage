@@ -142,7 +142,7 @@ export function AboutSettings({ updates }) {
         <CageLogo className="about-logo" />
         <div className="about-identity-copy">
           <strong><ProductName /></strong>
-          <span>{version} · {channel}</span>
+          <span>{build?.version ? `${version} · ${channel}` : version}</span>
           <span className="about-commit">{commit}{build?.modified && <span className="about-tag">{tr("含未提交修改")}</span>}</span>
         </div>
       </div>
