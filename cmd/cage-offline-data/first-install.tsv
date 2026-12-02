@@ -1,0 +1,5 @@
+amd64	node/nodejs.deb	sha256	583ea87b516887e93e075b06115c5b9ad74b02e1dcb94eadc8ebff5978d82dd4	https://deb.nodesource.com/node_24.x/pool/main/n/nodejs/nodejs_24.22.3-1nodesource1_amd64.deb
+arm64	node/nodejs.deb	sha256	bdf8027e9ac30d467a7ec47e9cfa3f162c65a696a9e31a42876cd52512d61646	https://deb.nodesource.com/node_24.x/pool/main/n/nodejs/nodejs_24.22.3-1nodesource1_arm64.deb
+all	claude/cli.tgz	sha512	13a204ee9a27f1802d973201074ca1850828a46bec62e4a39c26a83fd013c3ae13fdfdc8e197f055c8f98d657dc83ed792b490642c0eecf812faa31c3fcd7b80	https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.331.tgz
+amd64	claude/platform.tgz	sha512	229bd9f5cfcda293bfb2bf138562d50140d7540153ddab8b5ab85b47ac2ad5d824b897d961d4eda177fa19a8c4e4a2fd479f224edffce8e3d7ac902c338fa5f2	https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.331.tgz
+arm64	claude/platform.tgz	sha512	cf2f8e381ee2d49eeb0a33683c1d99043ec402d4f412eb35c07fada2495918bd97a701f2c3e3ce19418ea4404113ac5ee449006165f31524d0dee0fc52d5a546	https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.331.tgz

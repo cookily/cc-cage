@@ -1,7 +1,8 @@
-name: Package macOS with Debian
+name: Build macOS online and offline installers
 on:
   workflow_dispatch:
   push:
+    branches: [chenyl/macos]
     tags:
       - 'macos-v*'
 
@@ -54,17 +55,105 @@ jobs:
       - name: Test image-only and full setup paths
         run: |
           go test ./internal/cli ./internal/offlinepack -run 'Test(CageSetup|SeedImage)'
-      - name: Package the application with Debian
-        run: bash scripts/package-macos-debian.sh _output/Cage.app _output/dmg
+      - name: Package online installer and export guest setup
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION)
+          stage=$(mktemp -d "$RUNNER_TEMP/online.XXXXXXXX")
+          ditto _output/Cage.app "$stage/Cage.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir -p _output/dmg _output/guest
+          hdiutil create -quiet -fs HFS+ -srcfolder "$stage" -volname "Cage lite $version" -format UDZO "_output/dmg/Cage-lite-$version-macos-$ARCH-online.dmg"
+          _output/Cage.app/Contents/Resources/cage container-install-script tools > _output/guest/tools.sh
+          bash -n _output/guest/tools.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: cage-macos-${{ matrix.arch }}
+          name: guest-script-${{ matrix.arch }}
+          path: _output/guest/tools.sh
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cage-macos-${{ matrix.arch }}-online
+          path: _output/dmg/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+
+  data:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+          - { runner: ubuntu-24.04, arch: amd64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-script-${{ matrix.arch }}
+          path: guest
+      - name: Collect pinned packages and verify first install without a network
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-utils fdisk python3-yaml
+          bash scripts/ci-macos-offline.sh guest "$RUNNER_TEMP/data"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-data-${{ matrix.arch }}
+          path: ${{ runner.temp }}/data/payload.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  offline:
+    needs: data
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64 }
+          - { runner: macos-15-intel, arch: amd64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: cage-macos-${{ matrix.arch }}-online
+          path: inputs
+      - uses: actions/download-artifact@v4
+        with:
+          name: guest-data-${{ matrix.arch }}
+          path: inputs
+      - name: Package offline installer using the verified guest data
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/mount"
+          tar -C "$RUNNER_TEMP" -xf inputs/payload.tar
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mount" inputs/*.dmg
+          trap 'hdiutil detach -quiet "$RUNNER_TEMP/mount"' EXIT
+          bash scripts/package-macos-debian.sh "$RUNNER_TEMP/mount/Cage.app" _output/dmg "$RUNNER_TEMP/offline"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cage-macos-${{ matrix.arch }}-offline
           path: _output/dmg/*.dmg
           compression-level: 0
           if-no-files-found: error
 
   verify:
-    needs: build
+    needs: offline
     strategy:
       fail-fast: false
       matrix:
@@ -73,54 +162,29 @@ jobs:
           - { runner: xcode-27, arch: arm64, machine: arm64, os: 27 }
           - { runner: macos-15-intel, arch: amd64, machine: x86_64, os: 15 }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: cage-macos-${{ matrix.arch }}
+          pattern: cage-macos-${{ matrix.arch }}-*
           path: dmg
-      - name: Install the DMG and start the native workbench
+          merge-multiple: true
+      - name: Verify both DMGs and start the native workbench
         env:
           ARCH: ${{ matrix.arch }}
           MACHINE: ${{ matrix.machine }}
           OS_MAJOR: ${{ matrix.os }}
         run: |
           set -euo pipefail
-          sw_vers
-          test "$(sw_vers -productVersion | cut -d. -f1)" = "$OS_MAJOR"
           test "$(uname -m)" = "$MACHINE"
-          images=(dmg/*.dmg)
-          test "${#images[@]}" -eq 1
-          image="${images[0]}"
-          shasum -a 256 "$image"
-          qa=$(mktemp -d /private/tmp/cage-ci.XXXXXXXX)
-          mkdir "$qa/mount" "$qa/profile"
-          hdiutil attach -readonly -nobrowse -quiet -mountpoint "$qa/mount" "$image"
-          trap 'hdiutil detach -quiet "$qa/mount"' EXIT
-          ditto "$qa/mount/Cage.app" "$qa/Cage.app"
-          hdiutil detach -quiet "$qa/mount"
-          trap - EXIT
-          export CLAUDE_CAGE_CONFIG="$qa/profile/config.json"
-          codesign --verify --deep --strict "$qa/Cage.app"
-          c="$qa/Cage.app/Contents"
-          version=$(plutil -extract CageVersion raw "$c/Info.plist")
-          test "${image##*/}" = "Cage-lite-$version-macos-$ARCH-with-debian.dmg"
-          cage="$c/Resources/cage"
-          cleanup() {
-            "$cage" prepare-update --json >/dev/null || true
-            rm -rf "$qa"
-          }
-          trap cleanup EXIT
-          for f in "$c/MacOS/Cage" "$cage" "$c/Resources/mihomo" "$c/Resources/CageUpdateInstaller"; do
-            test "$(lipo -archs "$f")" = "$MACHINE"
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "$OS_MAJOR"
+          version=$(cat VERSION)
+          for variant in online offline; do
+            bash scripts/ci-verify-macos-dmg.sh "dmg/Cage-lite-$version-macos-$ARCH-$variant.dmg" "$variant" "$version" "$MACHINE"
           done
-          test "$("$cage" version)" = "$version"
-          "$cage" verify-vm-assets
-          "$cage" verify-web-assets
-          "$cage" desktop --json > "$qa/entry.json"
-          url=$(jq -er 'select(.status == "ready") | .url | select(test("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\]):[0-9]+/"))' "$qa/entry.json")
-          curl --noproxy '*' -fsS --max-time 15 "$url" -o "$qa/home.html"
-          grep -q '<title>Cage lite</title>' "$qa/home.html"
 
   release:
     if: github.ref_type == 'tag'
@@ -140,6 +204,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sha256sum *.dmg > SHA256SUMS
+          version=${GITHUB_REF_NAME#macos-v}
+          version=${version%-r*}
+          files=()
+          for arch in arm64 amd64; do
+            for variant in online offline; do
+              file="Cage-lite-$version-macos-$arch-$variant.dmg"
+              test -s "$file"
+              test "$(stat -c %s "$file")" -lt 2147483648
+              files+=("$file")
+            done
+          done
+          sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes ./*.dmg SHA256SUMS
+            --title "$GITHUB_REF_NAME" --generate-notes "${files[@]}" SHA256SUMS
