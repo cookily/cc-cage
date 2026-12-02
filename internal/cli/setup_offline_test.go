@@ -2,7 +2,9 @@ package cli
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -101,5 +103,54 @@ func TestCageSetupWithoutDataDownloadsAsBefore(t *testing.T) {
 	}
 	if strings.Join(commands, "|") != "bash -l|bash -s" || strings.Contains(te.out(), "installation files") {
 		t.Fatalf("guest commands %q, output %s", commands, te.out())
+	}
+}
+
+type pinnedSetupBackend struct {
+	*vmtest.Fake
+	image offlinepack.Image
+}
+
+func (b pinnedSetupBackend) PinnedDebianImage(context.Context) (string, string, error) {
+	return b.image.URL, b.image.Digest, nil
+}
+
+func TestCageSetupWithOnlyDebianSeedsCacheAndProvisionsOnline(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	t.Setenv("CAGE_LIMA_CACHE_DIR", cache)
+	t.Setenv(offlinepack.DataEnv, dir)
+	t.Setenv(offlinepack.InstallEnv, "")
+	disk := []byte("pinned ARM guest image")
+	sum := sha512.Sum512(disk)
+	image := offlinepack.Image{Path: "debian.qcow2", URL: "https://cloud.debian.org/guest.qcow2",
+		Digest: "sha512:" + hex.EncodeToString(sum[:]), Size: int64(len(disk))}
+	if err := os.WriteFile(filepath.Join(dir, image.Path), disk, 0600); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := json.Marshal(offlinepack.Manifest{Format: offlinepack.Format, Version: version.Version, Arch: runtime.GOARCH, Image: image})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, offlinepack.ManifestName), manifest, 0600); err != nil {
+		t.Fatal(err)
+	}
+	te := newTestEnv(t, vmtest.New())
+	te.app.newBack = func() (vm.Backend, error) { return pinnedSetupBackend{te.fake, image}, nil }
+	var commands []string
+	te.fake.ShellFunc = func(_ string, opts vm.ShellOpts) int {
+		if os.Getenv(offlinepack.InstallEnv) != "" {
+			t.Fatal("image-only installation enabled offline APT")
+		}
+		commands = append(commands, strings.Join(opts.Args, " "))
+		return 0
+	}
+	if code := te.setupBase([]string{"setup", "--preinstall=none"}); code != 0 {
+		t.Fatalf("%d: %s", code, te.out())
+	}
+	key := sha256.Sum256([]byte(image.URL))
+	data, err := os.ReadFile(filepath.Join(cache, "download", "by-url-sha256", hex.EncodeToString(key[:]), "data"))
+	if err != nil || string(data) != string(disk) || strings.Join(commands, "|") != "bash -l|bash -s" {
+		t.Fatalf("cache %q, error %v, guest commands %q", data, err, commands)
 	}
 }

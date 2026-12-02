@@ -485,7 +485,9 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		fmt.Fprintf(e.io.Stderr, "Error: Failed to check the installation files. Full log: %s\n", logPath)
 		return 1
 	}
-	if offline != nil {
+	// An image-only package seeds Lima's cache above. APT and tools still use the normal setup.
+	hasGuestPackages := offline != nil && len(offline.m.Files) != 0
+	if hasGuestPackages {
 		os.Setenv(offlinepack.InstallEnv, "1")
 		defer os.Unsetenv(offlinepack.InstallEnv)
 	}
@@ -511,7 +513,7 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		host.WindowsStartHint(e.io.Stderr, logPath, ha)
 		return 1
 	}
-	if offline != nil && !windowed(func(w io.Writer) error { return offline.copyIn(ctx, b, building, w) }) {
+	if hasGuestPackages && !windowed(func(w io.Writer) error { return offline.copyIn(ctx, b, building, w) }) {
 		fmt.Fprintf(e.io.Stderr, "Error: Failed to copy the installation files. Full log: %s\n", logPath)
 		stopBase()
 		return 1

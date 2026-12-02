@@ -298,7 +298,11 @@ if [[ "$INSTALL_NODE" == "1" ]]; then
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_24.x nodistro main" | sudo tee /etc/apt/sources.list.d/nodesource.list > /dev/null
   printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/nodejs > /dev/null
   apt_get update
-  apt_get install -y --no-install-recommends nodejs
+  node_package=nodejs
+  if [[ "${CLAUDE_CAGE:-}" == 1 && -f /var/cache/cage-offline/node/nodejs.deb ]]; then
+    node_package=/var/cache/cage-offline/node/nodejs.deb
+  fi
+  apt_get install -y --no-install-recommends "$node_package"
 fi
 
 if [[ "$INSTALL_CHROMIUM" == "1" ]]; then

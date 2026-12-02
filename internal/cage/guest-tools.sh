@@ -172,6 +172,16 @@ cage_install_tool() (
       artifact=mise.tar.gz
       ;;
     claude)
+      # A complete first-install bundle contains the two unmodified npm archives.
+      # The installer removes this directory before the completed guest is cloned.
+      local bundled=/var/cache/cage-offline/claude
+      if [[ -d "$bundled" ]]; then
+        npm install --offline --no-audit --no-fund --no-update-notifier --prefix "$HOME/.local" --global \
+          "$bundled/platform.tgz" "$bundled/cli.tgz" </dev/null
+        cage_configure_claude_npm_prefix
+        "$HOME/.local/bin/claude" --version
+        exit 0
+      fi
       if [ "$arch" = amd64 ] && [ -r /proc/cpuinfo ] && ! grep -Eq '^flags[[:space:]]*:.*[[:space:]]sse4_2([[:space:]]|$)' /proc/cpuinfo; then
         echo 'Claude Code 需要 SSE4.2 指令。当前 x86_64 客机未提供该指令，请检查宿主 CPU、虚拟化平台和虚拟 CPU 配置后重启环境。' >&2
         exit 1

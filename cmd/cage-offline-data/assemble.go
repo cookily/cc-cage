@@ -34,6 +34,38 @@ const nodeSourceKeyURL = "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.
 
 const debianKeyring = "/usr/share/keyrings/debian-archive-keyring.gpg"
 
+// The optional first-install set is copied from the signed NodeSource ARM64
+// index and the two unmodified, npm integrity-verified Claude Code archives.
+func addFirstInstallTools(work, out, arch string) error {
+	dir := filepath.Join(work, "initial-tools")
+	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if arch != "arm64" {
+		return fmt.Errorf("the included first-install tools require arm64, got %s", arch)
+	}
+	for _, f := range []struct{ source, target, digest string }{
+		{"nodejs_24.22.3-1nodesource1_arm64.deb", "node/nodejs.deb", "bdf8027e9ac30d467a7ec47e9cfa3f162c65a696a9e31a42876cd52512d61646"},
+		{"claude-code-2.1.331.tgz", "claude/cli.tgz", "50b8fbb46f4155fd908ed5b87df38be5a6b09e947b010cf55e4c675adbc71b33"},
+		{"claude-code-linux-arm64-2.1.331.tgz", "claude/platform.tgz", "9e8036c849972477264dc46409143f5c0746be59716221fc1a58314af0e02f4b"},
+	} {
+		src := filepath.Join(dir, f.source)
+		sum, _, err := fileSHA256(src)
+		if err != nil {
+			return err
+		}
+		if sum != f.digest {
+			return fmt.Errorf("first-install tool checksum mismatch: %s", f.source)
+		}
+		if err := copyFile(src, filepath.Join(out, filepath.FromSlash(f.target))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // release is one captured InRelease: its list-file prefix (the source URI as
 // APT names list files) and suite, its fields and its index checksums.
 type release struct {
@@ -568,6 +600,9 @@ func assemble(collected, imageEntry, version, toolVersions, out string, log io.W
 	}
 
 	// The manifest.
+	if err := addFirstInstallTools(work, out, arch); err != nil {
+		return err
+	}
 	m := offlinepack.Manifest{Format: offlinepack.Format, Version: version, Arch: arch, Image: image}
 	err = filepath.WalkDir(out, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {

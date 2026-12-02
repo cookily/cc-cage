@@ -1,0 +1,145 @@
+name: Package macOS with Debian
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'macos-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, machine: arm64 }
+          - { runner: macos-15-intel, arch: amd64, machine: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+      - name: Check source version and native runner
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          test "$(uname -m)" = "$MACHINE"
+          node scripts/check-version.mjs
+          if [[ "$GITHUB_REF_TYPE" = tag ]]; then
+            version=$(tr -d '\r\n' < VERSION)
+            case "$GITHUB_REF_NAME" in "macos-v$version"|"macos-v$version"-r[0-9]*) ;; *) exit 1 ;; esac
+          fi
+      - name: Install Intel runtime dependencies
+        if: matrix.arch == 'amd64'
+        run: brew install glib gettext pcre2 libffi pixman pkgconf meson ninja
+      - name: Prepare amd64 guest for the independent Linux cloud kit
+        if: matrix.arch == 'arm64'
+        run: make GOARCH=amd64 assets
+      - name: Build application
+        env:
+          CAGE_SIGNING_IDENTITY: '-'
+        run: bash scripts/build-app.sh
+      - name: Test image-only and full setup paths
+        run: |
+          go test ./internal/cli ./internal/offlinepack -run 'Test(CageSetup|SeedImage)'
+      - name: Package the application with Debian
+        run: bash scripts/package-macos-debian.sh _output/Cage.app _output/dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cage-macos-${{ matrix.arch }}
+          path: _output/dmg/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, arch: arm64, machine: arm64, os: 15 }
+          - { runner: xcode-27, arch: arm64, machine: arm64, os: 27 }
+          - { runner: macos-15-intel, arch: amd64, machine: x86_64, os: 15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cage-macos-${{ matrix.arch }}
+          path: dmg
+      - name: Install the DMG and start the native workbench
+        env:
+          ARCH: ${{ matrix.arch }}
+          MACHINE: ${{ matrix.machine }}
+          OS_MAJOR: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          sw_vers
+          test "$(sw_vers -productVersion | cut -d. -f1)" = "$OS_MAJOR"
+          test "$(uname -m)" = "$MACHINE"
+          images=(dmg/*.dmg)
+          test "${#images[@]}" -eq 1
+          image="${images[0]}"
+          shasum -a 256 "$image"
+          qa=$(mktemp -d /private/tmp/cage-ci.XXXXXXXX)
+          mkdir "$qa/mount" "$qa/profile"
+          hdiutil attach -readonly -nobrowse -quiet -mountpoint "$qa/mount" "$image"
+          trap 'hdiutil detach -quiet "$qa/mount"' EXIT
+          ditto "$qa/mount/Cage.app" "$qa/Cage.app"
+          hdiutil detach -quiet "$qa/mount"
+          trap - EXIT
+          export CLAUDE_CAGE_CONFIG="$qa/profile/config.json"
+          codesign --verify --deep --strict "$qa/Cage.app"
+          c="$qa/Cage.app/Contents"
+          version=$(plutil -extract CageVersion raw "$c/Info.plist")
+          test "${image##*/}" = "Cage-lite-$version-macos-$ARCH-with-debian.dmg"
+          cage="$c/Resources/cage"
+          cleanup() {
+            "$cage" prepare-update --json >/dev/null || true
+            rm -rf "$qa"
+          }
+          trap cleanup EXIT
+          for f in "$c/MacOS/Cage" "$cage" "$c/Resources/mihomo" "$c/Resources/CageUpdateInstaller"; do
+            test "$(lipo -archs "$f")" = "$MACHINE"
+          done
+          test "$("$cage" version)" = "$version"
+          "$cage" verify-vm-assets
+          "$cage" verify-web-assets
+          "$cage" desktop --json > "$qa/entry.json"
+          url=$(jq -er 'select(.status == "ready") | .url | select(test("^http://(127\\.0\\.0\\.1|localhost|\\[::1\\]):[0-9]+/"))' "$qa/entry.json")
+          curl --noproxy '*' -fsS --max-time 15 "$url" -o "$qa/home.html"
+          grep -q '<title>Cage lite</title>' "$qa/home.html"
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cage-macos-*
+          merge-multiple: true
+          path: deliverables
+      - name: Publish DMGs and checksums for the selected tag
+        working-directory: deliverables
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sha256sum *.dmg > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes ./*.dmg SHA256SUMS
